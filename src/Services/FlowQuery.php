@@ -16,6 +16,8 @@ final class FlowQuery
 
     private const BASE_DIMENSIONS = ['SrcAddr' => 'Source IP', 'DstAddr' => 'Destination IP', 'DstPort' => 'Destination port', 'SrcAS' => 'Source AS'];
     private const OPTIONAL_DIMENSIONS = [
+        'DstAS' => 'Destination AS',
+        'SrcCountry' => 'Source country', 'DstCountry' => 'Destination country',
         'SrcNetPrefix' => 'Reported source prefix', 'DstNetPrefix' => 'Reported destination prefix',
         'SrcVlan' => 'Source VLAN', 'DstVlan' => 'Destination VLAN',
         'SrcMAC' => 'Source MAC', 'DstMAC' => 'Destination MAC',
@@ -249,6 +251,13 @@ final class FlowQuery
     public static function isOptionalDimension(string $dimension): bool
     {
         return isset(self::OPTIONAL_DIMENSIONS[$dimension]);
+    }
+
+    /** True when a dimension supports click-to-filter drilling in Top talkers. */
+    public static function supportsRankingFilter(string $dimension): bool
+    {
+        return in_array($dimension, ['SrcAddr', 'DstAddr', 'DstPort', 'SrcNetPrefix', 'DstNetPrefix'], true)
+            || in_array($dimension, self::L2_FIELDS, true);
     }
 
     /** @return array<string,mixed> */

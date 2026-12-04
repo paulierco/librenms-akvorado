@@ -47,18 +47,28 @@ final class FlowFormatter
         $plotLimit = count($completed);
         $labels = array_map([self::class, 'timeLabel'], $times);
         $stamps = array_map([self::class, 'unixTime'], $times);
+        $plotStamps = array_slice($stamps, 0, $plotLimit);
+        $maxVal = max($completed);
+        $maxTimestamp = null;
+        if ($maxVal > 0.0) {
+            $peakIdx = array_search($maxVal, $completed, true);
+            if ($peakIdx !== false && is_int($plotStamps[$peakIdx] ?? null)) {
+                $maxTimestamp = $plotStamps[$peakIdx];
+            }
+        }
         return [
             'samples' => $samples,
             'plot' => $completed,
             'labels' => array_slice($labels, 0, $plotLimit),
             'plotLabels' => array_slice($labels, 0, $plotLimit),
             'timestamps' => $stamps,
-            'plotTimestamps' => array_slice($stamps, 0, $plotLimit),
+            'plotTimestamps' => $plotStamps,
             'partialTailExcluded' => $plotLimit < $count,
             // Average over completed buckets only, on exactly the set the plot shows.
             'avg' => array_sum($completed) / max(1, count($completed)),
             // Peak over completed buckets only: a partial bin is never a true peak.
-            'max' => max($completed),
+            'max' => $maxVal,
+            'maxTimestamp' => $maxTimestamp,
             'last' => $completed[count($completed) - 1],
         ];
     }
@@ -139,13 +149,50 @@ final class FlowFormatter
         return $result;
     }
 
+    /** Well-known network and infrastructure service names by protocol + destination port. */
+    public static function serviceName(string $protocol, string $port): ?string
+    {
+        $proto = strtoupper(trim($protocol));
+        $proto = match ($proto) {
+            '6' => 'TCP', '17' => 'UDP', '1' => 'ICMP', '58' => 'ICMPV6',
+            default => $proto,
+        };
+        $port = trim($port);
+        if (! ctype_digit($port)) {
+            return null;
+        }
+        $byProto = [
+            'TCP' => [
+                '21' => 'FTP', '22' => 'SSH', '23' => 'Telnet', '25' => 'SMTP', '53' => 'DNS',
+                '80' => 'HTTP', '110' => 'POP3', '143' => 'IMAP', '179' => 'BGP', '389' => 'LDAP',
+                '443' => 'HTTPS', '445' => 'SMB', '465' => 'SMTPS', '587' => 'Submission',
+                '636' => 'LDAPS', '853' => 'DoT', '993' => 'IMAPS', '995' => 'POP3S',
+                '1433' => 'MSSQL', '1521' => 'Oracle', '1723' => 'PPTP', '3306' => 'MySQL',
+                '3389' => 'RDP', '5060' => 'SIP', '5061' => 'SIPS', '5432' => 'PostgreSQL',
+                '5900' => 'VNC', '6379' => 'Redis', '8080' => 'HTTP-Alt', '8443' => 'HTTPS-Alt',
+                '9100' => 'JetDirect',
+            ],
+            'UDP' => [
+                '53' => 'DNS', '67' => 'DHCP', '68' => 'DHCP', '69' => 'TFTP', '123' => 'NTP',
+                '161' => 'SNMP', '162' => 'SNMP-Trap', '443' => 'QUIC', '500' => 'IKE',
+                '514' => 'Syslog', '520' => 'RIP', '853' => 'DoQ', '1194' => 'OpenVPN',
+                '1812' => 'RADIUS', '1813' => 'RADIUS-Acct', '2055' => 'NetFlow',
+                '3784' => 'BFD', '4500' => 'IPsec-NAT', '4739' => 'IPFIX', '4789' => 'VXLAN',
+                '5060' => 'SIP', '5353' => 'mDNS', '6343' => 'sFlow', '51820' => 'WireGuard',
+            ],
+        ];
+
+        return $byProto[$proto][$port] ?? null;
+    }
+
     /**
      * Chart only reflects the ranked returned rows; not a true whole-network DPI distribution.
-     * @return list<array{label:string,value:float}>
+     * @return list<array{label:string,value:float,service:?string,proto:?string,port:string}>
      */
     public static function portBreakdown(array $protocolPorts, int $limit = 8): array
     {
         $sums = [];
+        $meta = [];
         // Akvorado's port dimension reports an explicit 'Other' remainder row and,
         // an unresolved '0' bucket holding traffic that enrichment
         // could not attribute to a service port. Both are aggregate placeholders,
@@ -155,20 +202,37 @@ final class FlowFormatter
         foreach ($protocolPorts as $row) {
             $rawPort = trim((string) ($row['port'] ?? ''));
             if (in_array(strtolower($rawPort), $placeholderPorts, true)) { continue; }
-            $protocol = trim((string) ($row['protocol'] ?? '?'));
-            $protocol = match (strtolower($protocol)) {
-                '6' => 'TCP', '17' => 'UDP', '1' => 'ICMP', '58' => 'ICMPv6',
-                default => $protocol,
+            $rawProto = trim((string) ($row['protocol'] ?? '?'));
+            $lowerProto = strtolower($rawProto);
+            $protocol = match ($lowerProto) {
+                '6', 'tcp' => 'TCP', '17', 'udp' => 'UDP', '1', 'icmp' => 'ICMP', '58', 'icmpv6' => 'ICMPv6',
+                default => $rawProto,
+            };
+            $protoNumber = match ($lowerProto) {
+                '6', 'tcp' => '6', '17', 'udp' => '17', '1', 'icmp' => '1', '58', 'icmpv6' => '58',
+                default => ctype_digit($rawProto) && (int) $rawProto <= 255 ? (string) (int) $rawProto : null,
             };
             $name = $protocol.'/'.$rawPort;
             $value = (float) ($row['bps'] ?? 0);
             if ($value <= 0 || ! is_finite($value)) { continue; }
             $sums[$name] = ($sums[$name] ?? 0.0) + $value;
+            $meta[$name] ??= [
+                'service' => self::serviceName($protocol, $rawPort),
+                'proto' => $protoNumber,
+                'port' => $rawPort,
+            ];
         }
         arsort($sums, SORT_NUMERIC);
         $result = [];
         foreach (array_slice($sums, 0, max(1, min(12, $limit)), true) as $label => $value) {
-            $result[] = ['label' => substr($label, 0, 80), 'value' => $value];
+            $info = $meta[$label] ?? ['service' => null, 'proto' => null, 'port' => ''];
+            $result[] = [
+                'label' => substr($label, 0, 80),
+                'value' => $value,
+                'service' => $info['service'],
+                'proto' => $info['proto'],
+                'port' => $info['port'],
+            ];
         }
         return $result;
     }
@@ -260,14 +324,17 @@ final class FlowFormatter
             $value = $metric === 'bytes' ? (is_numeric($total) ? (float) $total / 8 : null)
                 : (is_numeric($avg) ? (float) $avg : null);
             if ($value === null || $value < 0) { continue; }
-            // Akvorado returns '0: ???' when its AS dictionary cannot resolve a flow.
-            // That label carries no operator meaning and must not rank as an ASN.
+            // Akvorado returns '0: ???' or '??' when its AS/GeoIP dictionary cannot resolve a flow.
+            // That label carries no operator meaning and must not rank as a real entry.
+            $isUnresolved = str_contains($label, '???') || $label === '??' || $label === ''
+                || ($dimension !== null && FlowQuery::isOptionalDimension($dimension)
+                    && FlowQuery::supportsRankingFilter($dimension)
+                    && FlowQuery::rankingFilter($dimension, $label) === []);
             $result[] = [
                 'label' => $label,
                 'value' => $value,
                 'isOther' => $label === 'Other',
-                'isUnresolved' => str_contains($label, '???')
-                    || ($dimension !== null && FlowQuery::isOptionalDimension($dimension) && FlowQuery::rankingFilter($dimension, $label) === []),
+                'isUnresolved' => $isUnresolved,
             ];
         }
         usort($result, static fn ($a, $b) => (($a['isOther'] <=> $b['isOther']) ?: ($b['value'] <=> $a['value'])));

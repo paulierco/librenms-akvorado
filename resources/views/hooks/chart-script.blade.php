@@ -33,10 +33,34 @@
         }
         return v >= 1e9 ? (v/1e9).toFixed(2)+' Gbps' : v >= 1e6 ? (v/1e6).toFixed(1)+' Mbps' : v >= 1000 ? (v/1000).toFixed(1)+' Kbps' : v.toFixed(0)+' bps';
     }
-    function stamp(str) {
-        const txt=String(str||'').replace(/ UTC$/, '');
-        return txt.length >= 16 ? txt.substring(5,16) : txt;
+    let tzMode = 'utc';
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem('akv_tz_mode') === 'local') {
+            tzMode = 'local';
+        }
+    } catch (e) { /* storage unavailable */ }
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
+    function parseUtcLabel(str) {
+        const m = String(str || '').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*UTC$/);
+        if (!m) return null;
+        const iso = m[1] + 'T' + (m[2].length === 5 ? m[2] + ':00' : m[2]) + 'Z';
+        const d = new Date(iso);
+        return isNaN(d.getTime()) ? null : d;
     }
+    function formatLabel(str, full) {
+        if (tzMode === 'local') {
+            const d = parseUtcLabel(str);
+            if (d) {
+                const date = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+                const time = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+                return full ? (date + ' ' + time + ' Local') : (pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + time);
+            }
+        }
+        if (full) return String(str || '');
+        const txt = String(str || '').replace(/ UTC$/, '');
+        return txt.length >= 16 ? txt.substring(5, 16) : txt;
+    }
+    function stamp(str) { return formatLabel(str, false); }
     function setupCanvas(canvas, h) {
         const bounds = canvas.getBoundingClientRect();
         const width = Math.max(210, bounds.width || 300);
@@ -46,7 +70,7 @@
         const ctx=canvas.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
         return {ctx,width,height};
     }
-    function chartFor(root,name,data,stacked) {
+    function chartFor(root,name,data,stacked,redrawHooks) {
         const container=root.querySelector('[data-akv-chart="'+name+'"]');
         if (!container || !data || !Array.isArray(data.series) || !data.series.length || !Array.isArray(data.labels) || data.labels.length < (data.lines ? 1 : 2)) return;
         const canvas=container.querySelector('canvas');
@@ -196,7 +220,7 @@
         canvas.addEventListener('mousemove',function(e){
             const rect=canvas.getBoundingClientRect(),w=rect.width;
             hover=pointerToIndex(e);
-            const lines=[String(data.labels[hover])];
+            const lines=[formatLabel(data.labels[hover], true)];
             series.forEach((s,i)=>{
                 if(!active[i])return;
                 const value=s.values[hover];
@@ -210,6 +234,7 @@
         canvas.addEventListener('mouseleave',()=>{hover=-1;tooltip.style.display='none';draw();});
         if('ResizeObserver' in window){new ResizeObserver(()=>draw()).observe(container);}else{window.addEventListener('resize',draw);}
         if('MutationObserver' in window && document.documentElement){new MutationObserver(()=>draw()).observe(document.documentElement,{attributes:true,attributeFilter:['class']});}
+        if(Array.isArray(redrawHooks))redrawHooks.push(draw);
         draw();
     }
     function donutFor(root,items) {
@@ -231,7 +256,13 @@
         safe.forEach((item,i)=>{
             const row=document.createElement('div');row.className='akv-row';
             const left=document.createElement('span');const dot=document.createElement('span');dot.className='akv-dot';dot.style.backgroundColor=colors[i%colors.length];left.appendChild(dot);
-            left.appendChild(document.createTextNode(String(item.label)));
+            const text=String(item.label)+(item.service ? ' ('+String(item.service)+')' : '');
+            if(typeof item.url==='string' && item.url!==''){
+                const a=document.createElement('a');a.className='akv-donut-link';a.setAttribute('data-akv-filter-link','');a.href=item.url;a.textContent=text;
+                left.appendChild(a);
+            }else{
+                left.appendChild(document.createTextNode(text));
+            }
             const right=document.createElement('strong');right.textContent=(100*finite(item.value)/total).toFixed(1)+'%';
             row.appendChild(left);row.appendChild(right);if(legend)legend.appendChild(row);
         });
@@ -301,15 +332,58 @@
             }catch(e){input.focus();input.select();copyButton.textContent='Selected — press Ctrl+C';}
         });}
 
+        const redrawHooks = [];
+        const tzBtn = root.querySelector('[data-akv-tz-toggle]');
+        if (tzBtn) {
+            const syncTz = () => {
+                tzBtn.textContent = tzMode === 'local' ? 'Time: Local' : 'Time: UTC';
+                tzBtn.setAttribute('aria-pressed', String(tzMode === 'local'));
+            };
+            syncTz();
+            tzBtn.addEventListener('click', function () {
+                tzMode = tzMode === 'local' ? 'utc' : 'local';
+                try { if (typeof localStorage !== 'undefined') localStorage.setItem('akv_tz_mode', tzMode); } catch (e) {}
+                syncTz();
+                redrawHooks.forEach(fn => fn());
+            });
+        }
+        const refreshSelect = root.querySelector('[data-akv-refresh]');
+        if (refreshSelect) {
+            const storageKey = 'akv_refresh_' + (refreshSelect.dataset.akvDeviceId || '0');
+            let timerId = null;
+            const applyRefresh = (seconds) => {
+                if (timerId !== null) { clearInterval(timerId); timerId = null; }
+                const secs = [60, 300].includes(Number(seconds)) ? Number(seconds) : 0;
+                refreshSelect.value = String(secs);
+                if (secs > 0) {
+                    timerId = setInterval(() => {
+                        if (typeof document.hidden === 'boolean' && document.hidden) return;
+                        window.location.reload();
+                    }, secs * 1000);
+                }
+            };
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    const saved = sessionStorage.getItem(storageKey);
+                    if (saved) applyRefresh(Number(saved));
+                }
+            } catch (e) {}
+            refreshSelect.addEventListener('change', function () {
+                const secs = Number(refreshSelect.value) || 0;
+                try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(storageKey, String(secs)); } catch (e) {}
+                applyRefresh(secs);
+            });
+        }
+
         try {
             const data=JSON.parse(root.querySelector('.akv-chart-payload').textContent);
-            chartFor(root,'main',data.main,false);
-            chartFor(root,'ports',data.ports,true);
-            chartFor(root,'member_in',data.member_in,false);
-            chartFor(root,'member_out',data.member_out,false);
-            chartFor(root,'history_in',data.in,false);
-            chartFor(root,'history_out',data.out,false);
-            chartFor(root,'exporter_health',data.exporterHealth,false);
+            chartFor(root,'main',data.main,false,redrawHooks);
+            chartFor(root,'ports',data.ports,true,redrawHooks);
+            chartFor(root,'member_in',data.member_in,false,redrawHooks);
+            chartFor(root,'member_out',data.member_out,false,redrawHooks);
+            chartFor(root,'history_in',data.in,false,redrawHooks);
+            chartFor(root,'history_out',data.out,false,redrawHooks);
+            chartFor(root,'exporter_health',data.exporterHealth,false,redrawHooks);
             donutFor(root,data.donut);
         } catch(err) { /* charts are optional; do not break the LibreNMS page */ }
     });

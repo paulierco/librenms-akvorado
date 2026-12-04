@@ -25,6 +25,7 @@ final class ExporterInventoryController
         $search = $request->query('q', '');
         abort_unless(is_string($search) && strlen($search) <= 80, 422);
         $search = trim($search);
+        $sort = $request->query('sort') === 'traffic' ? 'traffic' : 'hostname';
         $query = Device::query()->hasAccess($request->user());
         if ($search !== '') {
             // Literal substring matching, not user-provided LIKE wildcards.
@@ -33,7 +34,7 @@ final class ExporterInventoryController
         }
         $devices = $query->orderBy('hostname')->simplePaginate(40);
         $known = $inventory->known();
-        // Second, independent fact: which exporters Akvorado is observing now.
+        // Second, independent fact: which exporters Akvorado is observing now (plus recent L3 bitrate).
         $observed = $inventory->observedAddresses();
         $rows = [];
         foreach ($devices as $device) {
@@ -42,8 +43,15 @@ final class ExporterInventoryController
             if (! Gate::allows('view', $device)) { continue; }
             $rows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
         }
+        if ($sort === 'traffic') {
+            usort($rows, static function (array $a, array $b): int {
+                $ra = $a['exporter']['rateBps'] ?? -1.0;
+                $rb = $b['exporter']['rateBps'] ?? -1.0;
+                return ($rb <=> $ra) ?: strcasecmp((string) $a['device']->hostname, (string) $b['device']->hostname);
+            });
+        }
         return view('akvorado-flow::inventory.index', [
-            'rows' => $rows, 'devices' => $devices, 'search' => $search,
+            'rows' => $rows, 'devices' => $devices, 'search' => $search, 'sort' => $sort,
             'available' => $known['ok'], 'notice' => $known['message'],
             'observedAvailable' => $observed['ok'], 'observedNotice' => $observed['message'],
             'observedMinutes' => $observed['minutes'],

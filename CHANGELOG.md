@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.0
+
+- Enrich matching IPv4 and IPv6 addresses in top talkers, conversations, previous-period comparisons, and Sankey tables with clickable badges linking to authorized LibreNMS devices and interfaces (`IpEnricher`).
+- Auto-discover `DstAS`, `SrcCountry`, and `DstCountry` rankings when advertised by Akvorado's configuration endpoint.
+- Add one-click **Inspect peak (±5m)** zoom links on Peak completed stat cards.
+- Annotate well-known TCP/UDP service names (HTTPS, QUIC, DNS, WireGuard, BGP, etc.) and make Protocol/Port mix legend entries clickable drill-down filters.
+- Show recent average L3 traffic per exporter and add a **Busiest exporters** sort option on the Exporter Inventory page.
+- Declutter the investigation form with a collapsible **Filters & grouping** drawer (with active-filter count badge), inline interface search filter, right-aligned panel header actions, a persistent **UTC / Local** chart timezone toggle with local-time preview on custom ranges, and an opt-in **Auto-refresh** selector on rolling windows.
+
 ## v0.7.30
 
 - Restore `limit: 50` on `ExporterAddress` verification and inventory probes so Akvorado Consoles with default `dimensions-limit: 50` do not reject the check, while triggering the targeted `limit: 1` per-exporter fallback once 50 exporters are returned.

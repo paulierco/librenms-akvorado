@@ -13,6 +13,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowDiagnostics;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
 use LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationView;
+use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortTrafficHistory;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortVisibility;
@@ -199,6 +200,12 @@ final class AkvoradoTab implements DeviceTab
             }
             foreach ($duplicates as $name => $_) { unset($names[$name]); }
             $panel['sankeyPortMap'] = $names;
+        }
+        if ($csvReport === null && ! empty($panel['ok'])) {
+            $panel['ipDevices'] = app(IpEnricher::class)->resolve(
+                IpEnricher::extractFromPanel($panel),
+                $request->user()
+            );
         }
         return [
             'panel' => $panel,

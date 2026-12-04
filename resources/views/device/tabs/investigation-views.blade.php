@@ -7,8 +7,9 @@
         ?? (isset($heatmap['start']) && $heatmap['start'] < $end ? max($heatmap['start'], $end - 604800) : $end - $settings['period'] * 60);
     $messages = $errors->getBag('akvoradoSavedView');
 @endphp
-<details style="margin-bottom:10px">
-    <summary>Custom time range</summary>
+<div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:flex-start;margin-bottom:10px">
+<details>
+    <summary style="cursor:pointer;font-size:12px;font-weight:600">Custom time range</summary>
     <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-top:8px">
         @foreach(array_diff_key($settings, ['start' => true, 'end' => true]) as $key => $value)
             <input type="hidden" name="{{ $key }}" value="{{ $value }}" @if($key === 'section') data-akv-current-section @endif>
@@ -23,10 +24,10 @@
         </div>
         <button type="submit" class="btn btn-default">Apply time range</button>
     </form>
-    <p class="text-muted" style="margin:6px 0">Choose a range from 5 minutes to 7 days within the last 8 days.</p>
+    <p class="text-muted" style="margin:6px 0;font-size:12px">Choose a range from 5 minutes to 7 days within the last 8 days. <span data-akv-local-preview></span></p>
 </details>
-<details style="margin-bottom:12px" @if(session()->has('akvoradoSavedStatus') || $messages->any()) open @endif>
-    <summary>Saved views</summary>
+<details @if(session()->has('akvoradoSavedStatus') || $messages->any()) open @endif>
+    <summary style="cursor:pointer;font-size:12px;font-weight:600">Saved views @if($data['savedViews'] !== [])<span class="text-muted">({{ count($data['savedViews']) }})</span>@endif</summary>
     @if(session('akvoradoSavedStatus'))
         <p role="status">{{ session('akvoradoSavedStatus') }}</p>
     @endif
@@ -66,3 +67,23 @@
         </ul>
     @endif
 </details>
+</div>
+<script>
+(function(){
+    var s=document.getElementById('akv-range-start'), e=document.getElementById('akv-range-end');
+    var out=document.querySelector('[data-akv-local-preview]');
+    if(!s || !e || !out) return;
+    function fmt(val){
+        if(!val) return '';
+        var d=new Date(val.length===16 ? val+':00Z' : val+'Z');
+        if(isNaN(d.getTime())) return '';
+        return d.toLocaleString(undefined,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+    }
+    function update(){
+        var a=fmt(s.value), b=fmt(e.value);
+        out.textContent=(a && b) ? ('Local time: '+a+' – '+b) : '';
+    }
+    s.addEventListener('input', update); e.addEventListener('input', update);
+    update();
+})();
+</script>

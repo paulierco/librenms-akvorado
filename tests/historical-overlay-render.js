@@ -152,3 +152,54 @@ themeBg='#2e3338';
 observerCallback();
 assert.equal(fillRectStyles[fillRectStyles.length-1], '#2e3338');
 console.log('PASS canvas charts re-read CSS theme variables when dark mode toggles');
+
+// Timezone toggle (UTC -> Local) and clickable protocol/port donut legend with service names.
+let tzClickHandler=null;
+const tzBtn={textContent:'Time: UTC', setAttribute(){}, addEventListener:(ev,fn)=>{ if(ev==='click') tzClickHandler=fn; }};
+const donutLinks=[];
+const donutLegend={appendChild(row){ donutLinks.push(row); }};
+const donutCanvas={getContext:()=>new Context(), getBoundingClientRect:()=>({width:185,height:185,left:0,top:0}), addEventListener:()=>{}};
+const donutWrap={querySelector:()=>donutCanvas};
+const tzAxisLabels=[];
+const tzCtx=new Context();
+tzCtx.fillText=text=>{ tzAxisLabels.push(text); };
+const tzCanvas={getContext:()=>tzCtx, getBoundingClientRect:()=>({width:261,left:0,top:0}), addEventListener:()=>{}};
+const tzWrap={querySelector:s=>s==='canvas'?tzCanvas:{style:{}}};
+const tzRoot={
+    dataset:{},
+    querySelectorAll:()=>[],
+    querySelector:selector=>({
+        '[data-akv-chart="history_in"]':tzWrap,
+        '[data-akv-legend="history_in"]':legend,
+        '[data-akv-tz-toggle]':tzBtn,
+        '[data-akv-donut]':donutWrap,
+        '[data-akv-donut-legend]':donutLegend,
+        '.akv-chart-payload':{textContent:JSON.stringify({
+            in:chart,
+            donut:[{label:'TCP/443', value:5000, service:'HTTPS', url:'/device/1/akvorado?proto=6&dst_port=443'}]
+        })}
+    })[selector]
+};
+const createdAnchors=[];
+vm.runInNewContext(script,{
+    document:{
+        querySelectorAll:()=>[tzRoot],
+        createElement:tag=>{
+            const el={tag, style:{}, children:[], attrs:{}, appendChild(c){this.children.push(c);}, setAttribute(k,v){this.attrs[k]=v;}, addEventListener(){}};
+            if(tag==='a') createdAnchors.push(el);
+            return el;
+        },
+        createTextNode:text=>text
+    },
+    window:{addEventListener(){}},
+    getComputedStyle:()=>({getPropertyValue:()=>''})
+});
+assert.equal(createdAnchors.length, 1);
+assert.equal(createdAnchors[0].textContent, 'TCP/443 (HTTPS)');
+assert.equal(createdAnchors[0].href, '/device/1/akvorado?proto=6&dst_port=443');
+assert.equal(tzBtn.textContent, 'Time: UTC');
+const beforeToggleCount=tzAxisLabels.length;
+tzClickHandler();
+assert.equal(tzBtn.textContent, 'Time: Local');
+assert(tzAxisLabels.length > beforeToggleCount, 'toggling timezone redraws charts');
+console.log('PASS timezone toggle redraws charts and donut legend links include service names');

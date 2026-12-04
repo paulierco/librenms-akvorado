@@ -4,7 +4,9 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 
 ## Features
 
-- Device and port traffic charts, top talkers, conversations, and filters for host IP or subnet, source or destination IP or subnet, protocol, and destination service port.
+- Device and port traffic charts, top talkers, conversations, and collapsible filters for host IP or subnet, source or destination IP or subnet, protocol, destination service port, VLAN, and MAC—plus inline interface search, one-click peak zoom, UTC/Local time display toggle, and opt-in auto-refresh on rolling windows.
+- Automatic LibreNMS IP-to-device enrichment tags matching IPv4 and IPv6 addresses in top talkers, conversations, previous-period comparisons, and Sankey tables with clickable links to authorized LibreNMS devices and ports.
+- Auto-discovered `DstAS`, `SrcCountry`, and `DstCountry` rankings when advertised by Akvorado, plus clickable protocol/port mix drill-downs annotated with well-known service names.
 - An optional previous-period overlay for the same device, port, and filters. See the largest increases among conversations ranked in both windows and recheck up to eight leading IP pairs from each ranking that did not rank in the other window.
 - A communications map with interface, IP, and service views. The interface view can show only known paths or only paths with unknown ingress, with the excluded bitrate share shown alongside the diagram.
 - Fixed-time incident links that preserve the investigation filters. An optional link opens Akvorado Visualize with the same time window and flow filter.
@@ -13,7 +15,7 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 - Historical overlays compare a selected port’s SNMP rates and Akvorado L2 estimates in shared ingress and egress time buckets.
 - Side-by-side port comparison shows two ports’ rates and traffic shares on the same time grid.
 - Selected-port SNMP counter history aligned to the investigation window, including traffic, errors, and discards. Flow-to-counter coverage estimates are available for comparable L2 traffic queries.
-- A paginated exporter inventory and an optional API for supplying LibreNMS interface metadata to Akvorado.
+- A paginated exporter inventory with recent L3 bitrate and busiest-exporter sorting, plus an optional API for supplying LibreNMS interface metadata to Akvorado.
 
 ## Install
 
@@ -23,7 +25,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.7.30
+./lnms plugin:add community/librenms-akvorado 0.8.0
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -37,7 +39,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.7.30
+./lnms plugin:add community/librenms-akvorado 0.8.0
 php artisan view:clear
 php artisan config:clear
 ~~~

@@ -44,16 +44,16 @@ final class ExporterInventory
     }
 
     /**
-     * Exporter addresses observed in recent flow data. One cached probe, not a
-     * per-device query; the window is bounded and the result is only addresses.
-     * @return array{ok:bool,addresses:array<string,bool>,minutes:int,message:string}
+     * Exporter addresses and recent average L3 bitrates observed in flow data. One cached
+     * probe, not a per-device query; the window is bounded.
+     * @return array{ok:bool,addresses:array<string,bool>,rates:array<string,float>,minutes:int,message:string}
      */
     public function observedAddresses(): array
     {
         $minutes = max(5, min(1440, (int) config('akvorado-flow.inventory_probe_minutes', self::PROBE_MINUTES)));
         $urlHash = hash('sha256', (string) config('akvorado-flow.url', ''));
         try {
-            $addresses = Cache::remember('akvorado-flow-v0730-observed-addresses-'.$minutes.':'.$urlHash,
+            $parsed = Cache::remember('akvorado-flow-v080-observed-addresses-'.$minutes.':'.$urlHash,
                 max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300))),
                 function () use ($minutes): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -63,12 +63,15 @@ final class ExporterInventory
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
                         'limit' => 50, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
                     ]);
-                    return self::normalizeAddressRows($response);
+                    return [
+                        'addresses' => self::normalizeAddressRows($response),
+                        'rates' => self::normalizeAddressRates($response),
+                    ];
                 });
-            return ['ok' => true, 'addresses' => $addresses, 'minutes' => $minutes, 'message' => ''];
+            return ['ok' => true, 'addresses' => $parsed['addresses'], 'rates' => $parsed['rates'], 'minutes' => $minutes, 'message' => ''];
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: exporter address probe unavailable', ['exception_type' => get_class($e)]);
-            return ['ok' => false, 'addresses' => [], 'minutes' => $minutes, 'message' => 'Recent flow activity could not be measured; current export status is unknown.'];
+            return ['ok' => false, 'addresses' => [], 'rates' => [], 'minutes' => $minutes, 'message' => 'Recent flow activity could not be measured; current export status is unknown.'];
         }
     }
 
@@ -122,6 +125,44 @@ final class ExporterInventory
     }
 
     /**
+     * Average observed L3 bitrate (bps) per canonical exporter address.
+     * @return array<string,float>
+     */
+    public static function normalizeAddressRates(array $response): array
+    {
+        $rows = $response['rows'] ?? [];
+        if (! is_array($rows) || count($rows) > 100000) {
+            return [];
+        }
+        $averages = is_array($response['average'] ?? null) ? $response['average'] : [];
+        $points = is_array($response['points'] ?? null) ? $response['points'] : [];
+        $rates = [];
+        foreach ($rows as $i => $row) {
+            $value = is_array($row) ? ($row[0] ?? null) : null;
+            if (! is_scalar($value)) { continue; }
+            $entry = trim((string) $value);
+            if ($entry === '' || strcasecmp($entry, 'Other') === 0) { continue; }
+            $canonical = self::canonicalIp($entry);
+            if ($canonical === null) { continue; }
+
+            $bps = null;
+            if (isset($averages[$i]) && is_numeric($averages[$i]) && is_finite((float) $averages[$i]) && (float) $averages[$i] >= 0) {
+                $bps = (float) $averages[$i];
+            } elseif (isset($points[$i]) && is_array($points[$i]) && $points[$i] !== []) {
+                $valid = array_values(array_filter($points[$i], static fn ($v) => is_numeric($v) && is_finite((float) $v) && (float) $v >= 0));
+                if ($valid !== []) {
+                    $bps = array_sum(array_map('floatval', $valid)) / count($valid);
+                }
+            }
+            if ($bps !== null) {
+                $rates[$canonical] = max($rates[$canonical] ?? 0.0, $bps);
+            }
+        }
+
+        return $rates;
+    }
+
+    /**
      * Device status: mapping, widget membership and observed activity.
      * Never merges the three into a single claim.
      * @param array{ok:bool,addresses:array<string,bool>,names:array<string,bool>,message:string} $inventory
@@ -136,10 +177,11 @@ final class ExporterInventory
         $knownName = isset($inventory['names'][(string) ($device->sysName ?? '')]) || isset($inventory['names'][self::baseName((string) ($device->hostname ?? ''))]);
         $status = ! $inventory['ok'] ? 'unknown' : (($listed || $knownName) ? 'known' : 'not_listed');
         $activity = ! $observed['ok'] ? 'unknown' : (isset($observed['addresses'][$canonical]) ? 'observed' : 'not_observed');
+        $rateBps = ($observed['ok'] && isset($observed['rates'][$canonical])) ? (float) $observed['rates'][$canonical] : null;
         return [
             'status' => $status, 'ip' => $resolved['ip'], 'mapping' => $resolved['method'],
             'confirmed' => $resolved['confirmed'] ?? false,
-            'activity' => $activity, 'probeMinutes' => $observed['minutes'] ?? null,
+            'activity' => $activity, 'rateBps' => $rateBps, 'probeMinutes' => $observed['minutes'] ?? null,
         ];
     }
 

@@ -8,14 +8,19 @@
             <p class="text-muted">Showing authorized LibreNMS devices only (40 per page). Two independent facts are reported per device: <strong>known to Akvorado</strong> (its exporter widget lists identities, including historical names and addresses) and <strong>Sending flows now</strong> (the exporter address observed in the last {{ $observedMinutes }} minutes of flow data). Neither fact alone proves the other; absence from both does not prove export is disabled.</p>
             @unless($available)<div class="alert alert-warning">{{ $notice }} No exporter absence can be inferred.</div>@endunless
             @unless($observedAvailable)<div class="alert alert-warning">{{ $observedNotice }} Flow activity is not described as absent.</div>@endunless
-            <form method="GET" action="{{ route('akvorado.exporters') }}" class="form-inline" style="margin-bottom:15px">
+            <form method="GET" action="{{ route('akvorado.exporters') }}" class="form-inline" style="margin-bottom:15px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
                 <label class="sr-only" for="akv-search">Device hostname</label>
                 <input id="akv-search" class="form-control" type="search" name="q" maxlength="80" value="{{ $search }}" placeholder="Filter by device hostname" />
+                <label class="sr-only" for="akv-sort">Sort order</label>
+                <select id="akv-sort" class="form-control" name="sort">
+                    <option value="hostname" @selected(($sort ?? 'hostname') === 'hostname')>Sort: Hostname</option>
+                    <option value="traffic" @selected(($sort ?? 'hostname') === 'traffic')>Sort: Busiest exporters</option>
+                </select>
                 <button class="btn btn-primary" type="submit">Search</button>
                 <a class="btn btn-default" href="{{ route('akvorado.exporters') }}">Reset</a>
             </form>
             <div class="table-responsive"><table class="table table-striped table-hover">
-                <thead><tr><th>LibreNMS device</th><th>OS</th><th>Exporter candidate IP</th><th>Mapping</th><th>Known to Akvorado</th><th>Sending flows now</th></tr></thead>
+                <thead><tr><th>LibreNMS device</th><th>OS</th><th>Exporter candidate IP</th><th>Mapping</th><th>Known to Akvorado</th><th>Sending flows now</th><th class="text-right">Recent L3 traffic</th></tr></thead>
                 <tbody>
                     @forelse($rows as $row)
                     @php($dev = $row['device'])
@@ -46,13 +51,20 @@
                                 @default <span class="label label-warning">Unknown</span>
                             @endswitch
                         </td>
+                        <td class="text-right text-nowrap">
+                            @if(isset($entry['rateBps']) && $entry['rateBps'] !== null)
+                                {{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::bitrate((float) $entry['rateBps']) }}
+                            @else
+                                <span class="text-muted">—</span>
+                            @endif
+                        </td>
                     </tr>
                     @empty
-                    <tr><td colspan="6" class="text-muted">No authorized devices match the filter.</td></tr>
+                    <tr><td colspan="7" class="text-muted">No authorized devices match the filter.</td></tr>
                     @endforelse
                 </tbody>
             </table></div>
-            <div>{{ $devices->appends(['q' => $search])->links() }}</div>
+            <div>{{ $devices->appends(['q' => $search, 'sort' => $sort ?? 'hostname'])->links() }}</div>
             <div class="alert alert-info" style="margin-top:14px">
                 "Sending flows now" comes from a single cached address probe over the last {{ $observedMinutes }} minutes, not from per-device traffic queries, so it answers <em>is this exporter address being received</em> rather than <em>how much traffic it sent</em>. For volumes, filters and conversations, open a device's Akvorado tab.
                 For setup guidance, see <a target="_blank" rel="noopener noreferrer" href="https://demo.akvorado.net/docs/exporters">Akvorado exporter documentation</a>

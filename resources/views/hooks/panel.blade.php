@@ -65,6 +65,40 @@
         return route('device.akvorado', ['device' => $panel['deviceId']] + $query);
     };
     $canDrill = ($panel['deviceId'] ?? 0) > 0;
+    $donutItems = array_map(static function (array $item) use ($canDrill, $drillUrl): array {
+        if ($canDrill && isset($item['port']) && $item['port'] !== '') {
+            $change = ['dst_port' => $item['port']];
+            if (! empty($item['proto'])) {
+                $change['proto'] = $item['proto'];
+            }
+            $item['url'] = $drillUrl($change);
+        }
+        return $item;
+    }, array_values($panel['portBreakdown'] ?? []));
+    $chartPayload['donut'] = $donutItems;
+    $peakZoomUrl = static function (?int $ts) use ($canDrill, $drillUrl): ?string {
+        if (! $canDrill || $ts === null || $ts <= 0) {
+            return null;
+        }
+        $nowTs = time();
+        $start = max($ts - 300, $nowTs - 691200);
+        $end = min($ts + 300, $nowTs);
+        if ($end - $start < 300) {
+            $start = max($end - 300, $nowTs - 691200);
+        }
+        if ($end - $start < 300 || $end <= $start) {
+            return null;
+        }
+        return $drillUrl(['start' => $start, 'end' => $end, 'section' => 'traffic']);
+    };
+    $ipDevices = is_array($panel['ipDevices'] ?? null) ? $panel['ipDevices'] : [];
+    $deviceForIp = static function (mixed $ip) use ($ipDevices): ?array {
+        if ($ipDevices === []) {
+            return null;
+        }
+        $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($ip);
+        return $norm !== null ? ($ipDevices[$norm] ?? null) : null;
+    };
     $csvParams = $canDrill && config('akvorado-flow.device_tab', true) && isset($panel['windowStart'], $panel['windowEnd'])
         ? ['device' => $panel['deviceId'], 'start' => $panel['windowStart'], 'end' => $panel['windowEnd']] + $baseParams
         : null;
@@ -117,10 +151,18 @@
            container dark so any missing image does not flash white. */
         .dark .akv-viz .akv-native-graph img { background:#2e3338 }
         .akv-viz * { box-sizing:border-box }
-        .akv-viz .akv-head { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:13px }
+        .akv-viz .akv-head { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 14px;margin-bottom:13px }
+        .akv-viz .akv-head-actions { display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:flex-end }
         .akv-viz .akv-head h3 { margin:0;font-size:18px;font-weight:650 }
         .akv-viz .akv-subtitle { color:var(--akv-muted);font-size:12px;margin-top:3px }
         .akv-viz .akv-pill { border-radius:18px;padding:5px 10px;background:var(--akv-pill-bg);color:var(--akv-pill-ink);font-size:12px;font-weight:650 }
+        .akv-viz .akv-dev-badge { display:inline-block;margin-left:5px;padding:1px 6px;border-radius:4px;background:var(--akv-chip-bg);color:var(--akv-chip-ink);font-size:10px;font-weight:600;text-decoration:none!important;vertical-align:middle;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
+        .akv-viz .akv-dev-badge:hover { opacity:.85;text-decoration:underline!important }
+        .akv-viz .akv-svc-tag { color:var(--akv-muted);font-size:11px;margin-left:3px }
+        .akv-viz .akv-donut-link { color:var(--akv-link-ink);text-decoration:none }
+        .akv-viz .akv-donut-link:hover { text-decoration:underline }
+        .akv-viz .akv-peak-link { display:inline-block;margin-top:4px;font-size:11px;color:var(--akv-link-ink);text-decoration:underline }
+        .akv-viz .akv-refresh-select { height:30px;padding:2px 6px;font-size:12px;width:auto;display:inline-block }
         .akv-viz .akv-grid { display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:13px }
         .akv-viz .akv-card { border:1px solid var(--akv-border);background:var(--akv-card-bg);border-radius:9px;overflow:hidden;box-shadow:0 1px 3px rgba(30,45,70,.04);min-width:0 }
         .akv-viz .akv-pad { padding:15px 17px }
@@ -200,11 +242,22 @@
             </div>
         </div>
         @if($isValid)
-            @if($canDrill && isset($panel['windowStart'], $panel['windowEnd']))
-                @include('akvorado-flow::hooks.incident-sharing')
-            @endif
-            <span class="akv-pill">● Akvorado API reachable</span>
-            @if($flowState === 'has_flows')<span class="akv-pill">● Flow data observed</span>@endif
+            <div class="akv-head-actions">
+                @if($canDrill && isset($panel['windowStart'], $panel['windowEnd']))
+                    @include('akvorado-flow::hooks.incident-sharing')
+                @endif
+                <button type="button" class="btn btn-default btn-sm" data-akv-tz-toggle aria-pressed="false" title="Toggle chart timestamps between UTC and browser local time">Time: UTC</button>
+                @if($canDrill && empty($panel['zoomed']))
+                    <label class="sr-only" for="akv-refresh-{{ $panel['deviceId'] }}">Auto-refresh interval</label>
+                    <select class="form-control input-sm akv-refresh-select" id="akv-refresh-{{ $panel['deviceId'] }}" data-akv-refresh data-akv-device-id="{{ $panel['deviceId'] }}" title="Auto-refresh rolling window">
+                        <option value="0">Refresh: Off</option>
+                        <option value="60">Refresh: 1m</option>
+                        <option value="300">Refresh: 5m</option>
+                    </select>
+                @endif
+                <span class="akv-pill">● Akvorado API reachable</span>
+                @if($flowState === 'has_flows')<span class="akv-pill">● Flow data observed</span>@endif
+            </div>
         @endif
     </div>
     @if(!$isValid && !$exporterSetup)
@@ -317,6 +370,8 @@
                                 <div class="akv-card-sub">{{ $cov['label'] ?? '' }} — see “Collection quality”</div>
                             @elseif($notObserved)
                                 <div class="akv-card-sub">SNMP still reports traffic on this direction</div>
+                            @elseif($statKey === 'max' && ($peakUrl = $peakZoomUrl($curve['maxTimestamp'] ?? null)) !== null)
+                                <a class="akv-peak-link" href="{{ $peakUrl }}">Inspect peak (±5m)</a>
                             @endif
                         </div>
                     @endforeach
@@ -325,7 +380,14 @@
                 @php $bucketNote = !empty($curveTotal['partialTailExcluded']) ? 'completed buckets only; the still-filling current bucket is excluded' : 'all returned buckets'; @endphp
                 <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Latest completed combined port bucket' : 'Latest completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['last'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
                 <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Average combined port bucket' : 'Average per completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['avg'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
-                <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Peak combined port bucket' : 'Peak completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['max'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
+                <div class="akv-card akv-stat akv-section" data-akv-section="traffic">
+                    <div class="akv-stat-label">{{ $isPort ? 'Peak combined port bucket' : 'Peak completed bucket' }}</div>
+                    <div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['max'],$metric) }}</div>
+                    <div class="akv-card-sub">{{ $bucketNote }}</div>
+                    @if(($peakUrl = $peakZoomUrl($curveTotal['maxTimestamp'] ?? null)) !== null)
+                        <a class="akv-peak-link" href="{{ $peakUrl }}">Inspect peak (±5m)</a>
+                    @endif
+                </div>
             @endif
             <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">Packet rate · latest completed</div><div class="akv-stat-value">{{ isset($panel['packets']['samples']) && count($panel['packets']['samples']) ? $fmt::packetRate((float)$panel['packets']['last']) : 'Unavailable' }}</div><div class="akv-card-sub">{{ !empty($panel['packets']['partialTailExcluded']) ? 'completed bucket only' : 'all returned buckets' }}</div></div>
 
@@ -502,6 +564,7 @@
                     @php
                         $maxRank = max(1.0, (float)($panel['rankings'][0]['value'] ?? 1));
                         $rankFilter = $queryBuilder::rankingFilter($rankDimension, $entry['label']);
+                        $rankDev = in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($entry['label']) : null;
                     @endphp
                     <div class="akv-row">
                         <span class="akv-row-label" title="{{ $entry['label'] }}">
@@ -510,6 +573,9 @@
                             @elseif($optionalRank && !empty($entry['isUnresolved']) && empty($entry['isOther']))
                                 Unreported
                             @else {{ $entry['label'] }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }} @endif
+                            @if($rankDev)
+                                <a class="akv-dev-badge" href="{{ url('/device/'.$rankDev['device_id']) }}" title="Open {{ $rankDev['name'] }} in LibreNMS">{{ $rankDev['name'] }}@if($rankDev['ifName']) · {{ $rankDev['ifName'] }}@endif</a>
+                            @endif
                         </span>
                         <div style="width:32%;min-width:60px"><div class="akv-meter"><span style="width:{{ min(100, 100 * ((float)$entry['value']) / $maxRank) }}%"></span></div></div>
                         <strong>{{ $fmt::readable((float)$entry['value'],$metric) }}</strong>
@@ -526,9 +592,15 @@
                         <thead><tr><th>Source</th><th>Destination</th><th>Avg L3 bitrate</th></tr></thead>
                         <tbody>
                             @foreach($panel['conversations'] as $flow)
+                                @php($srcDev = $deviceForIp($flow['source']))
+                                @php($dstDev = $deviceForIp($flow['destination']))
                                 <tr>
-                                    <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a>@else <code>{{ $flow['source'] }}</code> @endif</td>
-                                    <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a>@else <code>{{ $flow['destination'] }}</code> @endif</td>
+                                    <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a>@else <code>{{ $flow['source'] }}</code> @endif
+                                        @if($srcDev)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@endif
+                                    </td>
+                                    <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a>@else <code>{{ $flow['destination'] }}</code> @endif
+                                        @if($dstDev)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@endif
+                                    </td>
                                     <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                                 </tr>
                             @endforeach
@@ -543,10 +615,12 @@
                     @foreach(['Sources' => ['entries'=>$panel['topSources'] ?? [], 'param'=>'src'], 'Destinations' => ['entries'=>$panel['topDestinations'] ?? [], 'param'=>'dst']] as $group=>$details)
                         <div class="col-md-6"><h5>{{ $group }}</h5>
                             @forelse(array_slice($details['entries'],0,12) as $talker)
+                                @php($talkerDev = $deviceForIp($talker['address']))
                                 <div class="akv-row"><span class="akv-row-label">
                                     @if($canDrill && $validIp($talker['address']))
                                         <a data-akv-filter-link href="{{ $drillUrl([$details['param']=>$talker['address']]) }}">{{ $talker['address'] }}</a>
                                     @else {{ $talker['address'] }} @endif
+                                    @if($talkerDev)<a class="akv-dev-badge" href="{{ url('/device/'.$talkerDev['device_id']) }}" title="Open {{ $talkerDev['name'] }} in LibreNMS">{{ $talkerDev['name'] }}@if($talkerDev['ifName']) · {{ $talkerDev['ifName'] }}@endif</a>@endif
                                 </span><strong>{{ $fmt::bitrate((float)$talker['bps']) }}</strong></div>
                             @empty <div class="akv-empty">No peers available.</div> @endforelse
                         </div>
@@ -563,11 +637,18 @@
                     <div class="table-responsive"><table class="akv-table">
                         <thead><tr><th>Source IP</th><th>Destination IP</th><th>Protocol</th><th>Destination port</th><th>Avg L3 bitrate</th></tr></thead><tbody>
                         @foreach($panel['detailedFlows'] as $flow)
+                            @php($srcDev = $deviceForIp($flow['source']))
+                            @php($dstDev = $deviceForIp($flow['destination']))
+                            @php($svc = $fmt::serviceName((string)$flow['protocol'], (string)$flow['port']))
                             <tr>
-                                <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a>@else {{ $flow['source'] }} @endif</td>
-                                <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a>@else {{ $flow['destination'] }} @endif</td>
+                                <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a>@else {{ $flow['source'] }} @endif
+                                    @if($srcDev)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@endif
+                                </td>
+                                <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a>@else {{ $flow['destination'] }} @endif
+                                    @if($dstDev)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@endif
+                                </td>
                                 <td>{{ ['6'=>'TCP','17'=>'UDP','1'=>'ICMP','58'=>'ICMPv6'][$flow['protocol']] ?? $flow['protocol'] }}</td>
-                                <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $flow['port'] }}</a>@else {{ $flow['port'] }} @endif</td>
+                                <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $flow['port'] }}</a>@else {{ $flow['port'] }} @endif @if($svc)<span class="akv-svc-tag">({{ $svc }})</span>@endif</td>
                                 <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                             </tr>
                         @endforeach
@@ -639,12 +720,16 @@
                                 <tr>
                                     @foreach($path['values'] as $i=>$value)
                                         @php
-                                            $field = ['SrcAddr'=>'src','DstAddr'=>'dst','DstPort'=>'dst_port'][$sankey['dimensions'][$i] ?? ''] ?? null;
+                                            $colDim = $sankey['dimensions'][$i] ?? '';
+                                            $field = ['SrcAddr'=>'src','DstAddr'=>'dst','DstPort'=>'dst_port'][$colDim] ?? null;
                                             $linkable = $field && $canDrill && $value !== 'Other'
                                                 && $value !== \LibreNMS\Plugins\AkvoradoFlow\Services\SankeyDiagram::PLACEHOLDER_UNRESOLVED
                                                 && ($field==='dst_port' ? $validPort($value) : $validIp($value));
+                                            $colDev = in_array($colDim, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($value) : null;
                                         @endphp
-                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$value,'section'=>'sankey']) }}">{{ $value }}</a>@else {{ $value }} @endif</td>
+                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$value,'section'=>'sankey']) }}">{{ $value }}</a>@else {{ $value }} @endif
+                                            @if($colDev)<a class="akv-dev-badge" href="{{ url('/device/'.$colDev['device_id']) }}" title="Open {{ $colDev['name'] }} in LibreNMS">{{ $colDev['name'] }}@if($colDev['ifName']) · {{ $colDev['ifName'] }}@endif</a>@endif
+                                        </td>
                                     @endforeach
                                     <td>{{ $fmt::bitrate((float)$path['bps']) }}</td>
                                 </tr>
