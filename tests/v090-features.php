@@ -205,5 +205,28 @@ namespace {
     ok(str_contains($globalBlade, 'Network-wide Top Talkers') && str_contains($globalBlade, 'Top Exporters'),
         'global top talkers view renders network-wide cards');
 
-    echo "All v0.9.0 feature tests passed.\n";
+    // 7. v0.9.1 polish: ExporterInventory global filter/sort + structural polish checks.
+    $invRows = [
+        ['device' => (object) ['hostname' => 'sw-quiet'], 'exporter' => ['activity' => 'observed', 'rateBps' => 100.0]],
+        ['device' => (object) ['hostname' => 'ap-none'], 'exporter' => ['activity' => 'not_observed', 'rateBps' => null]],
+        ['device' => (object) ['hostname' => 'sw-busy'], 'exporter' => ['activity' => 'observed', 'rateBps' => 9500.0]],
+    ];
+    $obsSorted = \LibreNMS\Plugins\AkvoradoFlow\Services\ExporterInventory::filterAndSortRows($invRows, true, 'traffic');
+    ok(count($obsSorted) === 2 && $obsSorted[0]['device']->hostname === 'sw-busy' && $obsSorted[1]['device']->hostname === 'sw-quiet',
+        'ExporterInventory::filterAndSortRows filters observed-only and sorts globally by bitrate');
+
+    $invBlade = (string) file_get_contents(__DIR__.'/../resources/views/inventory/index.blade.php');
+    $diagBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/flow-diagnostics.blade.php');
+    $hmBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/traffic-heatmap.blade.php');
+    $pcBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/port-comparison.blade.php');
+    $hoBlade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/historical-overlay.blade.php');
+    ok(str_contains($tabBlade, "'hideFilterChips' => true") && str_contains($tabBlade, 'data-akv-sync-section')
+        && str_contains($panelBlade, 'data-akv-refresh-now') && str_contains($panelBlade, 'data-akv-refresh-countdown'),
+        'device tab deduplicates filter chips, syncs sub-tab links, and exposes smart refresh controls');
+    ok(str_contains($invBlade, 'name="observed"') && str_contains($diagBlade, "15 => '15 minutes'")
+        && str_contains($hoBlade, "15 => '15 minutes'") && str_contains($pcBlade, "15 => 'Last 15 minutes'")
+        && str_contains($hmBlade, 'data-akv-hm-tz-toggle'),
+        'inventory observed-only filter, 15m sub-view presets, and heatmap local tooltips present');
+
+    echo "All v0.9.0 / v0.9.1 feature tests passed.\n";
 }

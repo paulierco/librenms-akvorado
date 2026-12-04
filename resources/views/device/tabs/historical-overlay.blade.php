@@ -7,7 +7,7 @@
             <input type="hidden" name="port" value="{{ $selectedPort->port_id }}">
             <label for="akv-history-period">Lookback</label>
             <select class="form-control" name="period" id="akv-history-period">
-                @foreach([60 => '1 hour', 360 => '6 hours', 1440 => '24 hours', 10080 => '7 days'] as $minutes => $label)
+                @foreach([15 => '15 minutes', 60 => '1 hour', 360 => '6 hours', 1440 => '24 hours', 10080 => '7 days'] as $minutes => $label)
                     <option value="{{ $minutes }}" @selected($period === $minutes)>{{ $label }}</option>
                 @endforeach
             </select>

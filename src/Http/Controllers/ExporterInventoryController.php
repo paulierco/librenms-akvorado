@@ -6,12 +6,16 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Http\Controllers;
 
 use App\Models\Device;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterInventory;
 
 final class ExporterInventoryController
 {
+    public const PER_PAGE = 40;
+    public const MAX_SCAN = 2000;
+
     public function __invoke(Request $request, ExporterInventory $inventory): mixed
     {
         abort_unless(
@@ -26,34 +30,72 @@ final class ExporterInventoryController
         abort_unless(is_string($search) && strlen($search) <= 80, 422);
         $search = trim($search);
         $sort = $request->query('sort') === 'traffic' ? 'traffic' : 'hostname';
+        $observedOnly = $request->query('observed') === '1';
+
         $query = Device::query()->hasAccess($request->user());
         if ($search !== '') {
-            // Literal substring matching, not user-provided LIKE wildcards.
-            $term = str_replace(['\\','%','_'], ['\\\\','\\%','\\_'], $search);
-            $query->where('hostname', 'like', '%'.$term.'%');
+            // Literal substring matching across hostname, display, and sysName (never user LIKE wildcards).
+            $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
+            $query->where(static function ($q) use ($term): void {
+                $q->where('hostname', 'like', '%'.$term.'%')
+                    ->orWhere('display', 'like', '%'.$term.'%')
+                    ->orWhere('sysName', 'like', '%'.$term.'%');
+            });
         }
-        $devices = $query->orderBy('hostname')->simplePaginate(40);
+
         $known = $inventory->known();
         // Second, independent fact: which exporters Akvorado is observing now (plus recent L3 bitrate).
         $observed = $inventory->observedAddresses();
-        $rows = [];
-        foreach ($devices as $device) {
-            // Defense in depth; no entity from the upstream exporter list is
-            // displayed unless matched to an authorized LibreNMS device.
-            if (! Gate::allows('view', $device)) { continue; }
-            $rows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
+        $truncated = false;
+
+        if (! $observedOnly && $sort === 'hostname') {
+            $devices = $query->orderBy('hostname')->simplePaginate(40);
+            $rows = [];
+            foreach ($devices as $device) {
+                // Defense in depth; no entity from the upstream exporter list is
+                // displayed unless matched to an authorized LibreNMS device.
+                if (! Gate::allows('view', $device)) {
+                    continue;
+                }
+                $rows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
+            }
+        } else {
+            // Evaluate up to MAX_SCAN authorized devices so busiest sorting and observed-only
+            // filtering work across pages, not only within a single alphabetical page.
+            $batch = $query->orderBy('hostname')
+                ->limit(self::MAX_SCAN + 1)
+                ->get(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip']);
+            if ($batch->count() > self::MAX_SCAN) {
+                $truncated = true;
+                $batch = $batch->slice(0, self::MAX_SCAN);
+            }
+            $allRows = [];
+            foreach ($batch as $device) {
+                if (! Gate::allows('view', $device)) {
+                    continue;
+                }
+                $allRows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
+            }
+            $filtered = ExporterInventory::filterAndSortRows($allRows, $observedOnly, $sort);
+            $page = max(1, (int) $request->query('page', 1));
+            $offset = ($page - 1) * self::PER_PAGE;
+            // Pass PER_PAGE + 1 items to Paginator so it detects whether a next page exists.
+            $slice = array_slice($filtered, $offset, self::PER_PAGE + 1);
+            $devices = new Paginator($slice, self::PER_PAGE, $page, ['path' => $request->url()]);
+            $rows = array_slice($slice, 0, self::PER_PAGE);
         }
-        if ($sort === 'traffic') {
-            usort($rows, static function (array $a, array $b): int {
-                $ra = $a['exporter']['rateBps'] ?? -1.0;
-                $rb = $b['exporter']['rateBps'] ?? -1.0;
-                return ($rb <=> $ra) ?: strcasecmp((string) $a['device']->hostname, (string) $b['device']->hostname);
-            });
-        }
+
         return view('akvorado-flow::inventory.index', [
-            'rows' => $rows, 'devices' => $devices, 'search' => $search, 'sort' => $sort,
-            'available' => $known['ok'], 'notice' => $known['message'],
-            'observedAvailable' => $observed['ok'], 'observedNotice' => $observed['message'],
+            'rows' => $rows,
+            'devices' => $devices,
+            'search' => $search,
+            'sort' => $sort,
+            'observedOnly' => $observedOnly,
+            'truncated' => $truncated,
+            'available' => $known['ok'],
+            'notice' => $known['message'],
+            'observedAvailable' => $observed['ok'],
+            'observedNotice' => $observed['message'],
             'observedMinutes' => $observed['minutes'],
         ]);
     }

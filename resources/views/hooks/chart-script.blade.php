@@ -31,7 +31,7 @@
         if (kind === 'bytes') {
             return v >= 1e12 ? (v/1e12).toFixed(2)+' TB' : v >= 1e9 ? (v/1e9).toFixed(2)+' GB' : v >= 1e6 ? (v/1e6).toFixed(1)+' MB' : v >= 1000 ? (v/1000).toFixed(1)+' kB' : v.toFixed(0)+' B';
         }
-        return v >= 1e9 ? (v/1e9).toFixed(2)+' Gbps' : v >= 1e6 ? (v/1e6).toFixed(1)+' Mbps' : v >= 1000 ? (v/1000).toFixed(1)+' Kbps' : v.toFixed(0)+' bps';
+        return v >= 1e12 ? (v/1e12).toFixed(2)+' Tbps' : v >= 1e9 ? (v/1e9).toFixed(2)+' Gbps' : v >= 1e6 ? (v/1e6).toFixed(1)+' Mbps' : v >= 1000 ? (v/1000).toFixed(1)+' Kbps' : v.toFixed(0)+' bps';
     }
     let tzMode = 'utc';
     try {
@@ -246,6 +246,7 @@
         const exploded=new Set();
         const anim=safe.map(()=>0);
         let focusIdx=-1;
+        let hoverIdx=-1;
         let rafId=null;
         const slices=[];
         let cursor=0;
@@ -285,14 +286,15 @@
                 const offset=explodePx*anim[i];
                 const sx=cx+Math.cos(s.mid)*offset;
                 const sy=cy+Math.sin(s.mid)*offset;
+                const isHover=i===hoverIdx;
                 ctx.beginPath();
-                ctx.arc(sx,sy,rOuter,s.start,s.end);
+                ctx.arc(sx,sy,isHover?rOuter+2.5:rOuter,s.start,s.end);
                 ctx.arc(sx,sy,rInner,s.end,s.start,true);
                 ctx.closePath();
                 ctx.fillStyle=s.color;
                 ctx.fill();
-                ctx.strokeStyle=th.surface;
-                ctx.lineWidth=1.5;
+                ctx.strokeStyle=isHover?th.ink:th.surface;
+                ctx.lineWidth=isHover?2:1.5;
                 ctx.stroke();
             });
             slices.forEach((s,i)=>{
@@ -363,9 +365,36 @@
             if(Math.hypot(px-cx,py-cy)<rInner)return -2;
             return -1;
         }
+        function toggleSlice(idx){
+            if(idx<0 || idx>=slices.length)return;
+            if(exploded.has(idx)){
+                exploded.delete(idx);
+                const remaining=Array.from(exploded);
+                focusIdx=remaining.length ? remaining[remaining.length-1] : -1;
+            }else{
+                exploded.add(idx);
+                focusIdx=idx;
+            }
+            syncLegend();
+            animate();
+        }
         canvas.addEventListener('mousemove',function(e){
             const hit=hitSlice(e);
             if(canvas.style)canvas.style.cursor=(hit>=0 || (hit===-2 && exploded.size>0)) ? 'pointer' : 'default';
+            const nextHover=hit>=0 ? hit : -1;
+            if(nextHover!==hoverIdx){
+                hoverIdx=nextHover;
+                if(hoverIdx>=0){
+                    const s=slices[hoverIdx];
+                    canvas.title=String(s.item.label)+(s.item.service?' ('+String(s.item.service)+')':'')+' — '+niceNumber(s.value,'l3bps')+' ('+s.pct.toFixed(1)+'%) · Click to pop out';
+                }else{
+                    canvas.title='';
+                }
+                draw();
+            }
+        });
+        canvas.addEventListener('mouseleave',function(){
+            if(hoverIdx!==-1){ hoverIdx=-1; canvas.title=''; draw(); }
         });
         canvas.addEventListener('click',function(e){
             const hit=hitSlice(e);
@@ -373,22 +402,19 @@
                 exploded.clear(); focusIdx=-1; syncLegend(); animate();
                 return;
             }
-            if(hit>=0){
-                if(exploded.has(hit)){
-                    exploded.delete(hit);
-                    const remaining=Array.from(exploded);
-                    focusIdx=remaining.length ? remaining[remaining.length-1] : -1;
-                }else{
-                    exploded.add(hit);
-                    focusIdx=hit;
-                }
-                syncLegend();
-                animate();
-            }
+            if(hit>=0){ toggleSlice(hit); }
         });
         safe.forEach((item,i)=>{
             const row=document.createElement('div');row.className='akv-row';
-            const left=document.createElement('span');const dot=document.createElement('span');dot.className='akv-dot';dot.style.backgroundColor=colors[i%colors.length];left.appendChild(dot);
+            const left=document.createElement('span');
+            const dotBtn=document.createElement('button');
+            dotBtn.type='button';dotBtn.className='akv-donut-dot-btn';
+            dotBtn.title='Pop out '+String(item.label)+' slice';
+            dotBtn.setAttribute('aria-label','Toggle '+String(item.label)+' slice pop-out');
+            const dot=document.createElement('span');dot.className='akv-dot';dot.style.backgroundColor=colors[i%colors.length];
+            dotBtn.appendChild(dot);
+            dotBtn.addEventListener('click',()=>toggleSlice(i));
+            left.appendChild(dotBtn);
             const text=String(item.label)+(item.service ? ' ('+String(item.service)+')' : '');
             if(typeof item.url==='string' && item.url!==''){
                 const a=document.createElement('a');a.className='akv-donut-link';a.setAttribute('data-akv-filter-link','');a.href=item.url;a.textContent=text;
@@ -409,11 +435,29 @@
         root.dataset.akvInitialized='true';
         const tabs=Array.from(root.querySelectorAll('[data-akv-tab]'));
         const sections=Array.from(root.querySelectorAll('[data-akv-section]'));
+        function syncLinksForSection(section) {
+            const rewrite = function(link){
+                if(!link || typeof link.href!=='string')return;
+                try{
+                    const target=new URL(link.href,window.location.href);
+                    if(section==='traffic')target.searchParams.delete('section');
+                    else target.searchParams.set('section',section);
+                    link.href=target.toString();
+                }catch(e){/* preserve link if a browser cannot parse it */}
+            };
+            root.querySelectorAll('a[data-akv-filter-link]').forEach(rewrite);
+            const deviceTab=typeof root.closest==='function' ? root.closest('[data-akv-device-tab]') : null;
+            if(deviceTab && typeof deviceTab.querySelectorAll==='function'){
+                deviceTab.querySelectorAll('a[data-akv-sync-section]').forEach(rewrite);
+            }
+        }
         function activate(section) {
             if(!['traffic','talkers','flows','health','sankey'].includes(section))section='traffic';
             if(tabs.length){
-                const deviceTab=root.closest('[data-akv-device-tab]');
-                deviceTab?.querySelectorAll('[data-akv-current-section]').forEach(field=>{field.value=section;});
+                const deviceTab=typeof root.closest==='function' ? root.closest('[data-akv-device-tab]') : null;
+                if(deviceTab && typeof deviceTab.querySelectorAll==='function'){
+                    deviceTab.querySelectorAll('[data-akv-current-section]').forEach(field=>{field.value=section;});
+                }
             }
             tabs.forEach(tab=>{
                 tab.setAttribute('aria-selected',String(tab.dataset.akvTab===section));
@@ -433,21 +477,14 @@
                 return;
             }
             activate(section);
+            if(window.location && window.location.href){
+                syncLinksForSection(section);
+            }
             if(window.history && window.history.replaceState) {
                 const url=new URL(window.location.href);
                 if(section==='traffic')url.searchParams.delete('section');
                 else url.searchParams.set('section',section);
                 window.history.replaceState(null,'',url.toString());
-                // Also retain the active investigation section when a talker or
-                // conversation link triggers the next server-side query.
-                root.querySelectorAll('a[data-akv-filter-link]').forEach(function(link){
-                    try{
-                        const target=new URL(link.href,window.location.href);
-                        if(section==='traffic')target.searchParams.delete('section');
-                        else target.searchParams.set('section',section);
-                        link.href=target.toString();
-                    }catch(e){/* preserve link if a browser cannot parse it */}
-                });
                 // Update navigation URL used by click-to-zoom without losing filters.
                 if(root.dataset.akvBaseUrl){const base=new URL(root.dataset.akvBaseUrl,window.location.href);
                     if(section==='traffic')base.searchParams.delete('section');
@@ -456,6 +493,9 @@
             }
         }));
         activate(root.dataset.akvInitialSection||'traffic');
+        if(tabs.length && window.location && window.location.href){
+            syncLinksForSection(root.dataset.akvInitialSection||'traffic');
+        }
         const copyButton=root.querySelector('[data-akv-copy]');
         if(copyButton){copyButton.addEventListener('click',async function(){
             const input=root.querySelector('.akv-query-preview');if(!input)return;
@@ -482,19 +522,62 @@
                 redrawHooks.forEach(fn => fn());
             });
         }
+        const refreshNowBtn = root.querySelector('[data-akv-refresh-now]');
+        if (refreshNowBtn) {
+            refreshNowBtn.addEventListener('click', function () {
+                if (window.location && typeof window.location.reload === 'function') window.location.reload();
+            });
+        }
         const refreshSelect = root.querySelector('[data-akv-refresh]');
+        const refreshBadge = root.querySelector('[data-akv-refresh-countdown]');
         if (refreshSelect) {
             const storageKey = 'akv_refresh_' + (refreshSelect.dataset.akvDeviceId || '0');
             let timerId = null;
+            let remaining = 0;
+            let chartHovered = false;
+            root.querySelectorAll('.akv-chart-wrap, .akv-donut-wrap, .akv-sankey-frame').forEach(el => {
+                if (typeof el.addEventListener === 'function') {
+                    el.addEventListener('mouseenter', () => { chartHovered = true; });
+                    el.addEventListener('mouseleave', () => { chartHovered = false; });
+                }
+            });
+            const isTyping = () => {
+                const active = document.activeElement;
+                if (!active || !active.tagName) return false;
+                const tag = String(active.tagName).toUpperCase();
+                return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!active.isContentEditable;
+            };
+            const renderCountdown = (paused) => {
+                if (!refreshBadge) return;
+                if (remaining <= 0) {
+                    refreshBadge.hidden = true;
+                    refreshBadge.textContent = '';
+                    return;
+                }
+                refreshBadge.hidden = false;
+                refreshBadge.textContent = paused ? 'paused' : (remaining + 's');
+            };
             const applyRefresh = (seconds) => {
                 if (timerId !== null) { clearInterval(timerId); timerId = null; }
                 const secs = [60, 300].includes(Number(seconds)) ? Number(seconds) : 0;
                 refreshSelect.value = String(secs);
-                if (secs > 0) {
+                remaining = secs;
+                renderCountdown(false);
+                if (secs > 0 && typeof setInterval === 'function') {
                     timerId = setInterval(() => {
                         if (typeof document.hidden === 'boolean' && document.hidden) return;
-                        window.location.reload();
-                    }, secs * 1000);
+                        if (chartHovered || isTyping()) {
+                            renderCountdown(true);
+                            return;
+                        }
+                        remaining--;
+                        renderCountdown(false);
+                        if (remaining <= 0) {
+                            clearInterval(timerId);
+                            timerId = null;
+                            if (window.location && typeof window.location.reload === 'function') window.location.reload();
+                        }
+                    }, 1000);
                 }
             };
             try {
@@ -507,6 +590,33 @@
                 const secs = Number(refreshSelect.value) || 0;
                 try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(storageKey, String(secs)); } catch (e) {}
                 applyRefresh(secs);
+            });
+        }
+        // Keyboard shortcuts on the Device tab: 1-5 switch sub-tabs, [ / ] step window, r reloads.
+        if (tabs.length && typeof document.addEventListener === 'function' && !window.__akvShortcutsBound) {
+            window.__akvShortcutsBound = true;
+            document.addEventListener('keydown', function (e) {
+                if (e.ctrlKey || e.metaKey || e.altKey) return;
+                const active = document.activeElement;
+                if (active && active.tagName) {
+                    const tag = String(active.tagName).toUpperCase();
+                    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) return;
+                }
+                if (e.key >= '1' && e.key <= '5') {
+                    const targetTab = tabs[Number(e.key) - 1];
+                    if (targetTab && typeof targetTab.click === 'function') { e.preventDefault(); targetTab.click(); }
+                } else if (e.key === '[' || e.key === ']') {
+                    const deviceTab = typeof root.closest === 'function' ? root.closest('[data-akv-device-tab]') : null;
+                    const sel = e.key === '[' ? 'a[data-akv-step-prev]' : 'a[data-akv-step-next]';
+                    const stepLink = deviceTab && typeof deviceTab.querySelector === 'function' ? deviceTab.querySelector(sel) : null;
+                    if (stepLink && stepLink.href && window.location && typeof window.location.assign === 'function') {
+                        e.preventDefault();
+                        window.location.assign(stepLink.href);
+                    }
+                } else if (e.key === 'r' && window.location && typeof window.location.reload === 'function') {
+                    e.preventDefault();
+                    window.location.reload();
+                }
             });
         }
 

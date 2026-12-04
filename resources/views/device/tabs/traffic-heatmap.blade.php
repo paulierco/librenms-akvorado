@@ -25,7 +25,10 @@
         .akv-heatmap .akv-hm-legend { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:8px; font-size:12px }
         .akv-heatmap .akv-hm-swatch { display:inline-block; width:16px; height:13px; border-radius:2px }
     </style>
-    <div class="panel-heading"><strong>Traffic heatmap</strong></div>
+    <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <strong>Traffic heatmap</strong>
+        <button type="button" class="btn btn-default btn-xs" data-akv-hm-tz-toggle aria-pressed="false" title="Show browser local-time equivalents in cell tooltips">Tooltips: UTC</button>
+    </div>
     <div class="panel-body">
         <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:12px">
             <input type="hidden" name="section" value="traffic-heatmap">
@@ -97,12 +100,12 @@
                                     @endphp
                                     <td>
                                         @if($cell !== null && $mean > 0 && $cell['start'] >= $oldestDrill)
-                                            <a class="akv-hm-cell" data-level="{{ $level }}" title="{{ $title }}" href="{{ route('device.akvorado', [
+                                            <a class="akv-hm-cell" data-level="{{ $level }}" data-utc-start="{{ $cell['start'] }}" data-utc-title="{{ $title }}" title="{{ $title }}" href="{{ route('device.akvorado', [
                                                 'device' => $device->device_id, 'port' => $selectedPort?->port_id, 'metric' => 'l3bps',
                                                 'start' => $cell['start'], 'end' => $cell['start'] + 3600,
                                             ]) }}"><span class="sr-only">{{ $title }}. Open hour.</span></a>
                                         @else
-                                            <span class="akv-hm-cell" @if($cell !== null) data-level="{{ $level }}" @endif title="{{ $title }}"><span class="sr-only">{{ $title }}</span></span>
+                                            <span class="akv-hm-cell" @if($cell !== null) data-level="{{ $level }}" data-utc-start="{{ $cell['start'] }}" data-utc-title="{{ $title }}" @endif title="{{ $title }}"><span class="sr-only">{{ $title }}</span></span>
                                         @endif
                                     </td>
                                 @endfor
@@ -139,4 +142,36 @@
             </p>
         @endif
     </div>
+    <script>
+    (function(){
+        var btn = document.querySelector('[data-akv-hm-tz-toggle]');
+        var cells = Array.from(document.querySelectorAll('.akv-heatmap [data-utc-start]'));
+        if (!btn) return;
+        var mode = 'utc';
+        try { if (typeof localStorage !== 'undefined' && localStorage.getItem('akv_tz_mode') === 'local') mode = 'local'; } catch (e) {}
+        function pad2(n){ return n < 10 ? '0' + n : String(n); }
+        function apply(){
+            btn.textContent = mode === 'local' ? 'Tooltips: Local + UTC' : 'Tooltips: UTC';
+            btn.setAttribute('aria-pressed', String(mode === 'local'));
+            cells.forEach(function(cell){
+                var base = cell.dataset.utcTitle || cell.getAttribute('title') || '';
+                if (mode !== 'local') {
+                    cell.setAttribute('title', base);
+                    return;
+                }
+                var ts = Number(cell.dataset.utcStart);
+                if (!Number.isFinite(ts) || ts <= 0) return;
+                var d = new Date(ts * 1000);
+                var localStr = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ' Local';
+                cell.setAttribute('title', localStr + ' (' + base + ')');
+            });
+        }
+        btn.addEventListener('click', function(){
+            mode = mode === 'local' ? 'utc' : 'local';
+            try { if (typeof localStorage !== 'undefined') localStorage.setItem('akv_tz_mode', mode); } catch (e) {}
+            apply();
+        });
+        apply();
+    })();
+    </script>
 </div>

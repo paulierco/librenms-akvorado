@@ -185,6 +185,31 @@ final class ExporterInventory
         ];
     }
 
+    /**
+     * Filter and sort evaluated inventory rows across the full matched device set.
+     *
+     * @param list<array{device:object,exporter:array<string,mixed>}> $rows
+     * @return list<array{device:object,exporter:array<string,mixed>}>
+     */
+    public static function filterAndSortRows(array $rows, bool $observedOnly, string $sort): array
+    {
+        if ($observedOnly) {
+            $rows = array_values(array_filter(
+                $rows,
+                static fn (array $row): bool => ($row['exporter']['activity'] ?? '') === 'observed'
+            ));
+        }
+        if ($sort === 'traffic') {
+            usort($rows, static function (array $a, array $b): int {
+                $ra = $a['exporter']['rateBps'] ?? -1.0;
+                $rb = $b['exporter']['rateBps'] ?? -1.0;
+                return ($rb <=> $ra) ?: strcasecmp((string) ($a['device']->hostname ?? ''), (string) ($b['device']->hostname ?? ''));
+            });
+        }
+
+        return $rows;
+    }
+
     /** Hostname without its DNS suffix, e.g. "example-switch" from "example-switch.example.net". */
     private static function baseName(string $hostname): string
     {

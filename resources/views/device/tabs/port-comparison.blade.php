@@ -36,7 +36,7 @@
                         @if($bounds)
                             <option value="fixed" selected>Current fixed window</option>
                         @endif
-                        @foreach([60 => 'Last hour', 360 => 'Last 6 hours', 1440 => 'Last 24 hours', 10080 => 'Last 7 days'] as $minutes => $label)
+                        @foreach([15 => 'Last 15 minutes', 60 => 'Last hour', 360 => 'Last 6 hours', 1440 => 'Last 24 hours', 10080 => 'Last 7 days'] as $minutes => $label)
                             <option value="{{ $minutes }}" @selected(!$bounds && $period === $minutes)>{{ $label }}</option>
                         @endforeach
                     </select>

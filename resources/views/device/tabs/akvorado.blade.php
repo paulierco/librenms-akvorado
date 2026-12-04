@@ -140,17 +140,17 @@
                                 <label style="display:block;font-size:12px">Time range</label>
                                 <div class="akv-time-pills" role="group" aria-label="Time range presets and stepping" data-akv-time-pills>
                                     @if($prevStepUrl !== null)
-                                        <a class="btn btn-default btn-sm" href="{{ $prevStepUrl }}" title="Step backward by one window" data-akv-step-prev>← Prev</a>
+                                        <a class="btn btn-default btn-sm" href="{{ $prevStepUrl }}" title="Step backward by one window (shortcut: [)" data-akv-step-prev data-akv-sync-section>← Prev</a>
                                     @else
                                         <button type="button" class="btn btn-default btn-sm" disabled title="At retention limit">← Prev</button>
                                     @endif
                                     @foreach($periodPresets as $mins => $shortLabel)
                                         <a class="btn btn-sm {{ (!$data['bounds'] && (int) $data['period'] === $mins) ? 'btn-primary' : 'btn-default' }}"
                                            href="{{ $tabUrl(['period' => $mins, 'start' => null, 'end' => null]) }}"
-                                           data-akv-preset="{{ $mins }}">{{ $shortLabel }}</a>
+                                           data-akv-preset="{{ $mins }}" data-akv-sync-section>{{ $shortLabel }}</a>
                                     @endforeach
                                     @if($nextStepUrl !== null)
-                                        <a class="btn btn-default btn-sm" href="{{ $nextStepUrl }}" title="Step forward by one window" data-akv-step-next>Next →</a>
+                                        <a class="btn btn-default btn-sm" href="{{ $nextStepUrl }}" title="Step forward by one window (shortcut: ])" data-akv-step-next data-akv-sync-section>Next →</a>
                                     @else
                                         <button type="button" class="btn btn-default btn-sm" disabled title="Already at latest time">Next →</button>
                                     @endif
@@ -263,16 +263,16 @@
                                 @php
                                     $chipValue = $field === 'proto' ? ($protoNames[(string) $val] ?? $val) : $val;
                                 @endphp
-                                <a class="akv-top-chip" href="{{ $tabUrl([$field => null]) }}" title="Remove this filter">
+                                <a class="akv-top-chip" data-akv-sync-section href="{{ $tabUrl([$field => null]) }}" title="Remove this filter">
                                     {{ $tabFilterLabels[$field] ?? $field }}@if($field !== 'hide_non_ip'): {{ $chipValue }}@endif ×
                                 </a>
                             @endforeach
                             @if($data['bounds'])
-                                <a class="akv-top-chip" href="{{ $tabUrl(['start' => null, 'end' => null]) }}" title="Return to rolling window">
+                                <a class="akv-top-chip" data-akv-sync-section href="{{ $tabUrl(['start' => null, 'end' => null]) }}" title="Return to rolling preset ({{ $data['bounds']['start']->format('Y-m-d H:i:s') }} – {{ $data['bounds']['end']->format('Y-m-d H:i:s') }} UTC)">
                                     Fixed window ({{ $data['bounds']['start']->format('m-d H:i') }} – {{ $data['bounds']['end']->format('H:i') }} UTC) ×
                                 </a>
                             @endif
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null])) }}" style="font-size:11px;text-decoration:underline">Clear all</a>
+                            <a data-akv-sync-section href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null])) }}" style="font-size:11px;text-decoration:underline">Clear all</a>
                         </div>
                     @endif
                     @if($data['selectedPort'] && count($data['panel']['lagMembers'] ?? []) > 0)
@@ -299,12 +299,6 @@
                             <code>ports_stack</code> relationships for its aggregates, and the plugin deliberately
                             does not collect membership from a scheduled SNMP job. The logical-port Akvorado query
                             remains available; treat aggregate ingress as unattributed rather than zero traffic.
-                        </div>
-                    @endif
-                    @if($data['bounds'])
-                        <div class="alert alert-info" style="margin:12px 0 0">
-                            <strong>Fixed window</strong> {{ $data['bounds']['start']->format('Y-m-d H:i:s') }} – {{ $data['bounds']['end']->format('Y-m-d H:i:s') }} UTC.
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id] + array_diff_key($data['viewSettings'], ['start' => true, 'end' => true])) }}">Return to the selected preset</a>
                         </div>
                     @endif
                     <script>
@@ -354,6 +348,7 @@
                     'panel' => $data['panel'],
                     'heading' => $data['selectedPort'] ? 'Traffic — '.($data['selectedPort']->ifName ?? 'Port') : 'Switch traffic',
                     'context' => $data['selectedPort'] ? 'ifIndex '.($data['selectedPort']->ifIndex ?? '?') : $device->hostname,
+                    'hideFilterChips' => true,
                 ])
             @endif
         </div></div>

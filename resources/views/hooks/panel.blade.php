@@ -166,6 +166,9 @@
         .akv-viz .akv-donut-link:hover { text-decoration:underline }
         .akv-viz .akv-peak-link { display:inline-block;margin-top:4px;font-size:11px;color:var(--akv-link-ink);text-decoration:underline }
         .akv-viz .akv-refresh-select { height:30px;padding:2px 6px;font-size:12px;width:auto;display:inline-block }
+        .akv-viz .akv-refresh-countdown { font-size:11px;color:var(--akv-muted);min-width:26px;text-align:right;font-variant-numeric:tabular-nums }
+        .akv-viz .akv-donut-dot-btn { appearance:none;background:none;border:0;padding:0;margin:0;cursor:pointer;display:inline-flex;align-items:center;vertical-align:middle }
+        .akv-viz .akv-donut-dot-btn:hover .akv-dot { transform:scale(1.25) }
         .akv-viz .akv-grid { display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:13px }
         .akv-viz .akv-card { border:1px solid var(--akv-border);background:var(--akv-card-bg);border-radius:9px;overflow:hidden;box-shadow:0 1px 3px rgba(30,45,70,.04);min-width:0 }
         .akv-viz .akv-pad { padding:15px 17px }
@@ -252,12 +255,14 @@
                 @endif
                 <button type="button" class="btn btn-default btn-sm" data-akv-tz-toggle aria-pressed="false" title="Toggle chart timestamps between UTC and browser local time">Time: UTC</button>
                 @if($canDrill && empty($panel['zoomed']))
+                    <button type="button" class="btn btn-default btn-sm" data-akv-refresh-now title="Refresh now (shortcut: r)" aria-label="Refresh traffic data"><i class="fa fa-refresh" aria-hidden="true"></i></button>
                     <label class="sr-only" for="akv-refresh-{{ $panel['deviceId'] }}">Auto-refresh interval</label>
-                    <select class="form-control input-sm akv-refresh-select" id="akv-refresh-{{ $panel['deviceId'] }}" data-akv-refresh data-akv-device-id="{{ $panel['deviceId'] }}" title="Auto-refresh rolling window">
+                    <select class="form-control input-sm akv-refresh-select" id="akv-refresh-{{ $panel['deviceId'] }}" data-akv-refresh data-akv-device-id="{{ $panel['deviceId'] }}" title="Auto-refresh rolling window (pauses while inspecting)">
                         <option value="0">Refresh: Off</option>
                         <option value="60">Refresh: 1m</option>
                         <option value="300">Refresh: 5m</option>
                     </select>
+                    <span class="akv-refresh-countdown" data-akv-refresh-countdown hidden></span>
                 @endif
                 <span class="akv-pill">● Akvorado API reachable</span>
                 @if($flowState === 'has_flows')<span class="akv-pill">● Flow data observed</span>@endif
@@ -331,7 +336,7 @@
             <button type="button" role="tab" aria-selected="false" data-akv-tab="sankey">Communications map</button>
             <button type="button" role="tab" aria-selected="false" data-akv-tab="health">Port health</button>
         </div>
-        @if($hasFocus || !empty($panel['zoomed']))
+        @if(empty($hideFilterChips) && ($hasFocus || !empty($panel['zoomed'])))
             @php $panelProtoNames = ['6' => 'TCP', '17' => 'UDP', '1' => 'ICMP', '58' => 'ICMPv6']; @endphp
             <div class="akv-filters"><strong style="font-size:12px">Active investigation:</strong>
                 @foreach($focused as $field=>$value)

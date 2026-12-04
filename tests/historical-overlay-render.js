@@ -258,3 +258,73 @@ donutTexts.length=0;
 donutHandlers.click({clientX:120+62, clientY:120});
 assert(!donutTexts.includes('60.0%'), 'clicking a popped slice again collapses it and hides outer percentage');
 console.log('PASS donut draws a true 1:1 circle and toggles exploded pizza slices with outer percentages');
+
+// v0.9.1 polish: legend dot button toggles slice pop-out, sub-tab sync rewrites top links, and keyboard shortcuts work safely.
+const dotButtons=[];
+const dotTexts=[];
+const dotCtx=new Context();
+dotCtx.fillText=t=>dotTexts.push(t);
+const dotCanvas={width:0,height:0,style:{},title:'',getContext:()=>dotCtx,getBoundingClientRect:()=>({width:240,height:240,left:0,top:0}),addEventListener(){}};
+const syncLink={href:'https://nms.test/device/5/akvorado?period=360'};
+const stepPrevLink={href:'https://nms.test/device/5/akvorado?start=1000&end=2000'};
+const tabClicks=[];
+const tabBtns=['traffic','talkers','flows','sankey','health'].map(name=>{
+    const el={dataset:{akvTab:name},attrs:{},handlers:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(ev,fn){this.handlers[ev]=fn;},click(){tabClicks.push(name); if(this.handlers.click)this.handlers.click();}};
+    return el;
+});
+const fakeDeviceTab={
+    querySelectorAll:s=>s==='a[data-akv-sync-section]'?[syncLink]:[],
+    querySelector:s=>s==='a[data-akv-step-prev]'?stepPrevLink:null
+};
+const syncRoot={
+    dataset:{akvInitialSection:'traffic',akvBaseUrl:'https://nms.test/device/5/akvorado?period=60'},
+    closest:s=>s==='[data-akv-device-tab]'?fakeDeviceTab:null,
+    querySelectorAll:s=>s==='[data-akv-tab]'?tabBtns:[],
+    querySelector:s=>({
+        '[data-akv-donut]':{querySelector:()=>dotCanvas},
+        '[data-akv-donut-legend]':{appendChild(){}},
+        '.akv-chart-payload':{textContent:JSON.stringify({donut:[{label:'TCP/443',value:2e12,service:'HTTPS'}]})}
+    })[s]
+};
+let keydownHandler=null;
+let navigatedTo=null;
+let reloaded=false;
+const fakeDoc={
+    activeElement:{tagName:'BODY'},
+    addEventListener:(ev,fn)=>{if(ev==='keydown')keydownHandler=fn;},
+    querySelectorAll:()=>[syncRoot],
+    createElement:tag=>{
+        const el={tag,style:{},className:'',classList:{toggle(){}},handlers:{},appendChild(){},setAttribute(){},addEventListener(ev,fn){this.handlers[ev]=fn;}};
+        if(tag==='button') dotButtons.push(el);
+        return el;
+    },
+    createTextNode:t=>t
+};
+vm.runInNewContext(script,{
+    URL,
+    document:fakeDoc,
+    window:{
+        location:{href:'https://nms.test/device/5/akvorado?period=60', assign(u){navigatedTo=u;}, reload(){reloaded=true;}},
+        history:{replaceState(){}},
+        addEventListener(){}
+    },
+    getComputedStyle:()=>({getPropertyValue:()=>''})
+});
+assert(dotTexts.includes('2.00 Tbps'), 'niceNumber formats Tbps rates cleanly');
+assert(dotButtons.length===1 && typeof dotButtons[0].handlers.click==='function', 'donut legend renders clickable swatch button');
+dotTexts.length=0;
+dotButtons[0].handlers.click();
+assert(dotTexts.includes('100.0%'), 'clicking legend color swatch pops out its slice');
+// Switch to Conversations tab via keyboard shortcut '3' and verify syncLink keeps section=flows.
+keydownHandler({key:'3',preventDefault(){}});
+assert(tabClicks.includes('flows') && syncLink.href.includes('section=flows'), 'sub-tab switch updates top time-pill/chip sync links');
+// Keyboard '[' steps backward, ignored when typing in INPUT.
+fakeDoc.activeElement={tagName:'INPUT'};
+keydownHandler({key:'[',preventDefault(){}});
+assert.equal(navigatedTo, null, 'keyboard shortcuts are ignored while focused in an input');
+fakeDoc.activeElement={tagName:'BODY'};
+keydownHandler({key:'[',preventDefault(){}});
+assert.equal(navigatedTo, stepPrevLink.href, 'bracket shortcut navigates to previous window');
+keydownHandler({key:'r',preventDefault(){}});
+assert.equal(reloaded, true, 'r shortcut reloads page');
+console.log('PASS v0.9.1 polish: Tbps formatting, legend dot slice pop-out, sub-tab link sync, and keyboard shortcuts');

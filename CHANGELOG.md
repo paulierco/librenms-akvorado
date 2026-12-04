@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.1
+
+- Deduplicate active-filter chips and fixed-window banners on the device tab so only one clean bar renders while preserving chips on the standalone Port tab.
+- Keep the current sub-tab (`Top talkers`, `Conversations`, `Communications map`, `Port health`) when clicking time-range pills, `← Prev` / `Next →` step links, or active filter chips.
+- Upgrade Exporter Inventory with an **Observed sending only** filter, true cross-page busiest-exporter sorting (across up to 2,000 authorized devices), and multi-field search (`hostname`, `display`, `sysName`).
+- Add smarter auto-refresh with a live countdown that pauses while hovering charts or typing in filters, plus a manual **Refresh now** button.
+- Polish Protocol / port mix donut with slice hover highlights, clickable legend color swatches to pop out slices without leaving the page, and `Tbps` rate formatting.
+- Add the `15m` lookback preset to Flow Diagnostics, Historical Overlay, and Port Comparison, and add a `Tooltips: UTC / Local + UTC` toggle to the Traffic Heatmap.
+- Add power-user keyboard shortcuts on the device tab (`1`–`5` switch tabs, `[` / `]` step windows, `r` reloads; ignored inside inputs).
+
 ## v0.9.0
 
 - Fix Sankey diagram rightmost column header clipping (`OutIfName` right-aligned inside SVG bounds), fix ribbon hover reset opacity, and add node-hover path highlighting (dims unrelated ribbons when hovering a port or IP).
