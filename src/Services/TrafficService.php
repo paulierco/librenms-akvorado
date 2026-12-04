@@ -41,7 +41,7 @@ final class TrafficService
         $urlHash = hash('sha256', $url);
         try {
             $addresses = Cache::remember(
-                'akvorado-exporter-addresses-v2:'.$urlHash,
+                'akvorado-exporter-addresses-v3:'.$urlHash,
                 $this->cacheTtl(),
                 function (): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -49,7 +49,7 @@ final class TrafficService
                         'dimensions' => ['ExporterAddress'],
                         'start' => $now->modify('-15 minutes')->format('Y-m-d\TH:i:s\Z'),
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
-                        'limit' => 250, 'points' => 5, 'units' => 'l3bps',
+                        'limit' => 50, 'points' => 5, 'units' => 'l3bps',
                     ]);
                     $rows = $response['rows'] ?? null;
                     if (! is_array($rows)) {
@@ -66,16 +66,18 @@ final class TrafficService
             if (ExporterResolver::isKnownExporter($resolved, $addresses)) {
                 return 'confirmed';
             }
-            // In deployments with >250 exporters, the candidate may be outside the top list.
-            // Run a single bounded probe filtered directly to this exporter address.
-            if (count($addresses) >= 250) {
+            // Akvorado's default dimensions-limit is 50. When the top-50 list is full,
+            // run a single bounded probe filtered directly to this exporter address.
+            if (count($addresses) >= 50) {
                 $ip = (string) $resolved['ip'];
                 $observed = Cache::remember(
                     'akvorado-exporter-address-probe-v1:'.hash('sha256', $url.'|'.$ip),
                     $this->cacheTtl(),
                     function () use ($ip): bool {
                         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-                        $response = $this->client->post('graph/line', FlowQuery::line($ip, null, 15, $now, 'l3bps'));
+                        $query = FlowQuery::line($ip, null, 60, $now, 'l3bps', start: $now->modify('-15 minutes'));
+                        $query['points'] = 5;
+                        $response = $this->client->post('graph/line', $query);
                         $curve = FlowFormatter::line($response, 'l3bps', 15);
                         foreach ($curve['samples'] as $sample) {
                             if ($sample > 0.0) {

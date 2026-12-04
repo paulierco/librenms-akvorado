@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.30
+
+- Restore `limit: 50` on `ExporterAddress` verification and inventory probes so Akvorado Consoles with default `dimensions-limit: 50` do not reject the check, while triggering the targeted `limit: 1` per-exporter fallback once 50 exporters are returned.
+
 ## v0.7.29
 
 - Preserve multi-bucket zero-traffic outages on rolling charts and keep all completed buckets on historical fixed windows.

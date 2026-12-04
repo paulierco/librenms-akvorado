@@ -23,7 +23,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.7.29
+./lnms plugin:add community/librenms-akvorado 0.7.30
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -37,7 +37,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.7.29
+./lnms plugin:add community/librenms-akvorado 0.7.30
 php artisan view:clear
 php artisan config:clear
 ~~~

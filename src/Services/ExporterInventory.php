@@ -53,7 +53,7 @@ final class ExporterInventory
         $minutes = max(5, min(1440, (int) config('akvorado-flow.inventory_probe_minutes', self::PROBE_MINUTES)));
         $urlHash = hash('sha256', (string) config('akvorado-flow.url', ''));
         try {
-            $addresses = Cache::remember('akvorado-flow-v0729-observed-addresses-'.$minutes.':'.$urlHash,
+            $addresses = Cache::remember('akvorado-flow-v0730-observed-addresses-'.$minutes.':'.$urlHash,
                 max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300))),
                 function () use ($minutes): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -61,7 +61,7 @@ final class ExporterInventory
                         'dimensions' => ['ExporterAddress'],
                         'start' => $now->modify('-'.$minutes.' minutes')->format('Y-m-d\TH:i:s\Z'),
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
-                        'limit' => 250, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
+                        'limit' => 50, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
                     ]);
                     return self::normalizeAddressRows($response);
                 });

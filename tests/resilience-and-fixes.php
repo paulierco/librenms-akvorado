@@ -37,8 +37,12 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
         public int $poolCalls = 0;
         public array $requests = [];
         public bool $failSankeyOnce = false;
+        public ?\Closure $handler = null;
         public function post(string $endpoint, array $payload): array {
             $this->requests[] = [$endpoint, $payload];
+            if ($this->handler !== null) {
+                return ($this->handler)($endpoint, $payload);
+            }
             if ($endpoint === 'graph/sankey' && ($payload['dimensions'] ?? null) === ['InIfName', 'OutIfName'] && $this->failSankeyOnce) {
                 $this->failSankeyOnce = false;
                 throw new \RuntimeException('Akvorado API request failed (HTTP 503)');
@@ -175,6 +179,31 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
     $historySrc = (string) file_get_contents(__DIR__.'/../src/Services/PortTrafficHistory.php');
     ok(str_contains($heatmapSrc, "->where('deleted', 0)") && str_contains($historySrc, "->where('deleted', 0)"),
         'heatmap and port comparison exclude soft-deleted ports from uniqueness checks');
+
+    // 8. Exporter probes stay within Akvorado's default dimensions-limit (50) and fall back to a per-exporter probe.
+    \Illuminate\Support\Facades\Cache::$store = [];
+    $GLOBALS['akv_test_config']['akvorado-flow.exporter_map'] = '{}';
+    $GLOBALS['akv_test_config']['akvorado-flow.auto_match_management_ip'] = true;
+    $probeClient = new AkvoradoClient();
+    $probePayloads = [];
+    $probeClient->handler = static function (string $endpoint, array $payload) use (&$probePayloads): array {
+        $probePayloads[] = $payload;
+        if (($payload['limit'] ?? 0) > 50) {
+            throw new \RuntimeException('Akvorado API request failed (HTTP 400)');
+        }
+        if (($payload['dimensions'] ?? []) === ['ExporterAddress']) {
+            return ['rows' => array_map(static fn (int $i) => ['192.0.2.'.$i], range(1, 50))];
+        }
+        return ['t' => ['2026-11-20T11:00:00Z', '2026-11-20T11:03:00Z'], 'points' => [[1000, 2000]], 'axis' => [1]];
+    };
+    $probeService = new TrafficService($resolver, $probeClient);
+    ok($probeService->exporterStatus((object) ['device_id' => 99, 'ip' => '198.51.100.51']) === 'confirmed'
+        && ($probePayloads[0]['limit'] ?? 0) === 50
+        && count($probePayloads) === 2
+        && ($probePayloads[1]['limit'] ?? 0) === 1,
+        'exporterStatus stays within limit=50 and confirms >50th exporter via targeted probe');
+    $invSrc = (string) file_get_contents(__DIR__.'/../src/Services/ExporterInventory.php');
+    ok(str_contains($invSrc, "'limit' => 50"), 'ExporterInventory probe stays within Akvorado default limit=50');
 
     echo "All resilience and regression tests passed.\n";
 }
