@@ -90,7 +90,9 @@
                 lookup[stage].set(node.name,node);
                 current+=node.height+gap;
             });
-            svg.appendChild(svgEl('text',{x:stageX(stage),y:23,'font-size':13,'font-weight':700,fill:t.heading},dimensions[stage]));
+            const headingX = stage === stages - 1 ? stageX(stage) + nodeW : (stage > 0 ? stageX(stage) + nodeW / 2 : stageX(stage));
+            const headingAnchor = stage === stages - 1 ? 'end' : (stage > 0 ? 'middle' : 'start');
+            svg.appendChild(svgEl('text',{x:headingX,y:23,'font-size':13,'font-weight':700,'text-anchor':headingAnchor,fill:t.heading},dimensions[stage]));
         });
         const under=svgEl('g',{'fill-opacity':'.42'});
         const edges=Array.from(links.values()).sort((a,b)=>a.stage-b.stage || series[a.stage].findIndex(n=>n.name===a.from)-series[b.stage].findIndex(n=>n.name===b.from) || b.weight-a.weight);
@@ -110,6 +112,7 @@
             element.addEventListener('click',()=>navigate(actions));
             element.addEventListener('keydown',e=>{if(e.key==='Enter' || e.key===' '){e.preventDefault();navigate(actions);}});
         }
+        const ribbonRecords=[];
         edges.forEach(edge=>{
             const from=lookup[edge.stage].get(edge.from),to=lookup[edge.stage+1].get(edge.to);
             if(!from||!to)return;
@@ -128,11 +131,21 @@
             if(actions.length===2 && actions[0][0]==='port' && actions[1][0]==='port')actions.pop();
             interactive(ribbon,actions,edge.from+' to '+edge.to);
             ribbon.addEventListener('mouseenter',()=>ribbon.setAttribute('fill-opacity','0.93'));
-            ribbon.addEventListener('mouseleave',()=>ribbon.setAttribute('fill-opacity','0.58'));
+            ribbon.addEventListener('mouseleave',()=>ribbon.setAttribute('fill-opacity','0.42'));
             under.appendChild(ribbon);
+            ribbonRecords.push({ribbon,stage:edge.stage,from:edge.from,to:edge.to});
         });
         svg.appendChild(under);
         const nodesGroup=svgEl('g');
+        function highlightNode(stage,name){
+            ribbonRecords.forEach(rec=>{
+                const connected=(rec.stage===stage && rec.from===name) || (rec.stage===stage-1 && rec.to===name);
+                rec.ribbon.setAttribute('fill-opacity',connected?'0.88':'0.12');
+            });
+        }
+        function clearHighlight(){
+            ribbonRecords.forEach(rec=>rec.ribbon.setAttribute('fill-opacity','0.42'));
+        }
         series.forEach((nodes,stage)=>nodes.forEach(node=>{
             const g=svgEl('g');
             const y=node.y;
@@ -144,6 +157,8 @@
             g.appendChild(label);
             g.appendChild(svgEl('title',{},dimensions[stage]+': '+node.name+' · '+bps(node.weight)));
             interactive(g,[action(dimensions[stage],node.name,ports)].filter(Boolean),dimensions[stage]+' '+node.name);
+            g.addEventListener('mouseenter',()=>highlightNode(stage,node.name));
+            g.addEventListener('mouseleave',clearHighlight);
             nodesGroup.appendChild(g);
         }));
         svg.appendChild(nodesGroup);

@@ -3,7 +3,10 @@
 @section('content')
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
     <div class="panel panel-default">
-        <div class="panel-heading"><strong>Akvorado — Exporter inventory</strong></div>
+        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <strong>Akvorado — Exporter inventory</strong>
+            <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Network top talkers</a>
+        </div>
         <div class="panel-body">
             <p class="text-muted">Showing authorized LibreNMS devices only (40 per page). Two independent facts are reported per device: <strong>known to Akvorado</strong> (its exporter widget lists identities, including historical names and addresses) and <strong>Sending flows now</strong> (the exporter address observed in the last {{ $observedMinutes }} minutes of flow data). Neither fact alone proves the other; absence from both does not prove export is disabled.</p>
             @unless($available)<div class="alert alert-warning">{{ $notice }} No exporter absence can be inferred.</div>@endunless

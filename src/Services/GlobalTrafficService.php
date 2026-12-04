@@ -1,0 +1,234 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use App\Models\Device;
+use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Network-wide top talkers, exporters, destination ports, and conversations
+ * scoped strictly to the viewer's authorized LibreNMS devices.
+ */
+final class GlobalTrafficService
+{
+    public const MAX_EXPORTERS = 50;
+
+    public function __construct(
+        private readonly AkvoradoClient $client,
+        private readonly ExporterResolver $resolver,
+        private readonly ExporterInventory $inventory,
+        private readonly IpEnricher $enricher,
+    ) {}
+
+    /**
+     * Select up to $limit exporter entries, prioritizing exporters observed with the
+     * highest recent bitrate when more than $limit authorized exporters are mapped.
+     *
+     * @param array<string,array{ip:string,device_id:int,hostname:string}> $mappedByCanonical
+     * @param array<string,float> $observedRates
+     * @return list<array{ip:string,canonical:string,device_id:int,hostname:string}>
+     */
+    public static function selectExporters(array $mappedByCanonical, array $observedRates, int $limit = self::MAX_EXPORTERS): array
+    {
+        $items = [];
+        foreach ($mappedByCanonical as $canonical => $meta) {
+            $items[] = [
+                'ip' => $meta['ip'],
+                'canonical' => $canonical,
+                'device_id' => $meta['device_id'],
+                'hostname' => $meta['hostname'],
+                'rate' => $observedRates[$canonical] ?? -1.0,
+            ];
+        }
+        usort($items, static function (array $a, array $b): int {
+            return ($b['rate'] <=> $a['rate']) ?: strcasecmp($a['hostname'], $b['hostname']);
+        });
+
+        return array_map(
+            static fn (array $item): array => [
+                'ip' => $item['ip'],
+                'canonical' => $item['canonical'],
+                'device_id' => $item['device_id'],
+                'hostname' => $item['hostname'],
+            ],
+            array_slice($items, 0, max(1, min(self::MAX_EXPORTERS, $limit)))
+        );
+    }
+
+    /**
+     * Build the network-wide top talkers summary for the viewer's authorized exporters.
+     *
+     * @param array<string,string> $focus
+     * @return array<string,mixed>
+     */
+    public function summary(User $viewer, int $minutes, string $metric, string $dimension, array $focus): array
+    {
+        $minutes = FlowQuery::window($minutes);
+        $metric = in_array($metric, ['l3bps', 'l2bps', 'pps'], true) ? $metric : 'l3bps';
+
+        $mapped = [];
+        $devices = Device::query()
+            ->hasAccess($viewer)
+            ->orderBy('hostname')
+            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
+
+        foreach ($devices as $device) {
+            if (! Gate::forUser($viewer)->allows('view', $device)) {
+                continue;
+            }
+            $resolved = $this->resolver->resolve($device);
+            if ($resolved === null || empty($resolved['ip'])) {
+                continue;
+            }
+            $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
+            if ($canonical === null || isset($mapped[$canonical])) {
+                continue;
+            }
+            $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
+            $mapped[$canonical] = [
+                'ip' => (string) $resolved['ip'],
+                'device_id' => (int) $device->device_id,
+                'hostname' => $name,
+            ];
+        }
+
+        $totalMapped = count($mapped);
+        if ($totalMapped === 0) {
+            return [
+                'ok' => true,
+                'empty' => true,
+                'message' => 'No authorized LibreNMS devices currently have an Akvorado exporter mapping.',
+                'totalMapped' => 0,
+                'includedCount' => 0,
+                'exporterMap' => [],
+                'rankings' => [],
+                'exporters' => [],
+                'ports' => [],
+                'conversations' => [],
+                'ipDevices' => [],
+                'partial' => [],
+                'filterExpression' => '',
+            ];
+        }
+
+        $observed = $this->inventory->observedAddresses();
+        $selected = self::selectExporters($mapped, $observed['rates'] ?? [], self::MAX_EXPORTERS);
+        $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
+        $exporterMap = [];
+        foreach ($selected as $entry) {
+            $exporterMap[$entry['canonical']] = $entry;
+        }
+
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $filterExpression = FlowQuery::multiExporterFilter($exporterIps, $focus);
+
+        $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
+        $cacheKey = 'akvorado-flow-v090-global:'.hash('sha256', json_encode([
+            'url' => (string) config('akvorado-flow.url', ''),
+            'minutes' => $minutes,
+            'metric' => $metric,
+            'dimension' => $dimension,
+            'filter' => $filterExpression,
+        ]));
+
+        try {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus): array {
+                $requests = [
+                    'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, 15, $focus)],
+                    'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', 15, $focus)],
+                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', 12, $focus)],
+                    'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, 20, $focus)],
+                ];
+                $responses = $this->client->postPool($requests);
+                $out = [];
+                foreach ($responses as $key => $res) {
+                    $out[$key] = $res['ok'] ? $res['data'] : null;
+                }
+
+                return $out;
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: global top talkers query failed', ['exception_type' => get_class($e)]);
+            return [
+                'ok' => false,
+                'empty' => false,
+                'message' => 'Could not reach Akvorado for network-wide traffic analytics.',
+                'totalMapped' => $totalMapped,
+                'includedCount' => count($selected),
+                'exporterMap' => $exporterMap,
+                'rankings' => [],
+                'exporters' => [],
+                'ports' => [],
+                'conversations' => [],
+                'ipDevices' => [],
+                'partial' => [],
+                'filterExpression' => $filterExpression,
+            ];
+        }
+
+        $partial = [];
+        if ($raw['rankings'] === null && $raw['exporters'] === null && $raw['conversations'] === null) {
+            return [
+                'ok' => false,
+                'empty' => false,
+                'message' => 'Akvorado did not return data for this network-wide query.',
+                'totalMapped' => $totalMapped,
+                'includedCount' => count($selected),
+                'exporterMap' => $exporterMap,
+                'rankings' => [],
+                'exporters' => [],
+                'ports' => [],
+                'conversations' => [],
+                'ipDevices' => [],
+                'partial' => [],
+                'filterExpression' => $filterExpression,
+            ];
+        }
+
+        $rankings = $raw['rankings'] !== null ? FlowFormatter::rankings($raw['rankings'], $metric, 15, $dimension) : [];
+        if ($raw['rankings'] === null) { $partial[] = 'top talkers'; }
+
+        $exporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], 'l3bps', 15, 'ExporterAddress') : [];
+        if ($raw['exporters'] === null) { $partial[] = 'exporters'; }
+
+        $ports = $raw['ports'] !== null ? FlowFormatter::rankings($raw['ports'], 'l3bps', 12, 'DstPort') : [];
+        if ($raw['ports'] === null) { $partial[] = 'destination ports'; }
+
+        $conversations = $raw['conversations'] !== null ? FlowFormatter::conversations($raw['conversations'], 20) : [];
+        if ($raw['conversations'] === null) { $partial[] = 'conversations'; }
+
+        $ipsToEnrich = [];
+        if (in_array($dimension, ['SrcAddr', 'DstAddr'], true)) {
+            foreach ($rankings as $row) {
+                $ipsToEnrich[] = $row['label'] ?? '';
+            }
+        }
+        foreach ($conversations as $flow) {
+            $ipsToEnrich[] = $flow['source'] ?? '';
+            $ipsToEnrich[] = $flow['destination'] ?? '';
+        }
+        $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer);
+
+        return [
+            'ok' => true,
+            'empty' => false,
+            'message' => '',
+            'totalMapped' => $totalMapped,
+            'includedCount' => count($selected),
+            'exporterMap' => $exporterMap,
+            'rankings' => $rankings,
+            'exporters' => $exporters,
+            'ports' => $ports,
+            'conversations' => $conversations,
+            'ipDevices' => $ipDevices,
+            'partial' => $partial,
+            'filterExpression' => $filterExpression,
+            'generatedAt' => $now->format('Y-m-d H:i').' UTC',
+        ];
+    }
+}

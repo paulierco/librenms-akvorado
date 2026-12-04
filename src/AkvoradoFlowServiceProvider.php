@@ -8,8 +8,11 @@ use Illuminate\Support\ServiceProvider;
 use App\View\Components\Device\PageTabs;
 use LibreNMS\Plugins\AkvoradoFlow\Tabs\AkvoradoTab;
 use LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook;
+use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoGlobalMenu;
+use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoInventoryMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\DeviceOverview;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\PortTab;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\PortTabMenu;
@@ -51,6 +54,12 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
         // type when deciding if the port Plugins menu should be displayed.
         if (class_exists(\App\Plugins\Hooks\PortTabHook::class)) {
             $plugins->publishHook(self::NAME, \App\Plugins\Hooks\PortTabHook::class, PortTabMenu::class);
+        }
+
+        // Top-bar Plugins menu entries for network-wide views.
+        if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInventoryMenu::class);
         }
     }
     /**

@@ -4,9 +4,10 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 
 ## Features
 
-- Device and port traffic charts, top talkers, conversations, and collapsible filters for host IP or subnet, source or destination IP or subnet, protocol, destination service port, VLAN, and MAC—plus inline interface search, one-click peak zoom, UTC/Local time display toggle, and opt-in auto-refresh on rolling windows.
-- Automatic LibreNMS IP-to-device enrichment tags matching IPv4 and IPv6 addresses in top talkers, conversations, previous-period comparisons, and Sankey tables with clickable links to authorized LibreNMS devices and ports.
-- Auto-discovered `DstAS`, `SrcCountry`, and `DstCountry` rankings when advertised by Akvorado, plus clickable protocol/port mix drill-downs annotated with well-known service names.
+- Device and port traffic charts, top talkers, conversations, quick time-range preset pills (`15m`, `1h`, `6h`, `24h`, `7d`) with `← Prev` / `Next →` window stepping, active filter chips, and collapsible filters for host/source/destination IP or subnet, **exclude** host/port, **hide non-IP (`::`)**, protocol, destination port, ASN, country, VLAN, and MAC—plus inline interface search, one-click peak zoom, UTC/Local time toggle, and opt-in auto-refresh on rolling windows.
+- Automatic LibreNMS IP-to-device enrichment (plus opt-in bounded & cached Reverse DNS `PTR` labels) tags matching IPv4 and IPv6 addresses in top talkers, conversations, previous-period comparisons, and Sankey tables with clickable links to authorized LibreNMS devices and ports.
+- Auto-discovered `DstAS`, `SrcCountry`, and `DstCountry` rankings and click-to-filter drill-downs when advertised by Akvorado, plus interactive exploded Protocol/Port mix donut slices annotated with well-known service names.
+- A **Network-wide Top Talkers** view (`/plugin/akvorado/top-talkers`) and paginated **Exporter inventory** (`/plugin/akvorado/exporters`), both linked directly from LibreNMS's top-bar **Plugins** menu and strictly scoped to the viewer's authorized devices.
 - An optional previous-period overlay for the same device, port, and filters. See the largest increases among conversations ranked in both windows and recheck up to eight leading IP pairs from each ranking that did not rank in the other window.
 - A communications map with interface, IP, and service views. The interface view can show only known paths or only paths with unknown ingress, with the excluded bitrate share shown alongside the diagram.
 - Fixed-time incident links that preserve the investigation filters. An optional link opens Akvorado Visualize with the same time window and flow filter.
@@ -56,7 +57,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.8.2
+./lnms plugin:add community/librenms-akvorado 0.9.0
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -70,7 +71,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.8.2
+./lnms plugin:add community/librenms-akvorado 0.9.0
 php artisan view:clear
 php artisan config:clear
 ~~~
@@ -95,6 +96,9 @@ AKVORADO_FLOW_EXPORTER_MAP='{"123":"192.0.2.10","switch.example.net":"192.0.2.20
 | AKVORADO_FLOW_METADATA_BRIDGE_PAGE_SIZE | 2000 | Maximum available metadata rows per page |
 | AKVORADO_FLOW_TIMEOUT_SECONDS | 7 | Per-request timeout in seconds for Console API queries (clamped 1–60) |
 | AKVORADO_FLOW_CACHE_SECONDS | 60 | Cache duration in seconds for successful Console queries (clamped 0–3600) |
+| AKVORADO_FLOW_PTR_LOOKUP | false | Opt-in bounded & cached reverse DNS (`PTR`) hostname badges for non-LibreNMS IPs |
+| AKVORADO_FLOW_PTR_CACHE_SECONDS | 3600 | Cache TTL in seconds for PTR lookups (clamped 60–86400) |
+| AKVORADO_FLOW_PTR_MAX_PER_REQUEST | 20 | Maximum uncached PTR lookups per page load (clamped 1–50; 1.5s wall-clock cap) |
 | AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
 
 If LibreNMS uses cached configuration, rebuild or clear the configuration cache after editing .env. Visit a device’s **Akvorado** tab and open **Flow diagnostics** to check the mapping and query.

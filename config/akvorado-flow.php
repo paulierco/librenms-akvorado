@@ -34,6 +34,11 @@ return [
     'max_ports_in_selector' => 1500,
     // Per-tab query budget. Optional datasets degrade gracefully if unsupported.
     'max_top_rows' => 12,
+    // Opt-in reverse DNS (PTR) fallback for non-LibreNMS IPs. Off by default to avoid
+    // external DNS latency; bounded by cache TTL, per-request cap, and wall-clock budget.
+    'ptr_lookup' => (bool) env('AKVORADO_FLOW_PTR_LOOKUP', false),
+    'ptr_cache_seconds' => (int) env('AKVORADO_FLOW_PTR_CACHE_SECONDS', 3600),
+    'ptr_max_per_request' => (int) env('AKVORADO_FLOW_PTR_MAX_PER_REQUEST', 20),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection
     // exists in this plugin: a mapping written by an ad-hoc CLI run must never be presented
     // as current fact, so there is no persisted discovery file to expire or trust.

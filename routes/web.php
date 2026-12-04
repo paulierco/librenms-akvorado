@@ -27,11 +27,14 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')->where('view', '[a-f0-9]{24}')->name('device.akvorado.saved-views.destroy');
 });
 
-// Paginated inventory. Only the logged-in user's authorized LibreNMS devices
-// are displayed; never expose the unfiltered Akvorado exporter list.
+// Paginated inventory and network-wide top talkers. Only the logged-in user's
+// authorized LibreNMS devices are included; never expose unfiltered Akvorado data.
 Route::middleware(['web', 'auth'])
     ->get('/plugin/akvorado/exporters', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterInventoryController::class)
     ->name('akvorado.exporters');
+Route::middleware(['web', 'auth'])
+    ->get('/plugin/akvorado/top-talkers', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\GlobalTopTalkersController::class)
+    ->name('akvorado.global');
 // LibreNMS -> Akvorado metadata feed. Uses LibreNMS's `api` middleware group, which carries
 // `auth:sanctum` (bearer token) plus JSON enforcement, so no anonymous caller can read it.
 // The controller applies per-device `view` authorization on every row it emits.

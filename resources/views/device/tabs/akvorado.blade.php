@@ -42,6 +42,7 @@
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics'] + $windowParams) }}" class="btn btn-default btn-sm">Flow diagnostics</a>
                         @endif
                         @if(config('akvorado-flow.inventory_enabled', true))
+                            <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-sm"><i class="fa fa-area-chart"></i> Top talkers</a>
                             <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-sm"><i class="fa fa-list-alt"></i> Exporter inventory</a>
                         @endif
                     </div>
@@ -50,6 +51,47 @@
                     @php
                         $activeFilterCount = count($data['focus'] ?? []) + (($data['dimension'] ?? 'SrcAddr') !== 'SrcAddr' ? 1 : 0);
                         $showPortFilter = $data['ports']->count() > 8;
+                        $tabBaseQuery = $data['viewSettings'] ?? [];
+                        $tabUrl = static function (array $change) use ($device, $tabBaseQuery): string {
+                            $q = array_merge($tabBaseQuery, $change);
+                            foreach ($q as $k => $v) {
+                                if ($v === null || $v === '') {
+                                    unset($q[$k]);
+                                }
+                            }
+                            return route('device.akvorado', ['device' => $device->device_id] + $q);
+                        };
+                        $periodPresets = [15 => '15m', 60 => '1h', 360 => '6h', 1440 => '24h', 10080 => '7d'];
+                        $nowTs = time();
+                        $minHistoryTs = $nowTs - 691200;
+                        $prevStepUrl = null;
+                        $nextStepUrl = null;
+                        if ($data['bounds']) {
+                            $bStart = $data['bounds']['start']->getTimestamp();
+                            $bEnd = $data['bounds']['end']->getTimestamp();
+                            $bDur = max(300, $bEnd - $bStart);
+                            $pStart = max($minHistoryTs, $bStart - $bDur);
+                            $pEnd = $pStart + $bDur;
+                            if ($pStart < $bStart && $pEnd - $pStart >= 300) {
+                                $prevStepUrl = $tabUrl(['start' => $pStart, 'end' => $pEnd]);
+                            }
+                            if ($bEnd < $nowTs - 30) {
+                                $nEnd = min($nowTs, $bEnd + $bDur);
+                                $nStart = max($minHistoryTs, $nEnd - $bDur);
+                                if ($nEnd > $bEnd && $nEnd - $nStart >= 300) {
+                                    $nextStepUrl = $tabUrl(['start' => $nStart, 'end' => $nEnd]);
+                                }
+                            }
+                        } else {
+                            $rollDur = max(300, (int) $data['period'] * 60);
+                            $pStart = $nowTs - 2 * $rollDur;
+                            $pEnd = $nowTs - $rollDur;
+                            if ($pStart >= $minHistoryTs && $pEnd - $pStart >= 300) {
+                                $prevStepUrl = $tabUrl(['start' => $pStart, 'end' => $pEnd]);
+                            }
+                        }
+                        $tabFilterLabels = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::filterLabels($data['dimensionOptions'] ?? null);
+                        $protoNames = ['6' => 'TCP', '17' => 'UDP', '1' => 'ICMP', '58' => 'ICMPv6'];
                     @endphp
                     <style>
                         .akv-query-primary { display:flex; flex-wrap:wrap; gap:10px 12px; align-items:flex-end; }
@@ -58,9 +100,13 @@
                         .akv-filter-grid { display:flex; flex-wrap:wrap; gap:10px 12px; align-items:flex-end; margin-top:10px; padding-bottom:4px; }
                         .akv-port-picker { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
                         .akv-filter-badge { display:inline-block; margin-left:4px; padding:1px 6px; border-radius:10px; font-size:11px; background:#286fbc; color:#fff; }
+                        .akv-time-pills { display:inline-flex; flex-wrap:wrap; gap:3px; align-items:center; }
+                        .akv-top-chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:10px; }
+                        .akv-top-chip { display:inline-block; padding:4px 9px; border-radius:6px; font-size:12px; border:1px solid rgba(40,111,188,.35); background:rgba(40,111,188,.08); text-decoration:none!important; }
                     </style>
                     <form method="GET" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline akv-query-form">
                         <input type="hidden" name="section" value="{{ $data['viewSettings']['section'] }}" data-akv-current-section>
+                        <input type="hidden" name="period" value="{{ $data['period'] }}">
                         @foreach(['sankey_view', 'sankey_paths'] as $setting)
                             @isset($data['viewSettings'][$setting])
                                 <input type="hidden" name="{{ $setting }}" value="{{ $data['viewSettings'][$setting] }}">
@@ -91,12 +137,24 @@
                                 </div>
                             </div>
                             <div class="form-group">
-                                <label for="akv-period">Time range</label>
-                                <select class="form-control" id="akv-period" name="period">
-                                    @foreach([60=>'1 hour',360=>'6 hours',1440=>'24 hours',10080=>'7 days'] as $mins=>$label)
-                                        <option value="{{ $mins }}" @selected((int) $data['period'] === $mins)>{{ $label }}</option>
+                                <label style="display:block;font-size:12px">Time range</label>
+                                <div class="akv-time-pills" role="group" aria-label="Time range presets and stepping" data-akv-time-pills>
+                                    @if($prevStepUrl !== null)
+                                        <a class="btn btn-default btn-sm" href="{{ $prevStepUrl }}" title="Step backward by one window" data-akv-step-prev>← Prev</a>
+                                    @else
+                                        <button type="button" class="btn btn-default btn-sm" disabled title="At retention limit">← Prev</button>
+                                    @endif
+                                    @foreach($periodPresets as $mins => $shortLabel)
+                                        <a class="btn btn-sm {{ (!$data['bounds'] && (int) $data['period'] === $mins) ? 'btn-primary' : 'btn-default' }}"
+                                           href="{{ $tabUrl(['period' => $mins, 'start' => null, 'end' => null]) }}"
+                                           data-akv-preset="{{ $mins }}">{{ $shortLabel }}</a>
                                     @endforeach
-                                </select>
+                                    @if($nextStepUrl !== null)
+                                        <a class="btn btn-default btn-sm" href="{{ $nextStepUrl }}" title="Step forward by one window" data-akv-step-next>Next →</a>
+                                    @else
+                                        <button type="button" class="btn btn-default btn-sm" disabled title="Already at latest time">Next →</button>
+                                    @endif
+                                </div>
                             </div>
                             <div class="form-group">
                                 <label for="akv-metric">Metric</label>
@@ -108,6 +166,9 @@
                             </div>
                             <div class="checkbox" style="margin-bottom:6px">
                                 <label><input type="checkbox" name="compare" value="previous" @checked(request()->query('compare') === 'previous')> Compare with previous period</label>
+                            </div>
+                            <div class="checkbox" style="margin-bottom:6px">
+                                <label><input type="checkbox" name="hide_non_ip" value="1" @checked(!empty($data['focus']['hide_non_ip']))> Hide non-IP (<code>::</code>)</label>
                             </div>
                             <button class="btn btn-primary" type="submit">Investigate</button>
                             @if($data['bounds'] || count($data['focus']))
@@ -140,6 +201,40 @@
                                 <div class="form-group"><label for="akv-dst">Destination IP or CIDR</label>
                                     <input class="form-control" id="akv-dst" name="dst" maxlength="49" placeholder="Any destination" value="{{ $data['focus']['dst'] ?? '' }}" style="width:175px" />
                                 </div>
+                                <div class="form-group"><label for="akv-exclude-host">Exclude host / CIDR</label>
+                                    <input class="form-control" id="akv-exclude-host" name="exclude_host" maxlength="49" placeholder="Exclude IP or CIDR" value="{{ $data['focus']['exclude_host'] ?? '' }}" style="width:175px" />
+                                </div>
+                                <div class="form-group"><label for="akv-dst-port">Destination port</label>
+                                    <input class="form-control" type="number" id="akv-dst-port" name="dst_port" min="0" max="65535" placeholder="Any" value="{{ $data['focus']['dst_port'] ?? '' }}" style="width:100px" />
+                                </div>
+                                <div class="form-group"><label for="akv-exclude-port">Exclude dst port</label>
+                                    <input class="form-control" type="number" id="akv-exclude-port" name="exclude_port" min="0" max="65535" placeholder="None" value="{{ $data['focus']['exclude_port'] ?? '' }}" style="width:100px" />
+                                </div>
+                                <div class="form-group"><label for="akv-proto">Protocol</label>
+                                    <select id="akv-proto" name="proto" class="form-control">
+                                        @foreach([''=>'Any','6'=>'TCP','17'=>'UDP','1'=>'ICMP','58'=>'ICMPv6'] as $value=>$label)
+                                            <option value="{{ $value }}" @selected(($data['focus']['proto'] ?? '') === (string)$value)>{{ $label }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                                <div class="form-group"><label for="akv-src-as">Source AS</label>
+                                    <input class="form-control" type="number" id="akv-src-as" name="src_as" min="1" max="4294967295" placeholder="Any ASN" value="{{ $data['focus']['src_as'] ?? '' }}" style="width:110px" />
+                                </div>
+                                @if(isset($data['dimensionOptions']['DstAS']))
+                                    <div class="form-group"><label for="akv-dst-as">Destination AS</label>
+                                        <input class="form-control" type="number" id="akv-dst-as" name="dst_as" min="1" max="4294967295" placeholder="Any ASN" value="{{ $data['focus']['dst_as'] ?? '' }}" style="width:110px" />
+                                    </div>
+                                @endif
+                                @if(isset($data['dimensionOptions']['SrcCountry']))
+                                    <div class="form-group"><label for="akv-src-country">Source country</label>
+                                        <input class="form-control" id="akv-src-country" name="src_country" maxlength="2" placeholder="e.g. RO" value="{{ $data['focus']['src_country'] ?? '' }}" style="width:82px;text-transform:uppercase" />
+                                    </div>
+                                @endif
+                                @if(isset($data['dimensionOptions']['DstCountry']))
+                                    <div class="form-group"><label for="akv-dst-country">Destination country</label>
+                                        <input class="form-control" id="akv-dst-country" name="dst_country" maxlength="2" placeholder="e.g. US" value="{{ $data['focus']['dst_country'] ?? '' }}" style="width:82px;text-transform:uppercase" />
+                                    </div>
+                                @endif
                                 @foreach($data['layer2Options'] as $field => $label)
                                     <div class="form-group">
                                         <label for="akv-{{ $field }}">{{ $label }}</label>
@@ -150,16 +245,6 @@
                                         @endif
                                     </div>
                                 @endforeach
-                                <div class="form-group"><label for="akv-dst-port">Destination port</label>
-                                    <input class="form-control" type="number" id="akv-dst-port" name="dst_port" min="0" max="65535" placeholder="Any" value="{{ $data['focus']['dst_port'] ?? '' }}" style="width:100px" />
-                                </div>
-                                <div class="form-group"><label for="akv-proto">Protocol</label>
-                                    <select id="akv-proto" name="proto" class="form-control">
-                                        @foreach([''=>'Any','6'=>'TCP','17'=>'UDP','1'=>'ICMP','58'=>'ICMPv6'] as $value=>$label)
-                                            <option value="{{ $value }}" @selected(($data['focus']['proto'] ?? '') === (string)$value)>{{ $label }}</option>
-                                        @endforeach
-                                    </select>
-                                </div>
                                 @if($data['selectedPort'] && count($data['panel']['lagMembers'] ?? []) > 0)
                                     <div class="form-group" style="max-width:265px">
                                         <label for="akv-lag-members" style="font-weight:normal;line-height:1.4">
@@ -171,6 +256,25 @@
                             </div>
                         </details>
                     </form>
+                    @if(count($data['focus'] ?? []) > 0 || $data['bounds'])
+                        <div class="akv-top-chips" data-akv-active-chips>
+                            <strong style="font-size:12px">Active filters:</strong>
+                            @foreach(($data['focus'] ?? []) as $field => $val)
+                                @php
+                                    $chipValue = $field === 'proto' ? ($protoNames[(string) $val] ?? $val) : $val;
+                                @endphp
+                                <a class="akv-top-chip" href="{{ $tabUrl([$field => null]) }}" title="Remove this filter">
+                                    {{ $tabFilterLabels[$field] ?? $field }}@if($field !== 'hide_non_ip'): {{ $chipValue }}@endif ×
+                                </a>
+                            @endforeach
+                            @if($data['bounds'])
+                                <a class="akv-top-chip" href="{{ $tabUrl(['start' => null, 'end' => null]) }}" title="Return to rolling window">
+                                    Fixed window ({{ $data['bounds']['start']->format('m-d H:i') }} – {{ $data['bounds']['end']->format('H:i') }} UTC) ×
+                                </a>
+                            @endif
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null])) }}" style="font-size:11px;text-decoration:underline">Clear all</a>
+                        </div>
+                    @endif
                     @if($data['selectedPort'] && count($data['panel']['lagMembers'] ?? []) > 0)
                         <div class="alert alert-info" style="margin:12px 0 0">
                             <strong>LAG members discovered by LibreNMS:</strong>

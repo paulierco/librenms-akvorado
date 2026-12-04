@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.0
+
+- Fix Sankey diagram rightmost column header clipping (`OutIfName` right-aligned inside SVG bounds), fix ribbon hover reset opacity, and add node-hover path highlighting (dims unrelated ribbons when hovering a port or IP).
+- Add one-click time-range preset pills (`15m`, `1h`, `6h`, `24h`, `7d`) and `← Prev` / `Next →` window stepping buttons on the device investigation tab.
+- Add always-visible removable active filter chips right below the investigation bar.
+- Add **Hide non-IP (`::`)** toggle and **Exclude** filters (`exclude_host`, `exclude_port`) plus one-click `−` exclude buttons on Top Talkers, Conversations, Most Active Peers, and Detailed Flows rows.
+- Add click-to-filter drill-down and drawer inputs for **Source AS**, **Destination AS**, **Source country**, and **Destination country** (optional fields gated on Akvorado schema advertisement).
+- Add live search, status filter pills (**All**, **Observed**, **Not observed**, **SNMP active & unobserved**), and clickable Port / SNMP In / SNMP Out sorting to the **Port visibility** table.
+- Add opt-in bounded & cached Reverse DNS (`PTR`) hostname badges (`AKVORADO_FLOW_PTR_LOOKUP=true`) for non-LibreNMS IPs.
+- Add a **Network-wide Top Talkers** page (`/plugin/akvorado/top-talkers`) scoped strictly to the viewer's authorized exporters, plus native LibreNMS **Plugins** top-menu entries for Top Talkers and Exporter Inventory.
+
 ## v0.8.2
 
 - Fix Blade template parse error in `panel.blade.php` (and prevent the same issue in `period-comparison.blade.php` and `port-investigation.blade.php`) caused by nested parentheses inside inline `@php(...)` directives by switching them to `@php ... @endphp` blocks.

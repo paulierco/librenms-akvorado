@@ -23,6 +23,11 @@ final class FlowQuery
         'SrcMAC' => 'Source MAC', 'DstMAC' => 'Destination MAC',
     ];
     private const L2_FIELDS = ['src_vlan' => 'SrcVlan', 'dst_vlan' => 'DstVlan', 'src_mac' => 'SrcMAC', 'dst_mac' => 'DstMAC'];
+    private const OPTIONAL_ENRICHMENT_FIELDS = [
+        'dst_as' => ['dimension' => 'DstAS', 'label' => 'Destination AS'],
+        'src_country' => ['dimension' => 'SrcCountry', 'label' => 'Source country'],
+        'dst_country' => ['dimension' => 'DstCountry', 'label' => 'Destination country'],
+    ];
 
     public static function filter(string $ip, string|array|null $interfaceName = null, string $direction = 'both', array $focus = []): string
     {
@@ -80,7 +85,7 @@ final class FlowQuery
     public static function focus(array $input): array
     {
         $result = [];
-        foreach (['src', 'dst', 'host'] as $field) {
+        foreach (['src', 'dst', 'host', 'exclude_host'] as $field) {
             $value = $input[$field] ?? null;
             if ($value === null || $value === '') { continue; }
             if (! is_string($value) || ($address = self::addressOrPrefix($value)) === null) {
@@ -88,7 +93,7 @@ final class FlowQuery
             }
             $result[$field] = $address;
         }
-        foreach (['dst_port' => 65535, 'proto' => 255, 'src_vlan' => 4094, 'dst_vlan' => 4094] as $field => $max) {
+        foreach (['dst_port' => 65535, 'exclude_port' => 65535, 'proto' => 255, 'src_vlan' => 4094, 'dst_vlan' => 4094] as $field => $max) {
             $value = $input[$field] ?? null;
             if ($value === null || $value === '') { continue; }
             if (! is_string($value) && ! is_int($value)) { throw new InvalidArgumentException('Invalid numeric filter'); }
@@ -99,6 +104,24 @@ final class FlowQuery
             }
             $result[$field] = (string) (int) $value;
         }
+        foreach (['src_as', 'dst_as'] as $field) {
+            $value = $input[$field] ?? null;
+            if ($value === null || $value === '') { continue; }
+            if (! is_string($value) && ! is_int($value)) { throw new InvalidArgumentException('Invalid AS number'); }
+            $value = trim((string) $value);
+            if (! preg_match('/\A[1-9][0-9]{0,9}\z/D', $value) || (int) $value > 4294967295) {
+                throw new InvalidArgumentException('Invalid AS number');
+            }
+            $result[$field] = (string) (int) $value;
+        }
+        foreach (['src_country', 'dst_country'] as $field) {
+            $value = $input[$field] ?? null;
+            if ($value === null || $value === '') { continue; }
+            if (! is_string($value) || ! preg_match('/\A[A-Za-z]{2}\z/D', trim($value))) {
+                throw new InvalidArgumentException('Invalid country code');
+            }
+            $result[$field] = strtoupper(trim($value));
+        }
         foreach (['src_mac', 'dst_mac'] as $field) {
             $value = $input[$field] ?? null;
             if ($value === null || $value === '') { continue; }
@@ -106,6 +129,14 @@ final class FlowQuery
                 throw new InvalidArgumentException('Invalid MAC address');
             }
             $result[$field] = implode(':', str_split(strtolower(str_replace([':', '-', '.'], '', $value)), 2));
+        }
+        if (array_key_exists('hide_non_ip', $input)) {
+            $raw = $input['hide_non_ip'];
+            if ($raw === '1' || $raw === 1 || $raw === true) {
+                $result['hide_non_ip'] = '1';
+            } elseif ($raw !== null && $raw !== '' && $raw !== '0' && $raw !== 0 && $raw !== false) {
+                throw new InvalidArgumentException('Invalid hide_non_ip flag');
+            }
         }
         return $result;
     }
@@ -144,8 +175,20 @@ final class FlowQuery
         if (isset($safe['host'])) {
             $parts[] = '(SrcAddr = '.$safe['host'].' OR DstAddr = '.$safe['host'].')';
         }
-        foreach (['src' => 'SrcAddr', 'dst' => 'DstAddr', 'dst_port' => 'DstPort', 'proto' => 'Proto'] + self::L2_FIELDS as $key => $column) {
+        foreach (['src' => 'SrcAddr', 'dst' => 'DstAddr', 'dst_port' => 'DstPort', 'proto' => 'Proto', 'src_as' => 'SrcAS', 'dst_as' => 'DstAS'] + self::L2_FIELDS as $key => $column) {
             if (isset($safe[$key])) { $parts[] = $column.' = '.$safe[$key]; }
+        }
+        foreach (['src_country' => 'SrcCountry', 'dst_country' => 'DstCountry'] as $key => $column) {
+            if (isset($safe[$key])) { $parts[] = $column.' = "'.$safe[$key].'"'; }
+        }
+        if (isset($safe['exclude_host'])) {
+            $parts[] = '(SrcAddr != '.$safe['exclude_host'].' AND DstAddr != '.$safe['exclude_host'].')';
+        }
+        if (isset($safe['exclude_port'])) {
+            $parts[] = 'DstPort != '.$safe['exclude_port'];
+        }
+        if (isset($safe['hide_non_ip'])) {
+            $parts[] = '(SrcAddr != :: AND DstAddr != ::)';
         }
         return $parts;
     }
@@ -193,7 +236,7 @@ final class FlowQuery
 
     public static function window(int $minutes): int
     {
-        return in_array($minutes, [60, 360, 1440, 10080], true) ? $minutes : 60;
+        return in_array($minutes, [15, 60, 360, 1440, 10080], true) ? $minutes : 60;
     }
 
     /** Client-side display modes; bytes means L3 volume estimated from an L3 rate, not a native API unit. */
@@ -227,21 +270,49 @@ final class FlowQuery
 
     public static function filterLabels(?array $dimensions = null): array
     {
-        return ['host' => 'Host', 'src' => 'Source', 'dst' => 'Destination', 'dst_port' => 'Dst port', 'proto' => 'Protocol']
-            + self::layer2Options($dimensions ?? self::OPTIONAL_DIMENSIONS);
+        $dims = $dimensions ?? (self::BASE_DIMENSIONS + self::OPTIONAL_DIMENSIONS);
+        $optional = [];
+        foreach (self::OPTIONAL_ENRICHMENT_FIELDS as $field => $meta) {
+            if (isset($dims[$meta['dimension']])) {
+                $optional[$field] = $meta['label'];
+            }
+        }
+
+        return [
+            'host' => 'Host', 'src' => 'Source', 'dst' => 'Destination',
+            'dst_port' => 'Dst port', 'proto' => 'Protocol', 'src_as' => 'Source AS',
+            'exclude_host' => 'Exclude host', 'exclude_port' => 'Exclude dst port',
+            'hide_non_ip' => 'Hide non-IP (::)',
+        ] + $optional + self::layer2Options($dims);
     }
 
     /** Rank drilling uses the same validation as the corresponding filter input. */
     public static function rankingFilter(string $dimension, string $label): array
     {
+        $trimmed = trim($label);
+        if ($trimmed === '' || strcasecmp($trimmed, 'Other') === 0 || $trimmed === '::') {
+            return [];
+        }
+        if (in_array($dimension, ['SrcAS', 'DstAS'], true)) {
+            if (preg_match('/\A(?:AS)?([1-9][0-9]{0,9})(?:\s*:|\z)/i', $trimmed, $m) && (int) $m[1] <= 4294967295) {
+                return [$dimension === 'SrcAS' ? 'src_as' : 'dst_as' => (string) (int) $m[1]];
+            }
+            return [];
+        }
+        if (in_array($dimension, ['SrcCountry', 'DstCountry'], true)) {
+            if (preg_match('/\A([A-Za-z]{2})\z/D', $trimmed, $m)) {
+                return [$dimension === 'SrcCountry' ? 'src_country' : 'dst_country' => strtoupper($m[1])];
+            }
+            return [];
+        }
         $fields = ['SrcAddr' => 'src', 'DstAddr' => 'dst', 'DstPort' => 'dst_port', 'SrcNetPrefix' => 'src', 'DstNetPrefix' => 'dst']
             + array_flip(self::L2_FIELDS);
-        if (! isset($fields[$dimension]) || in_array($label, ['', 'Other', '::'], true)
-            || (in_array($dimension, ['SrcNetPrefix', 'DstNetPrefix'], true) && ! str_contains($label, '/'))) {
+        if (! isset($fields[$dimension])
+            || (in_array($dimension, ['SrcNetPrefix', 'DstNetPrefix'], true) && ! str_contains($trimmed, '/'))) {
             return [];
         }
         try {
-            $filter = self::focus([$fields[$dimension] => $label]);
+            $filter = self::focus([$fields[$dimension] => $trimmed]);
             return in_array(reset($filter), ['::/0', '0.0.0.0/0', '00:00:00:00:00:00'], true) ? [] : $filter;
         } catch (InvalidArgumentException) {
             return [];
@@ -256,8 +327,88 @@ final class FlowQuery
     /** True when a dimension supports click-to-filter drilling in Top talkers. */
     public static function supportsRankingFilter(string $dimension): bool
     {
-        return in_array($dimension, ['SrcAddr', 'DstAddr', 'DstPort', 'SrcNetPrefix', 'DstNetPrefix'], true)
+        return in_array($dimension, ['SrcAddr', 'DstAddr', 'DstPort', 'SrcAS', 'DstAS', 'SrcCountry', 'DstCountry', 'SrcNetPrefix', 'DstNetPrefix'], true)
             || in_array($dimension, self::L2_FIELDS, true);
+    }
+
+    /**
+     * Scoped filter across a validated list of authorized exporter IPs (capped at 50).
+     * Never emits an unscoped query.
+     * @param list<string> $ips
+     */
+    public static function multiExporterFilter(array $ips, array $focus = []): string
+    {
+        $valid = [];
+        foreach ($ips as $ip) {
+            if (! is_string($ip) || ! filter_var($ip, FILTER_VALIDATE_IP)) {
+                throw new InvalidArgumentException('Invalid exporter address');
+            }
+            $valid[$ip] = true;
+            if (count($valid) >= 50) {
+                break;
+            }
+        }
+        if ($valid === []) {
+            throw new InvalidArgumentException('At least one exporter address is required');
+        }
+        $terms = array_map(static fn (string $addr) => 'ExporterAddress = '.$addr, array_keys($valid));
+        $filter = count($terms) === 1 ? $terms[0] : '('.implode(' OR ', $terms).')';
+        foreach (self::focusClauses($focus) as $clause) {
+            $filter .= ' AND '.$clause;
+        }
+
+        return $filter;
+    }
+
+    /**
+     * Network-wide line/ranking query scoped strictly to authorized exporter IPs.
+     * @param list<string> $exporterIps
+     * @return array<string,mixed>
+     */
+    public static function globalLine(array $exporterIps, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', ?string $dimension = null, int $limit = 15, array $focus = []): array
+    {
+        $units = self::metric($units);
+        $apiUnit = $units === 'bytes' ? 'l3bps' : $units;
+        $now = $now->setTimezone(new \DateTimeZone('UTC'));
+        $dims = [];
+        if ($dimension === 'ExporterAddress') {
+            $dims = ['ExporterAddress'];
+        } elseif ($dimension !== null) {
+            $dims = [self::dimension($dimension)];
+        }
+
+        return [
+            'start' => $now->modify('-'.self::window($minutes).' minutes')->format('Y-m-d\TH:i:s\Z'),
+            'end' => $now->format('Y-m-d\TH:i:s\Z'),
+            'dimensions' => $dims,
+            'limit' => $dims === [] ? 1 : max(1, min(25, $limit)),
+            'limitType' => 'avg',
+            'filter' => self::multiExporterFilter($exporterIps, $focus),
+            'units' => $apiUnit,
+            'points' => 60,
+            'bidirectional' => false,
+        ];
+    }
+
+    /**
+     * Network-wide top conversations query scoped strictly to authorized exporter IPs.
+     * @param list<string> $exporterIps
+     * @return array<string,mixed>
+     */
+    public static function globalConversations(array $exporterIps, int $minutes, \DateTimeImmutable $now, int $limit = 20, array $focus = []): array
+    {
+        $now = $now->setTimezone(new \DateTimeZone('UTC'));
+
+        return [
+            'start' => $now->modify('-'.self::window($minutes).' minutes')->format('Y-m-d\TH:i:s\Z'),
+            'end' => $now->format('Y-m-d\TH:i:s\Z'),
+            'dimensions' => ['SrcAddr', 'DstAddr'],
+            'limit' => max(1, min(30, $limit)),
+            'limitType' => 'avg',
+            'filter' => self::multiExporterFilter($exporterIps, $focus),
+            'units' => 'l3bps',
+            'bidirectional' => false,
+        ];
     }
 
     /** @return array<string,mixed> */
