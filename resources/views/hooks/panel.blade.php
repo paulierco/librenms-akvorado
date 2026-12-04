@@ -124,7 +124,7 @@
             --akv-meter-bg:#eef1f7; --akv-rule:#edf0f5; --akv-nav-bg:#fff; --akv-chip-bg:#ecf3ff;
             --akv-chip-ink:#205a92; --akv-pill-bg:#eaf6ed; --akv-pill-ink:#18773b;
             --akv-legend-ink:#45546a; --akv-hint-ink:#4e6585; --akv-link-ink:#286fbc;
-            --akv-graph-bg:#fff;
+            --akv-graph-bg:#fff; --akv-stripe:#f6f8fb; --akv-row-hover:#edf4fd;
             font-family:inherit; color:var(--akv-ink); margin-top:13px }
         /* LibreNMS dark mode: <html class="dark">, palette from tw_dark.css
            (#272b30 body, #2e3338 panels/tables, #3e444c headers, #353a41 stripes,
@@ -135,7 +135,7 @@
             --akv-meter-bg:#3e444c; --akv-rule:#3e444c; --akv-nav-bg:#353a41; --akv-chip-bg:#3e444c;
             --akv-chip-ink:#c8c8c8; --akv-pill-bg:#353a41; --akv-pill-ink:#62c462;
             --akv-legend-ink:#bebfbf; --akv-hint-ink:#acb6bf; --akv-link-ink:#94b8de;
-            --akv-graph-bg:#2e3338;
+            --akv-graph-bg:#2e3338; --akv-stripe:#353a41; --akv-row-hover:#3b4450;
         }
         /* Bootstrap components rendered inside the panel follow LibreNMS dark rules,
            but the inline light backgrounds above need the explicit dark mapping too. */
@@ -199,11 +199,37 @@
         .akv-viz .akv-meta dd {margin:0;min-width:0;word-break:break-word}
         .akv-viz .akv-meter { background:var(--akv-meter-bg);border-radius:4px;height:6px;overflow:hidden;min-width:45px }
         .akv-viz .akv-meter > span {display:block;height:100%;background:#3897f0;border-radius:4px}
-        .akv-viz .akv-table {width:100%;font-size:12px;margin-top:10px;border-collapse:collapse}
-        .akv-viz .akv-table td,.akv-viz .akv-table th {padding:8px 5px;border-bottom:1px solid var(--akv-rule);text-align:left;word-break:break-word}
-        .akv-viz .akv-table th {color:var(--akv-muted);font-weight:600;font-size:11px}
-        .akv-viz .akv-table td:last-child,.akv-viz .akv-table th:last-child {text-align:right;white-space:nowrap}
+        .akv-viz .akv-table {width:100%;font-size:12px;margin-top:10px;border-collapse:separate;border-spacing:0}
+        .akv-viz .akv-table th {padding:7px 10px;border-bottom:1px solid var(--akv-rule);text-align:left;color:var(--akv-muted);font-weight:600;font-size:11px;word-break:break-word}
+        .akv-viz .akv-table td {padding:7px 10px;border:0;text-align:left;word-break:break-word;transition:background-color .12s ease}
+        .akv-viz .akv-table tbody tr:nth-child(even) td {background:var(--akv-stripe)}
+        .akv-viz .akv-table tbody tr:hover td {background:var(--akv-row-hover)}
+        .akv-viz .akv-table tbody tr td:first-child {border-radius:5px 0 0 5px}
+        .akv-viz .akv-table tbody tr td:last-child {border-radius:0 5px 5px 0}
+        .akv-viz .akv-table td:last-child,.akv-viz .akv-table th:last-child {text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
         .akv-viz .akv-table code {background:transparent;color:var(--akv-info-ink);font-size:11px;white-space:normal}
+        .akv-viz .akv-zebra-list {margin-top:8px}
+        .akv-viz .akv-rank-row {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(90px,1fr) minmax(88px,auto);gap:12px;align-items:center;padding:6px 10px;border-radius:5px;font-size:12px;transition:background-color .12s ease}
+        .akv-viz .akv-rank-row:nth-child(even) {background:var(--akv-stripe)}
+        .akv-viz .akv-rank-row:hover {background:var(--akv-row-hover)}
+        .akv-viz .akv-rank-row .akv-row-label {display:flex;align-items:center;gap:5px;max-width:100%;min-width:0}
+        .akv-viz .akv-rank-row strong {text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+        .akv-viz .akv-peers-grid {display:grid;grid-template-columns:minmax(0,1fr) 40px minmax(0,1fr);gap:0 8px;align-items:stretch;margin-top:10px}
+        .akv-viz .akv-peers-col {min-width:0}
+        .akv-viz .akv-peers-col h5 {margin:0 0 4px;padding:0 10px;font-size:12px;font-weight:650;color:var(--akv-muted)}
+        .akv-viz .akv-peers-divider {position:relative;display:flex;align-items:center;justify-content:center}
+        .akv-viz .akv-peers-divider::before {content:'';position:absolute;top:24px;bottom:4px;left:50%;width:1px;background:var(--akv-rule)}
+        .akv-viz .akv-peers-arrow {position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:var(--akv-card-bg);border:1px solid var(--akv-border);color:var(--akv-muted);font-size:14px;font-weight:700;line-height:1}
+        .akv-viz .akv-peer-row {display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 10px;border-radius:5px;font-size:12px;transition:background-color .12s ease}
+        .akv-viz .akv-peer-row:nth-child(even) {background:var(--akv-stripe)}
+        .akv-viz .akv-peer-row:hover {background:var(--akv-row-hover)}
+        .akv-viz .akv-peer-row .akv-row-label {display:flex;align-items:center;gap:5px;max-width:78%;min-width:0}
+        .akv-viz .akv-peer-row strong {white-space:nowrap;font-variant-numeric:tabular-nums}
+        .akv-viz [data-akv-donut-legend] .akv-row {margin:2px 0;padding:5px 8px;border-radius:5px;transition:background-color .12s ease}
+        .akv-viz [data-akv-donut-legend] .akv-row:nth-child(even) {background:var(--akv-stripe)}
+        .akv-viz [data-akv-donut-legend] .akv-row:hover {background:var(--akv-row-hover)}
+        .akv-viz [data-akv-donut-legend] .akv-row.is-selected {background:var(--akv-chip-bg);margin:2px 0;padding:5px 8px}
+        .akv-viz [data-akv-donut-legend] .akv-row strong {font-variant-numeric:tabular-nums}
         .akv-viz .akv-row {display:flex;justify-content:space-between;gap:10px;margin:11px 0;align-items:center;font-size:12px}
         .akv-viz .akv-row-label {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%}
         .akv-viz .akv-row small {color:var(--akv-muted)}
@@ -236,7 +262,8 @@
         .akv-viz .akv-section-title {margin:0 0 6px;font-size:13px;color:var(--akv-info-ink)}
         .akv-viz .akv-table a {color:var(--akv-link-ink);text-decoration:underline}
         @media (max-width:1100px) { .akv-viz .akv-big,.akv-viz .akv-small {grid-column:span 12} .akv-viz .akv-stat {grid-column:span 6} }
-        @media (max-width:650px) { .akv-viz .akv-half {grid-column:span 12} .akv-viz .akv-stat {grid-column:span 6}.akv-viz .akv-stat-value{font-size:18px} }
+        @media (max-width:768px) { .akv-viz .akv-peers-grid {grid-template-columns:1fr;gap:14px} .akv-viz .akv-peers-divider {display:none} }
+        @media (max-width:650px) { .akv-viz .akv-half {grid-column:span 12} .akv-viz .akv-stat {grid-column:span 6}.akv-viz .akv-stat-value{font-size:18px} .akv-viz .akv-rank-row {grid-template-columns:minmax(0,1fr) auto} .akv-viz .akv-rank-row .akv-meter-cell {display:none} }
     </style>
     <div class="akv-head">
         <div>
@@ -560,7 +587,7 @@
                 @endif
             </div>
 
-            <div class="akv-card akv-half akv-pad akv-section" data-akv-section="talkers" hidden>
+            <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
                 <h4>Top by {{ $queryBuilder::dimensionOptions([$rankDimension])[$rankDimension] ?? 'group' }}</h4>
                 <div class="akv-card-sub">Akvorado-ranked results for current time and interface filter</div>
                 @php $rankings = $panel['rankings'] ?? []; $rankPlaceholder = $fmt::rankingsArePlaceholder($rankings); @endphp
@@ -572,46 +599,54 @@
                         Akvorado returned only placeholder rows for this grouping. Try ranking by source IP, destination IP, or destination port. For AS rankings, check the collector’s ASN metadata.
                     </div>
                 @endif
-                @forelse(($panel['rankings'] ?? []) as $entry)
-                    @php
-                        $maxRank = max(1.0, (float)($panel['rankings'][0]['value'] ?? 1));
-                        $rankFilter = $queryBuilder::rankingFilter($rankDimension, $entry['label']);
-                        $rankDev = in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($entry['label']) : null;
-                        $rankExclude = null;
-                        if ($canDrill) {
-                            if ($entry['label'] === '::') {
-                                $rankExclude = ['hide_non_ip' => '1'];
-                            } elseif (in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) && $validIp($entry['label'])) {
-                                $rankExclude = ['exclude_host' => $entry['label']];
-                            } elseif ($rankDimension === 'DstPort' && $validPort($entry['label'])) {
-                                $rankExclude = ['exclude_port' => (string) (int) $entry['label']];
-                            }
-                        }
-                    @endphp
-                    <div class="akv-row">
-                        <span class="akv-row-label" title="{{ $entry['label'] }}">
-                            @if($canDrill && $rankFilter !== [])
-                                <a data-akv-filter-link href="{{ $drillUrl($rankFilter) }}">{{ $entry['label'] }}</a>
-                            @elseif($optionalRank && !empty($entry['isUnresolved']) && empty($entry['isOther']))
-                                Unreported
-                            @else {{ $entry['label'] }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }} @endif
-                            @if($rankDev)
-                                @if(($rankDev['device_id'] ?? null) !== null)
-                                    <a class="akv-dev-badge" href="{{ url('/device/'.$rankDev['device_id']) }}" title="Open {{ $rankDev['name'] }} in LibreNMS">{{ $rankDev['name'] }}@if($rankDev['ifName']) · {{ $rankDev['ifName'] }}@endif</a>
-                                @else
-                                    <span class="akv-ptr-badge" title="PTR: {{ $rankDev['name'] }}">{{ $rankDev['name'] }}</span>
-                                @endif
-                            @endif
-                            @if($rankExclude !== null)
-                                <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl($rankExclude) }}" title="Exclude {{ $entry['label'] }}">−</a>
-                            @endif
-                        </span>
-                        <div style="width:32%;min-width:60px"><div class="akv-meter"><span style="width:{{ min(100, 100 * ((float)$entry['value']) / $maxRank) }}%"></span></div></div>
-                        <strong>{{ $fmt::readable((float)$entry['value'],$metric) }}</strong>
+                @if(count($panel['rankings'] ?? []) > 0)
+                    <div class="akv-zebra-list">
+                        @foreach($panel['rankings'] as $entry)
+                            @php
+                                $maxRank = max(1.0, (float)($panel['rankings'][0]['value'] ?? 1));
+                                $rankFilter = $queryBuilder::rankingFilter($rankDimension, $entry['label']);
+                                $rankDev = in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($entry['label']) : null;
+                                $rankExclude = null;
+                                if ($canDrill) {
+                                    if ($entry['label'] === '::') {
+                                        $rankExclude = ['hide_non_ip' => '1'];
+                                    } elseif (in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) && $validIp($entry['label'])) {
+                                        $rankExclude = ['exclude_host' => $entry['label']];
+                                    } elseif ($rankDimension === 'DstPort' && $validPort($entry['label'])) {
+                                        $rankExclude = ['exclude_port' => (string) (int) $entry['label']];
+                                    }
+                                }
+                            @endphp
+                            <div class="akv-rank-row">
+                                <span class="akv-row-label" title="{{ $entry['label'] }}">
+                                    @if($canDrill && $rankFilter !== [])
+                                        <a data-akv-filter-link href="{{ $drillUrl($rankFilter) }}">{{ $entry['label'] }}</a>
+                                    @elseif($optionalRank && !empty($entry['isUnresolved']) && empty($entry['isOther']))
+                                        <span>Unreported</span>
+                                    @else
+                                        <span>{{ $entry['label'] }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }}</span>
+                                    @endif
+                                    @if($rankDev)
+                                        @if(($rankDev['device_id'] ?? null) !== null)
+                                            <a class="akv-dev-badge" href="{{ url('/device/'.$rankDev['device_id']) }}" title="Open {{ $rankDev['name'] }} in LibreNMS">{{ $rankDev['name'] }}@if($rankDev['ifName']) · {{ $rankDev['ifName'] }}@endif</a>
+                                        @else
+                                            <span class="akv-ptr-badge" title="PTR: {{ $rankDev['name'] }}">{{ $rankDev['name'] }}</span>
+                                        @endif
+                                    @endif
+                                    @if($rankExclude !== null)
+                                        <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl($rankExclude) }}" title="Exclude {{ $entry['label'] }}">−</a>
+                                    @endif
+                                </span>
+                                <div class="akv-meter-cell"><div class="akv-meter"><span style="width:{{ min(100, 100 * ((float)$entry['value']) / $maxRank) }}%"></span></div></div>
+                                <strong>{{ $fmt::readable((float)$entry['value'],$metric) }}</strong>
+                            </div>
+                        @endforeach
                     </div>
-                @empty <div class="akv-empty">No ranking data returned</div> @endforelse
+                @else
+                    <div class="akv-empty">No ranking data returned</div>
+                @endif
             </div>
-            <div class="akv-card akv-half akv-pad akv-section" data-akv-section="flows" hidden>
+            <div class="akv-card akv-full akv-pad akv-section" data-akv-section="flows" hidden>
                 <h4>Top conversations</h4><div class="akv-card-sub">Average L3 bitrate over selected window</div>
                 @if(count($panel['conversations'] ?? []))
                     @if($csvParams !== null)
@@ -642,23 +677,35 @@
             <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
                 <h4>Most active peers from top returned conversations</h4>
                 <div class="akv-card-sub">These summaries reflect only the leading conversation rows and may omit lower-volume peers.</div>
-                <div class="row">
+                <div class="akv-peers-grid">
                     @foreach(['Sources' => ['entries'=>$panel['topSources'] ?? [], 'param'=>'src'], 'Destinations' => ['entries'=>$panel['topDestinations'] ?? [], 'param'=>'dst']] as $group=>$details)
-                        <div class="col-md-6"><h5>{{ $group }}</h5>
-                            @forelse(array_slice($details['entries'],0,12) as $talker)
-                                @php $talkerDev = $deviceForIp($talker['address']); @endphp
-                                <div class="akv-row"><span class="akv-row-label">
-                                    @if($canDrill && $validIp($talker['address']))
-                                        <a data-akv-filter-link href="{{ $drillUrl([$details['param']=>$talker['address']]) }}">{{ $talker['address'] }}</a>
-                                        <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$talker['address']]) }}" title="Exclude {{ $talker['address'] }}">−</a>
-                                    @else
-                                        {{ $talker['address'] }}
-                                        @if($canDrill && $talker['address'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif
-                                    @endif
-                                    @if($talkerDev && ($talkerDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$talkerDev['device_id']) }}" title="Open {{ $talkerDev['name'] }} in LibreNMS">{{ $talkerDev['name'] }}@if($talkerDev['ifName']) · {{ $talkerDev['ifName'] }}@endif</a>@elseif($talkerDev)<span class="akv-ptr-badge" title="PTR: {{ $talkerDev['name'] }}">{{ $talkerDev['name'] }}</span>@endif
-                                </span><strong>{{ $fmt::bitrate((float)$talker['bps']) }}</strong></div>
-                            @empty <div class="akv-empty">No peers available.</div> @endforelse
+                        <div class="akv-peers-col">
+                            <h5>{{ $group }}</h5>
+                            @if(count($details['entries']) > 0)
+                                <div class="akv-zebra-list">
+                                    @foreach(array_slice($details['entries'],0,12) as $talker)
+                                        @php $talkerDev = $deviceForIp($talker['address']); @endphp
+                                        <div class="akv-peer-row"><span class="akv-row-label">
+                                            @if($canDrill && $validIp($talker['address']))
+                                                <a data-akv-filter-link href="{{ $drillUrl([$details['param']=>$talker['address']]) }}">{{ $talker['address'] }}</a>
+                                                <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$talker['address']]) }}" title="Exclude {{ $talker['address'] }}">−</a>
+                                            @else
+                                                <span>{{ $talker['address'] }}</span>
+                                                @if($canDrill && $talker['address'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif
+                                            @endif
+                                            @if($talkerDev && ($talkerDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$talkerDev['device_id']) }}" title="Open {{ $talkerDev['name'] }} in LibreNMS">{{ $talkerDev['name'] }}@if($talkerDev['ifName']) · {{ $talkerDev['ifName'] }}@endif</a>@elseif($talkerDev)<span class="akv-ptr-badge" title="PTR: {{ $talkerDev['name'] }}">{{ $talkerDev['name'] }}</span>@endif
+                                        </span><strong>{{ $fmt::bitrate((float)$talker['bps']) }}</strong></div>
+                                    @endforeach
+                                </div>
+                            @else
+                                <div class="akv-empty">No peers available.</div>
+                            @endif
                         </div>
+                        @if($loop->first)
+                            <div class="akv-peers-divider" aria-hidden="true">
+                                <span class="akv-peers-arrow" title="Sources ↔ Destinations">⇄</span>
+                            </div>
+                        @endif
                     @endforeach
                 </div>
             </div>

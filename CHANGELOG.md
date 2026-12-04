@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.2
+
+- Switch **Top by `<dimension>`** and **Top conversations** cards to full-width layouts (eliminating the empty right half on Top Talkers and Conversations tabs).
+- Add borderless alternating zebra-striped rows (light gray in light mode, native `#353a41` in dark mode, with hover tint and tabular numeric alignment) across Top Talkers, Most Active Peers, Conversations, Protocol/Port Mix legend, and Network-wide Top Talkers.
+- Align all Top Talkers progress bars vertically in a 3-column grid so rows with LibreNMS/PTR badges never shift bar positions.
+- Add a centered `⇄` divider between **Sources** and **Destinations** in **Most active peers from top returned conversations**.
+
 ## v0.9.1
 
 - Deduplicate active-filter chips and fixed-window banners on the device tab so only one clean bar renders while preserving chips on the standalone Port tab.
