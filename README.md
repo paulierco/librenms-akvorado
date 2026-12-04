@@ -17,6 +17,37 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 - Selected-port SNMP counter history aligned to the investigation window, including traffic, errors, and discards. Flow-to-counter coverage estimates are available for comparable L2 traffic queries.
 - A paginated exporter inventory with recent L3 bitrate and busiest-exporter sorting, plus an optional API for supplying LibreNMS interface metadata to Akvorado.
 
+## Screenshots
+
+### Traffic & charts
+![Traffic and charts overview](docs/screenshots/traffic-charts.png)
+
+### Communications map (Sankey)
+![Communications map Sankey diagram](docs/screenshots/communications-map.png)
+
+### Traffic heatmap
+![Hourly traffic heatmap](docs/screenshots/traffic-heatmap.png)
+
+<details>
+<summary>More views: Top talkers, Conversations, Port visibility, Flow diagnostics, and Exporter inventory</summary>
+
+#### Top talkers
+![Top talkers](docs/screenshots/top-talkers.png)
+
+#### Conversations & conversation explorer
+![Conversations](docs/screenshots/conversations.png)
+
+#### Port visibility
+![Port visibility](docs/screenshots/port-visibility.png)
+
+#### Flow diagnostics & exporter health history
+![Flow diagnostics](docs/screenshots/flow-diagnostics.png)
+
+#### Exporter inventory
+![Exporter inventory](docs/screenshots/exporter-inventory.png)
+
+</details>
+
 ## Install
 
 Use LibreNMS 26.11 or a compatible release with Composer plugins and the device tab registry. The plugin package requires PHP 8.2 or later. The LibreNMS web server must be able to reach the Akvorado Console API.
