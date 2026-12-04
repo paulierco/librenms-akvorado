@@ -594,8 +594,10 @@
                         <thead><tr><th>Source</th><th>Destination</th><th>Avg L3 bitrate</th></tr></thead>
                         <tbody>
                             @foreach($panel['conversations'] as $flow)
-                                @php($srcDev = $deviceForIp($flow['source']))
-                                @php($dstDev = $deviceForIp($flow['destination']))
+                                @php
+                                    $srcDev = $deviceForIp($flow['source']);
+                                    $dstDev = $deviceForIp($flow['destination']);
+                                @endphp
                                 <tr>
                                     <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a>@else <code>{{ $flow['source'] }}</code> @endif
                                         @if($srcDev)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@endif
@@ -617,7 +619,7 @@
                     @foreach(['Sources' => ['entries'=>$panel['topSources'] ?? [], 'param'=>'src'], 'Destinations' => ['entries'=>$panel['topDestinations'] ?? [], 'param'=>'dst']] as $group=>$details)
                         <div class="col-md-6"><h5>{{ $group }}</h5>
                             @forelse(array_slice($details['entries'],0,12) as $talker)
-                                @php($talkerDev = $deviceForIp($talker['address']))
+                                @php $talkerDev = $deviceForIp($talker['address']); @endphp
                                 <div class="akv-row"><span class="akv-row-label">
                                     @if($canDrill && $validIp($talker['address']))
                                         <a data-akv-filter-link href="{{ $drillUrl([$details['param']=>$talker['address']]) }}">{{ $talker['address'] }}</a>
@@ -639,9 +641,11 @@
                     <div class="table-responsive"><table class="akv-table">
                         <thead><tr><th>Source IP</th><th>Destination IP</th><th>Protocol</th><th>Destination port</th><th>Avg L3 bitrate</th></tr></thead><tbody>
                         @foreach($panel['detailedFlows'] as $flow)
-                            @php($srcDev = $deviceForIp($flow['source']))
-                            @php($dstDev = $deviceForIp($flow['destination']))
-                            @php($svc = $fmt::serviceName((string)$flow['protocol'], (string)$flow['port']))
+                            @php
+                                $srcDev = $deviceForIp($flow['source']);
+                                $dstDev = $deviceForIp($flow['destination']);
+                                $svc = $fmt::serviceName((string)$flow['protocol'], (string)$flow['port']);
+                            @endphp
                             <tr>
                                 <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a>@else {{ $flow['source'] }} @endif
                                     @if($srcDev)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@endif

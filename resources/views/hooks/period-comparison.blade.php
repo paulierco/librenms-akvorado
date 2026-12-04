@@ -25,8 +25,10 @@
                 <thead><tr><th>Source IP</th><th>Destination IP</th><th>Previous L3 rate</th><th>Current L3 rate</th><th>Increase</th></tr></thead>
                 <tbody>
                     @foreach($periodComparison['increases'] as $row)
-                        @php($srcDev = isset($deviceForIp) ? $deviceForIp($row['source']) : null)
-                        @php($dstDev = isset($deviceForIp) ? $deviceForIp($row['destination']) : null)
+                        @php
+                            $srcDev = isset($deviceForIp) ? $deviceForIp($row['source']) : null;
+                            $dstDev = isset($deviceForIp) ? $deviceForIp($row['destination']) : null;
+                        @endphp
                         <tr>
                             <td><code>{{ $row['source'] }}</code>@if($srcDev)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@endif</td>
                             <td><code>{{ $row['destination'] }}</code>@if($dstDev)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@endif</td>
@@ -50,8 +52,10 @@
                     <thead><tr><th>Source IP</th><th>Destination IP</th><th>Ranked in</th><th>Ranked L3 rate</th><th>Other window</th></tr></thead>
                     <tbody>
                         @foreach($periodComparison['conversationChanges'] as $row)
-                            @php($srcDev = isset($deviceForIp) ? $deviceForIp($row['source']) : null)
-                            @php($dstDev = isset($deviceForIp) ? $deviceForIp($row['destination']) : null)
+                            @php
+                                $srcDev = isset($deviceForIp) ? $deviceForIp($row['source']) : null;
+                                $dstDev = isset($deviceForIp) ? $deviceForIp($row['destination']) : null;
+                            @endphp
                             <tr>
                                 <td><code>{{ $row['source'] }}</code>@if($srcDev)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@endif</td>
                                 <td><code>{{ $row['destination'] }}</code>@if($dstDev)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@endif</td>

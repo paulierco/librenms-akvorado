@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.8.2
+
+- Fix Blade template parse error in `panel.blade.php` (and prevent the same issue in `period-comparison.blade.php` and `port-investigation.blade.php`) caused by nested parentheses inside inline `@php(...)` directives by switching them to `@php ... @endphp` blocks.
+- Add `tests/blade-compile.php` to statically guard against nested inline `@php(...)` calls and compile/lint every Blade template against Laravel's Blade compiler.
+
 ## v0.8.1
 
 - Fix the Protocol / port mix donut aspect ratio so it renders as a true 1:1 circle instead of a horizontally squashed oval (previously clamped to 210×185 inside a 185×185 box).
