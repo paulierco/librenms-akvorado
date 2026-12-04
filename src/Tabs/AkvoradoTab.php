@@ -8,6 +8,7 @@ use App\Models\Device;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Interfaces\UI\DeviceTab;
+use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowDiagnostics;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
@@ -23,7 +24,8 @@ final class AkvoradoTab implements DeviceTab
 {
     public function visible(Device $device): bool
     {
-        return config('akvorado-flow.device_tab', true)
+        return AkvoradoFlowServiceProvider::isEnabled()
+            && config('akvorado-flow.device_tab', true)
             && (string) config('akvorado-flow.url', '') !== ''
             && Gate::allows('view', $device);
     }
@@ -51,7 +53,7 @@ final class AkvoradoTab implements DeviceTab
         ];
     }
 
-    public function investigation(Device $device, Request $request): array
+    public function investigation(Device $device, Request $request, ?string $csvReport = null): array
     {
         Gate::authorize('view', $device);
         abort_unless($this->visible($device), 404);
@@ -94,8 +96,9 @@ final class AkvoradoTab implements DeviceTab
         if ($section === 'traffic-heatmap') {
             $days = TrafficHeatmap::lookback($rollingHeatmap ? $heatmapLookback : $request->query('heatmap_days'));
             $direction = $port === null ? 'both' : TrafficHeatmap::direction($request->query('heatmap_direction'));
-            $ports = $device->ports()->hasAccess(auth()->user())->orderBy('ifName')->orderBy('port_id')
-                ->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias']);
+            $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
+            $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->orderBy('ifName')->orderBy('port_id')
+                ->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias']);
 
             return [
                 'trafficHeatmap' => [
@@ -132,8 +135,9 @@ final class AkvoradoTab implements DeviceTab
 
         if ($section === 'port-comparison') {
             $second = InvestigationView::authorizedPort($device, $request->query('compare_port'));
-            $ports = $device->ports()->hasAccess(auth()->user())->orderBy('ifName')->orderBy('port_id')
-                ->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias']);
+            $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
+            $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->orderBy('ifName')->orderBy('port_id')
+                ->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias']);
             $same = $port !== null && $second !== null && $port->is($second);
             $history = $port !== null && $second !== null && ! $same
                 ? app(PortTrafficHistory::class)->forComparison($device, $port, $second, $minutes, $bounds)
@@ -172,7 +176,7 @@ final class AkvoradoTab implements DeviceTab
 
         // Limit selector size. Selected port is resolved and authorized independently.
         $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
-        $ports = $device->ports()->hasAccess(auth()->user())->where('ifIndex', '>', 0)
+        $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
             ->orderBy('ifName')->limit($max)->get(['port_id','ifIndex','ifName','ifAlias']);
 
         // The selected Sankey preset is loaded on demand and allowlisted server-side.
@@ -180,7 +184,8 @@ final class AkvoradoTab implements DeviceTab
         $sankeyView = FlowQuery::sankeyMode(is_string($request->query('sankey_view')) ? $request->query('sankey_view') : 'ports');
         $panel = $traffic->panel(
             $device, $port, $minutes, $metric, $dimension, $focus, $bounds, $showSankey ? $sankeyView : null,
-            $port !== null && $request->query('lag_members') === '1', $request->query('compare') === 'previous'
+            $port !== null && $request->query('lag_members') === '1', $request->query('compare') === 'previous',
+            $csvReport
         );
         if ($showSankey) {
             // Only authorized, visible ports may be targets of Sankey click-through.

@@ -5,6 +5,12 @@ declare(strict_types=1);
 namespace Illuminate\Support\Facades {
     final class Cache {
         public static array $stored = [];
+        public static function get(string $key): mixed {
+            return self::$stored[$key] ?? null;
+        }
+        public static function put(string $key, mixed $value, int $ttl): void {
+            self::$stored[$key] = $value;
+        }
         public static function remember(string $key, int $ttl, \Closure $callback): array {
             return self::$stored[$key] ??= $callback();
         }
@@ -217,7 +223,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
     assertResult($comparison['start'] === '2026-11-20 10:30:00'
         && $comparison['end'] === '2026-11-20 11:00:00'
         && array_column($comparison['series'], 'label') === ['Previous ingress', 'Previous egress']
-        && $comparison['series'][0]['values'] === [10.0, 20.0],
+        && $comparison['series'][0]['values'] === [10.0, 20.0, 30.0, 0.0],
         'previous port series align with the current time buckets');
     assertResult(count($comparison['increases']) === 1 && $comparison['increases'][0]['increaseBps'] === 30.0,
         'comparison ranks increases only for concrete pairs present in both responses');

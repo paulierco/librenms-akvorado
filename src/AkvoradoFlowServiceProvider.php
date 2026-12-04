@@ -37,7 +37,7 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
         $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
 
         // INTERNAL LibreNMS API: keep registration optional and isolated.
-        if (config('akvorado-flow.device_tab', true) && class_exists(PageTabs::class)) {
+        if (config('akvorado-flow.device_tab', true) && class_exists(PageTabs::class) && $plugins->pluginEnabled(self::NAME)) {
             self::registerDeviceTab();
         }
 
@@ -82,6 +82,22 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             $updated['akvorado'] = AkvoradoTab::class;
         }
         PageTabs::$tabsClasses = $updated;
+    }
+
+    /** Check whether the plugin is enabled in LibreNMS Plugin Manager. */
+    public static function isEnabled(?PluginManagerInterface $plugins = null): bool
+    {
+        if ($plugins !== null) {
+            return $plugins->pluginEnabled(self::NAME);
+        }
+        if (class_exists(\Illuminate\Container\Container::class) && interface_exists(PluginManagerInterface::class)) {
+            $container = \Illuminate\Container\Container::getInstance();
+            if ($container->bound(PluginManagerInterface::class)) {
+                return $container->make(PluginManagerInterface::class)->pluginEnabled(self::NAME);
+            }
+        }
+
+        return true;
     }
 
 }

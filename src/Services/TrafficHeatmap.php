@@ -46,22 +46,29 @@ final class TrafficHeatmap
         }
         $name = $port === null ? null : (string)$port->ifName;
         if ($name !== null && (! FlowQuery::validInterfaceName($name)
-            || $device->ports()->where('ifName', $name)->pluck('ifName')->filter(static fn ($value) => $value === $name)->count() !== 1)) {
+            || $device->ports()->where('deleted', 0)->where('ifName', $name)->pluck('ifName')->filter(static fn ($value) => $value === $name)->count() !== 1)) {
             return $scope + ['state' => 'interface_unavailable'];
         }
         $query = FlowQuery::line($ip, $name, 60, new DateTimeImmutable('@'.$to), 'l3bps',
             $port === null ? 'both' : self::direction($direction), start: new DateTimeImmutable('@'.$from));
         $query['points'] = max(5, min(2000, intdiv($to - $from, self::HOUR) * 4));
         $key = 'akvorado-traffic-heatmap-v1:'.hash('sha256', json_encode([config('akvorado-flow.url'), $query], JSON_THROW_ON_ERROR));
+        $cached = Cache::get($key);
+        if (is_array($cached)) {
+            return $scope + $cached;
+        }
+        try {
+            $result = self::grid($this->client->post('graph/line', $query), $from, $to);
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: traffic heatmap query failed', ['exception_type' => get_class($e)]);
+            $result = ['state' => 'query_failed'];
+        }
+        $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
+        if (($result['state'] ?? null) !== 'query_failed' && $ttl > 0) {
+            Cache::put($key, $result, $ttl);
+        }
 
-        return $scope + Cache::remember($key, (int)config('akvorado-flow.cache_seconds', 60), function () use ($query, $from, $to): array {
-            try {
-                return self::grid($this->client->post('graph/line', $query), $from, $to);
-            } catch (\Throwable $e) {
-                Log::warning('Akvorado plugin: traffic heatmap query failed', ['exception_type' => get_class($e)]);
-                return ['state' => 'query_failed'];
-            }
-        });
+        return $scope + $result;
     }
 
     /** Calendar rows by UTC date, with one cell per complete hour. */

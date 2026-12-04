@@ -6,7 +6,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Http\Controllers;
 
 use App\Http\Controllers\DeviceController;
 use Illuminate\Http\Request;
-use Illuminate\View\View;
+use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 
 /**
  * Delegates to LibreNMS's device controller/layout for both older and newer
@@ -21,7 +21,11 @@ final class AkvoradoDeviceController
 {
     public function __invoke(Request $request, string $device): mixed
     {
-        abort_unless(config('akvorado-flow.device_tab', true), 404);
+        abort_unless(
+            config('akvorado-flow.device_tab', true)
+            && (! class_exists(AkvoradoFlowServiceProvider::class) || AkvoradoFlowServiceProvider::isEnabled()),
+            404
+        );
 
         // The route /device/{device}/akvorado does not define {tab}.
         // Modern LibreNMS uses $request->route('tab', 'overview') to select

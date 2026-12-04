@@ -269,12 +269,12 @@ final class FlowQuery
      * Only physical members are included, not the logical aggregate.
      */
     public static function lagMemberLine(string $ip, array $memberNames, int $minutes, \DateTimeImmutable $now,
-        string $direction, array $focus = [], ?\DateTimeImmutable $start = null): array
+        string $direction, array $focus = [], ?\DateTimeImmutable $start = null, string $units = 'l3bps'): array
     {
         if (! in_array($direction, ['in', 'out'], true)) {
             throw new InvalidArgumentException('Invalid member direction');
         }
-        $payload = self::line($ip, $memberNames, $minutes, $now, 'l3bps', $direction, null, 1, $focus, $start);
+        $payload = self::line($ip, $memberNames, $minutes, $now, $units, $direction, null, 1, $focus, $start);
         $payload['dimensions'] = [$direction === 'in' ? 'InIfName' : 'OutIfName'];
         $payload['limit'] = min(12, count($memberNames));
         return $payload;

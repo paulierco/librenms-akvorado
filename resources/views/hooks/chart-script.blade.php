@@ -47,7 +47,6 @@
         return {ctx,width,height};
     }
     function chartFor(root,name,data,stacked) {
-        const th=theme(root);
         const container=root.querySelector('[data-akv-chart="'+name+'"]');
         if (!container || !data || !Array.isArray(data.series) || !data.series.length || !Array.isArray(data.labels) || data.labels.length < (data.lines ? 1 : 2)) return;
         const canvas=container.querySelector('canvas');
@@ -71,6 +70,7 @@
         const xLeft=65,xRight=14,yTop=14,yBottom=32;
         const xAt=(i,n,w)=>(xLeft+(w-xLeft-xRight)*(n===1 ? .5 : i/(n-1)));
         function draw() {
+            const th=theme(root);
             const {ctx,width:w,height:h}=setupCanvas(canvas,252);
             const n=data.labels.length, pH=h-yTop-yBottom;
             ctx.fillStyle=th.surface;ctx.fillRect(0,0,w,h);
@@ -148,7 +148,8 @@
             }
             b.appendChild(dot);
             b.appendChild(document.createTextNode(s.label));
-            b.addEventListener('click',()=>{active[i]=!active[i];b.setAttribute('aria-pressed',String(active[i]));draw();});legend.appendChild(b);
+            b.addEventListener('click',()=>{active[i]=!active[i];b.setAttribute('aria-pressed',String(active[i]));draw();});
+            if(legend)legend.appendChild(b);
         });
         function pointerToIndex(e) {
             const rect=canvas.getBoundingClientRect();
@@ -208,16 +209,17 @@
         });
         canvas.addEventListener('mouseleave',()=>{hover=-1;tooltip.style.display='none';draw();});
         if('ResizeObserver' in window){new ResizeObserver(()=>draw()).observe(container);}else{window.addEventListener('resize',draw);}
+        if('MutationObserver' in window && document.documentElement){new MutationObserver(()=>draw()).observe(document.documentElement,{attributes:true,attributeFilter:['class']});}
         draw();
     }
     function donutFor(root,items) {
-        const th=theme(root);
         const container=root.querySelector('[data-akv-donut]');if(!container || !Array.isArray(items) || !items.length)return;
         const canvas=container.querySelector('canvas');
         const legend=root.querySelector('[data-akv-donut-legend]');
         const safe=items.filter(it=>finite(it.value)>0).slice(0,8);
         const total=safe.reduce((s,x)=>s+finite(x.value),0);if(!total)return;
         function draw(){
+            const th=theme(root);
             const {ctx,width:w,height:h}=setupCanvas(canvas,185);
             const x=w/2,y=h/2,r=Math.min(w,h)*.42;
             let angle=-Math.PI/2;
@@ -231,9 +233,11 @@
             const left=document.createElement('span');const dot=document.createElement('span');dot.className='akv-dot';dot.style.backgroundColor=colors[i%colors.length];left.appendChild(dot);
             left.appendChild(document.createTextNode(String(item.label)));
             const right=document.createElement('strong');right.textContent=(100*finite(item.value)/total).toFixed(1)+'%';
-            row.appendChild(left);row.appendChild(right);legend.appendChild(row);
+            row.appendChild(left);row.appendChild(right);if(legend)legend.appendChild(row);
         });
-        if('ResizeObserver' in window){new ResizeObserver(draw).observe(container);}draw();
+        if('ResizeObserver' in window){new ResizeObserver(draw).observe(container);}
+        if('MutationObserver' in window && document.documentElement){new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['class']});}
+        draw();
     }
     roots.forEach(root=>{
         root.dataset.akvInitialized='true';

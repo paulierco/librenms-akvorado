@@ -23,7 +23,7 @@ final class AkvoradoIncidentCsvController
         };
         $query['compare'] = $report === 'previous-period' ? 'previous' : null;
 
-        $data = app(AkvoradoTab::class)->investigation($model, $request->duplicate($query));
+        $data = app(AkvoradoTab::class)->investigation($model, $request->duplicate($query), $report);
         $table = IncidentCsv::build($report, $data, (int)$model->device_id, (string)$model->hostname,
             SankeyDiagram::pathMode($query['sankey_paths'] ?? null));
         abort_unless($table !== null, 503, 'This export is unavailable for the selected investigation.');

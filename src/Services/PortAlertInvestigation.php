@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
 use LibreNMS\Config;
+use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 
 final class PortAlertInvestigation
 {
@@ -15,7 +16,9 @@ final class PortAlertInvestigation
 
     public static function link(object $alert, array $fault): ?string
     {
-        if (! config('akvorado-flow.device_tab', true) || (string)config('akvorado-flow.url', '') === '') {
+        if ((class_exists(AkvoradoFlowServiceProvider::class) && ! AkvoradoFlowServiceProvider::isEnabled())
+            || ! config('akvorado-flow.device_tab', true)
+            || (string)config('akvorado-flow.url', '') === '') {
             return null;
         }
 

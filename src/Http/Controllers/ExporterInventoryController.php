@@ -7,15 +7,20 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Http\Controllers;
 use App\Models\Device;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterInventory;
 
 final class ExporterInventoryController
 {
     public function __invoke(Request $request, ExporterInventory $inventory): mixed
     {
-        abort_unless(config('akvorado-flow.inventory_enabled', true)
+        abort_unless(
+            (! class_exists(AkvoradoFlowServiceProvider::class) || AkvoradoFlowServiceProvider::isEnabled())
+            && config('akvorado-flow.inventory_enabled', true)
             && config('akvorado-flow.device_tab', true)
-            && (string) config('akvorado-flow.url', '') !== '', 404);
+            && (string) config('akvorado-flow.url', '') !== '',
+            404
+        );
 
         $search = $request->query('q', '');
         abort_unless(is_string($search) && strlen($search) <= 80, 422);

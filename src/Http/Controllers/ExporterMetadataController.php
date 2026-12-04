@@ -8,6 +8,8 @@ use App\Models\Device;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
+use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterResolver;
 
 /**
  * LibreNMS → Akvorado interface-metadata bridge.
@@ -29,19 +31,36 @@ final class ExporterMetadataController
     /** Rows per page keeps the response bounded for large installations. */
     public const PAGE_SIZE = 2000;
 
-    public function __invoke(Request $request): JsonResponse
+    public function __invoke(Request $request, ?ExporterResolver $resolver = null): JsonResponse
     {
-        abort_unless(config('akvorado-flow.metadata_bridge_enabled', false), 404);
+        abort_unless(
+            (! class_exists(AkvoradoFlowServiceProvider::class) || AkvoradoFlowServiceProvider::isEnabled())
+            && config('akvorado-flow.metadata_bridge_enabled', false),
+            404
+        );
 
         $page = max(1, min(1000, (int) $request->query('page', 1)));
         $perPage = max(1, min(self::PAGE_SIZE, (int) config('akvorado-flow.metadata_bridge_page_size', self::PAGE_SIZE)));
         $user = $request->user();
+        abort_unless($user !== null, 401);
 
-        // Only devices the caller may view contribute interfaces.
+        $resolver ??= new ExporterResolver();
+
+        // Filter authorized devices in SQL before pagination, and eager-load ports to avoid N+1 queries.
+        // Do not exclude temporarily down devices (status = 0), so interface names keep resolving during outages.
         $devices = Device::query()
+            ->hasAccess($user)
             ->where('disabled', 0)
             ->where('ignore', 0)
-            ->where('status', 1)
+            ->with(['ports' => static function ($query) use ($user): void {
+                // This LibreNMS build has no `ifHighSpeed` ports column (verified), so the
+                // selection must use only columns that exist.
+                $query->hasAccess($user)
+                    ->where('deleted', 0)
+                    ->where('ifIndex', '>', 0)
+                    ->orderBy('ifIndex')
+                    ->select(['device_id', 'ifIndex', 'ifName', 'ifAlias', 'ifSpeed']);
+            }])
             ->orderBy('device_id')
             ->offset(($page - 1) * $perPage)
             ->limit($perPage)
@@ -49,20 +68,23 @@ final class ExporterMetadataController
 
         $exporters = [];
         foreach ($devices as $device) {
-            if ($user !== null && ! Gate::forUser($user)->allows('view', $device)) { continue; }
+            if (! Gate::forUser($user)->allows('view', $device)) { continue; }
+
+            $mappedIp = $resolver->resolve($device)['ip'] ?? null;
+            $subnet = $this->subnet($mappedIp ?? (string) ($device->ip ?? ''));
+            if ($subnet === null) { continue; }
 
             $interfaces = [];
-            foreach ($device->ports()->where('deleted', 0)->where('ifIndex', '>', 0)
-                // This LibreNMS build has no `ifHighSpeed` ports column (verified), so the
-                // selection must use only columns that exist.
-                ->orderBy('ifIndex')->get(['ifIndex', 'ifName', 'ifAlias', 'ifSpeed']) as $port) {
+            foreach ($device->ports as $port) {
                 $ifIndex = (int) ($port->ifIndex ?? 0);
                 if ($ifIndex <= 0) { continue; }
                 $name = trim((string) ($port->ifName ?? ''));
                 if ($name === '' || strlen($name) > 255 || preg_match('/[\x00-\x1F\x7F]/', $name)) { continue; }
 
                 $speedMbps = $this->speedMbps($port);
-                $description = substr((string) ($port->ifAlias ?? ''), 0, 255);
+                $alias = trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', (string) ($port->ifAlias ?? '')));
+                // Fall back to interface name when ifAlias is blank so unlabelled ports still resolve.
+                $description = $this->truncateUtf8($alias !== '' ? $alias : $name, 255);
                 // Akvorado marks Name, Description and Speed as required, and rejects the
                 // whole exporter entry when any is empty. Omit the interface instead: with
                 // skipmissinginterfaces the flow keeps flowing and falls through to SNMP.
@@ -78,7 +100,11 @@ final class ExporterMetadataController
             }
             if ($interfaces === []) { continue; }
 
-            $exporterName = substr(trim((string) ($device->sysName ?? $device->hostname ?? '')), 0, 255);
+            $rawName = trim((string) ($device->sysName ?? ''));
+            if ($rawName === '') {
+                $rawName = trim((string) ($device->hostname ?? ''));
+            }
+            $exporterName = $this->truncateUtf8(trim((string) preg_replace('/[\x00-\x1F\x7F]/', '', $rawName)), 255);
             if ($exporterName === '') { continue; }
 
             $exporters[] = [
@@ -86,7 +112,7 @@ final class ExporterMetadataController
                 // at the top level, not nested under `default`.
                 'name' => $exporterName,
                 // One exporter subnet per device; Akvorado matches flow source addresses by subnet.
-                'exportersubnet' => $this->subnet((string) ($device->ip ?? '') ?? ''),
+                'exportersubnet' => $subnet,
                 // Keep flows flowing for indexes this feed does not describe rather than dropping
                 // them: unattributed traffic is preferable to invisible traffic.
                 'skipmissinginterfaces' => true,
@@ -107,6 +133,11 @@ final class ExporterMetadataController
             'per_page' => $perPage,
             'count' => count($exporters),
         ], 200, [], JSON_UNESCAPED_SLASHES);
+    }
+
+    private function truncateUtf8(string $value, int $maxBytes): string
+    {
+        return function_exists('mb_strcut') ? mb_strcut($value, 0, $maxBytes, 'UTF-8') : substr($value, 0, $maxBytes);
     }
 
     /** A single-host subnet (/32 or /128) so Akvorado matches exactly this exporter address. */

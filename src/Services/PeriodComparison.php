@@ -25,28 +25,58 @@ final class PeriodComparison
         ], static fn ($curve) => ! empty($curve['samples']));
         $directions = array_keys($currentCurves);
 
+        $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
         $key = 'akvorado-period-comparison-v2:'.hash('sha256', json_encode([
             config('akvorado-flow.url'), $ip, $interfaces, $metric, $focus, $directions,
             $previousStart->getTimestamp(), $start->getTimestamp(),
         ], JSON_THROW_ON_ERROR));
-        $previous = Cache::remember($key, (int) config('akvorado-flow.cache_seconds', 60),
-            function () use ($ip, $interfaces, $minutes, $metric, $focus, $directions, $previousStart, $start): array {
-                $curves = [];
-                foreach ($directions as $direction) {
-                    $query = FlowQuery::line($ip, $interfaces, $minutes, $start, $metric, $direction, focus: $focus, start: $previousStart);
-                    $payload = $this->query('graph/line', $query);
-                    $curve = $payload === null ? null : FlowFormatter::line($payload, $metric, $minutes);
-                    $curves[$direction] = empty($curve['samples']) ? null : $curve;
-                }
-                $query = FlowQuery::sankey($ip, $interfaces, $minutes, $start, ['SrcAddr', 'DstAddr'], FlowQuery::CONVERSATION_RANK_LIMIT, $focus, $previousStart);
-                $payload = $this->query('graph/sankey', $query);
-
-                return [
-                    'curves' => $curves,
-                    'conversations' => FlowFormatter::conversationRows($payload ?? []) === null
-                        ? null : FlowFormatter::conversations($payload, FlowQuery::CONVERSATION_RANK_LIMIT),
+        $previous = Cache::get($key);
+        if (! is_array($previous)) {
+            $requests = [];
+            foreach ($directions as $direction) {
+                $requests['curve:'.$direction] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => FlowQuery::line($ip, $interfaces, $minutes, $start, $metric, $direction, focus: $focus, start: $previousStart),
                 ];
-            });
+            }
+            $requests['conversations'] = [
+                'endpoint' => 'graph/sankey',
+                'payload' => FlowQuery::sankey($ip, $interfaces, $minutes, $start, ['SrcAddr', 'DstAddr'], FlowQuery::CONVERSATION_RANK_LIMIT, $focus, $previousStart),
+            ];
+            $responses = $this->postMany($requests);
+            $hadFailure = false;
+            $curves = [];
+            foreach ($directions as $direction) {
+                $res = $responses['curve:'.$direction] ?? ['ok' => false];
+                if (! $res['ok']) {
+                    $hadFailure = true;
+                    $curves[$direction] = null;
+                    if (isset($res['error'])) {
+                        Log::warning('Akvorado plugin: previous period query failed', ['exception_type' => get_class($res['error'])]);
+                    }
+                    continue;
+                }
+                $curve = FlowFormatter::line($res['data'], $metric, $minutes, true);
+                $curves[$direction] = empty($curve['samples']) ? null : $curve;
+            }
+            $convRes = $responses['conversations'] ?? ['ok' => false];
+            $convPayload = $convRes['ok'] ? $convRes['data'] : null;
+            if (! $convRes['ok']) {
+                $hadFailure = true;
+                if (isset($convRes['error'])) {
+                    Log::warning('Akvorado plugin: previous period query failed', ['exception_type' => get_class($convRes['error'])]);
+                }
+            }
+            $conversations = FlowFormatter::conversationRows($convPayload ?? []) === null
+                ? null : FlowFormatter::conversations($convPayload, FlowQuery::CONVERSATION_RANK_LIMIT);
+            if ($conversations === null) {
+                $hadFailure = true;
+            }
+            $previous = ['curves' => $curves, 'conversations' => $conversations];
+            if (! $hadFailure && $ttl > 0) {
+                Cache::put($key, $previous, $ttl);
+            }
+        }
 
         $labels = ['both' => 'Previous period', 'in' => 'Previous ingress', 'out' => 'Previous egress'];
         $axis = [];
@@ -98,8 +128,9 @@ final class PeriodComparison
     {
         $stamps = $curve['timestamps'] ?? [];
         $origin = $stamps[0] ?? null;
-        $step = ($stamps[1] ?? 0) - (int) $origin;
-        if ($origin === null || $step <= 0 || ($axis[1] ?? 0) - ($axis[0] ?? 0) !== $step) {
+        $step = FlowFormatter::bucketStep($stamps);
+        $axisStep = FlowFormatter::bucketStep($axis);
+        if ($origin === null || $step === null || $axisStep !== $step) {
             return [];
         }
         $rates = [];
@@ -182,16 +213,43 @@ final class PeriodComparison
 
         $query = FlowQuery::conversationPresence($ip, $interfaces, $focus, $candidates, $start, $end);
         $key = 'akvorado-conversation-presence-v1:'.hash('sha256', json_encode([config('akvorado-flow.url'), $query], JSON_THROW_ON_ERROR));
-        $result = Cache::remember($key, (int) config('akvorado-flow.cache_seconds', 60), function () use ($query, $candidates): array {
-            return ['observed' => $this->observedPairs($this->query('graph/sankey', $query), $candidates)];
-        });
-        $observed = $result['observed'];
+        $cached = Cache::get($key);
+        if (is_array($cached) && array_key_exists('observed', $cached)) {
+            $observed = $cached['observed'];
+        } else {
+            $observed = $this->observedPairs($this->query('graph/sankey', $query), $candidates);
+            $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
+            if ($observed !== null && $ttl > 0) {
+                Cache::put($key, ['observed' => $observed], $ttl);
+            }
+        }
         $rows = [];
         foreach ($candidates as $id => $row) {
             $rows[] = $row + ['window' => $window, 'otherObserved' => $observed === null ? null : isset($observed[$id])];
         }
 
         return $rows;
+    }
+
+    /**
+     * @param array<string,array{endpoint:string,payload:array<string,mixed>}> $requests
+     * @return array<string,array{ok:bool,data?:array<string,mixed>,error?:\Throwable}>
+     */
+    private function postMany(array $requests): array
+    {
+        if (method_exists($this->client, 'postPool')) {
+            return $this->client->postPool($requests);
+        }
+        $results = [];
+        foreach ($requests as $key => $spec) {
+            try {
+                $results[$key] = ['ok' => true, 'data' => $this->client->post($spec['endpoint'], $spec['payload'])];
+            } catch (\Throwable $e) {
+                $results[$key] = ['ok' => false, 'error' => $e];
+            }
+        }
+
+        return $results;
     }
 
     /** A matching row establishes presence even when Akvorado rounds its rate to zero. */

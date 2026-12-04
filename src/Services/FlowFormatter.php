@@ -7,7 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 final class FlowFormatter
 {
     /** @return array{samples:list<float>,labels:list<string>,avg:float,max:float,last:float} */
-    public static function line(array $payload, string $displayMetric = 'l3bps', int $minutes = 60): array
+    public static function line(array $payload, string $displayMetric = 'l3bps', int $minutes = 60, bool $isHistorical = false): array
     {
         // Akvorado response: t[timeIndex] and points[seriesIndex][timeIndex].
         $times = $payload['t'] ?? [];
@@ -40,8 +40,8 @@ final class FlowFormatter
             // L3 bps -> bytes per bucket, NOT bytes/second or raw packet data.
             $samples = array_map(static fn (float $v): float => $v * $bucketSeconds / 8, $samples);
         }
-        // Exclude the current bucket and trailing padding from completed-window statistics.
-        $tailStart = self::completedEnd($samples);
+        // Exclude at most one live trailing partial bucket; keep completed historical windows intact.
+        $tailStart = self::completedEnd($samples, $isHistorical);
         $completed = array_slice($samples, 0, $tailStart);
         if ($completed === []) { $completed = $samples; }
         $plotLimit = count($completed);
@@ -69,20 +69,28 @@ final class FlowFormatter
     /**
      * End index (exclusive) of the completed part of a series.
      *
-     * Always drops trailing zero padding. Then drops the last non-zero bin, because the
-     * newest bin is the still-filling or lagging one, but only for series long enough to
-     * be a real window. Akvorado requires points>=5 and returns seven bins or more, so a
-     * shorter synthetic series cannot distinguish padding from data and is left intact.
-     * Never returns less than one bin.
+     * For historical fixed windows, all buckets are already complete and retained.
+     * For rolling live windows, drops at most one trailing incomplete bucket (or a
+     * single trailing zero padding bin on short series), never scanning backwards
+     * over legitimate multi-bucket zero-traffic outages. Never returns less than one bin.
      * @param list<float> $samples
      */
-    private static function completedEnd(array $samples): int
+    private static function completedEnd(array $samples, bool $isHistorical = false): int
     {
         $count = count($samples);
-        if ($count === 0) { return 0; }
+        if ($count <= 1 || $isHistorical) {
+            return $count;
+        }
         $end = $count;
-        while ($end > 1 && (float) $samples[$end - 1] <= 0.0) { $end--; }
-        if ($count >= self::PARTIAL_TAIL_MIN_BINS && $end > 1) { $end--; }
+        // Drop at most one trailing zero padding bin (never scan backwards across multi-bucket outages).
+        if ($end > 1 && (float) $samples[$end - 1] <= 0.0) {
+            $end--;
+        }
+        // Drop the newest non-zero partial bin on real rolling windows (4+ bins).
+        if ($count >= self::PARTIAL_TAIL_MIN_BINS && $end > 1 && (float) $samples[$end - 1] > 0.0) {
+            $end--;
+        }
+
         return max(1, $end);
     }
 
@@ -92,7 +100,7 @@ final class FlowFormatter
      * "Other" is preserved as an aggregate remainder, not presented as a port.
      * @return array{labels:list<string>,series:list<array{label:string,samples:list<float>}>,unit:string}
      */
-    public static function groupedSeries(array $payload, int $limit = 8): array
+    public static function groupedSeries(array $payload, int $limit = 8, bool $isHistorical = false): array
     {
         $times = $payload['t'] ?? [];
         $points = $payload['points'] ?? [];
@@ -117,15 +125,16 @@ final class FlowFormatter
             }
             $result['series'][] = ['label' => $name, 'samples' => $samples];
         }
-        // The stacked chart has the same trailing partial bucket as the main curve;
-        // drop it from the plotted payload so the stack does not visibly collapse.
+        // The stacked chart has the same trailing partial bucket as the main curve on live windows;
+        // drop it from the plotted payload so the stack does not visibly collapse, while keeping
+        // completed historical windows intact.
         if (count($times) > 1 && count($result['series'])) {
-            $plotLimit = count($times) - 1;
+            $plotLimit = $isHistorical ? count($times) : count($times) - 1;
             $result['plotLabels'] = array_slice($result['labels'], 0, $plotLimit);
             foreach ($result['series'] as $i => $entry) {
                 $result['series'][$i]['plot'] = array_slice($entry['samples'], 0, $plotLimit);
             }
-            $result['partialTailExcluded'] = true;
+            $result['partialTailExcluded'] = ! $isHistorical;
         }
         return $result;
     }

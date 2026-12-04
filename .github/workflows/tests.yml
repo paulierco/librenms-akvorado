@@ -1,0 +1,42 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  php:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.2', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: json, mbstring
+      - name: Run PHP test suites
+        run: |
+          for suite in tests/*.php; do
+            case "$suite" in *diagnose-port.php) continue ;; esac
+            echo "=== $suite ==="
+            php -d zend.assertions=1 -d assert.exception=1 "$suite"
+          done
+
+  js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run frontend renderer tests
+        run: |
+          node tests/sankey-render.js
+          node tests/incident-sharing.js
+          node tests/historical-overlay-render.js

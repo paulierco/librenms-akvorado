@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.29
+
+- Preserve multi-bucket zero-traffic outages on rolling charts and keep all completed buckets on historical fixed windows.
+- Respect LibreNMS Plugin Manager enablement across the device tab, inventory, metadata bridge, CSV exports, saved views, and alert links.
+- Exclude soft-deleted LibreNMS ports from interface selectors and duplicate-name checks in Traffic heatmap and Port comparison.
+- Parallelize Akvorado Console API queries using `Http::pool()`, skip unrelated dashboard queries during CSV exports, and replace per-member LAG coverage loops with pooled grouped queries and batched port lookups.
+- Stop caching transient Console failures across schema dimensions, Sankey maps, diagnostics, heatmaps, historical overlays, and previous-period comparisons, and scope all cache keys by configured Console URL.
+- Canonicalize IPv4-mapped IPv6 and IPv6 shorthand in exporter verification, raise exporter probe limits to 250 with a per-exporter fallback, and warn in Flow diagnostics when `AKVORADO_FLOW_EXPORTER_MAP` contains invalid JSON.
+- Overhaul the metadata bridge to authorize in SQL before pagination, eager-load ports without N+1 queries, fail closed without a user, honor explicit exporter mappings, keep temporarily down devices and unlabelled ports enriched, and handle empty `sysName` fallbacks safely.
+- Fix period-comparison alignment when buckets have gaps, handle aggregate ports with direct inbound flow observations, update dark-mode Canvas charts live on theme toggle, fix dark-mode table link contrast and peak stat labels, and add configurable `AKVORADO_FLOW_TIMEOUT_SECONDS` / `AKVORADO_FLOW_CACHE_SECONDS` plus GitHub Actions CI.
+
 ## v0.7.28
 
 - Show an hourly traffic heatmap for a device or selected port over the last 1, 7, 14, or 28 days or a fixed UTC window.

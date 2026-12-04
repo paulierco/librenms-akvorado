@@ -37,6 +37,7 @@ final class PortTrafficHistory
         [$start, $end] = self::window($minutes, $bounds);
         $ip = $this->resolver->resolve($device)['ip'] ?? null;
         $nameCounts = $ip === null ? [] : array_count_values($device->ports()
+            ->where('deleted', 0)
             ->whereIn('ifName', [(string)$first->ifName, (string)$second->ifName])->pluck('ifName')
             ->filter(static fn ($name) => is_string($name))->all());
         $ports = [];
@@ -80,19 +81,50 @@ final class PortTrafficHistory
         $key = 'akvorado-port-traffic-history-v2:'.hash('sha256', json_encode([
             config('akvorado-flow.url'), $device->device_id, $port->port_id, $ip, $name, $from, $to,
         ], JSON_THROW_ON_ERROR));
-        return Cache::remember($key, (int)config('akvorado-flow.cache_seconds', 60),
-            function () use ($port, $ip, $name, $start, $end, $from, $to): array {
-                $snmp = $this->snmp($port, $from, $to);
-                $points = max(72, min(360, count($snmp['timestamps'] ?? []) * 2));
-                $flows = [];
-                if ($ip !== null && FlowQuery::validInterfaceName($name)) {
-                    foreach (array_keys(self::DIRECTIONS) as $direction) {
-                        $flows[$direction] = $this->flows($ip, $name, $direction, $start, $end, $points);
+        $cached = Cache::get($key);
+        if (is_array($cached)) {
+            return $cached;
+        }
+
+        $snmp = $this->snmp($port, $from, $to);
+        $points = max(72, min(360, count($snmp['timestamps'] ?? []) * 2));
+        $flows = [];
+        $flowFailed = false;
+        if ($ip !== null && FlowQuery::validInterfaceName($name)) {
+            $requests = [];
+            foreach (array_keys(self::DIRECTIONS) as $direction) {
+                $query = FlowQuery::line($ip, $name, 60, $end, 'l2bps', $direction, start: $start);
+                $query['points'] = $points;
+                $requests[$direction] = ['endpoint' => 'graph/line', 'payload' => $query];
+            }
+            try {
+                $responses = $this->client->postPool($requests);
+                foreach (array_keys(self::DIRECTIONS) as $direction) {
+                    $res = $responses[$direction] ?? ['ok' => false];
+                    if ($res['ok']) {
+                        $flows[$direction] = self::flowBuckets($res['data'], $from, $to);
+                    } else {
+                        $flowFailed = true;
+                        $flows[$direction] = [];
+                        Log::warning('Akvorado plugin: historical flow query failed', [
+                            'direction' => $direction,
+                            'exception_type' => isset($res['error']) ? get_class($res['error']) : 'RuntimeException',
+                        ]);
                     }
                 }
+            } catch (\Throwable $e) {
+                $flowFailed = true;
+                Log::warning('Akvorado plugin: historical flow query failed', ['exception_type' => get_class($e)]);
+            }
+        }
 
-                return ['snmp' => $snmp, 'flows' => $flows];
-            });
+        $result = ['snmp' => $snmp, 'flows' => $flows];
+        $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
+        if (! $flowFailed && $ttl > 0) {
+            Cache::put($key, $result, $ttl);
+        }
+
+        return $result;
     }
 
     private function snmp(Port $port, int $from, int $to): array
@@ -114,21 +146,6 @@ final class PortTrafficHistory
             return ['timestamps' => $data->timestamps, 'series' => $data->series];
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: port SNMP history unavailable', ['exception_type' => get_class($e)]);
-            return [];
-        }
-    }
-
-    private function flows(string $ip, string $name, string $direction, DateTimeImmutable $start, DateTimeImmutable $end, int $points): array
-    {
-        try {
-            $query = FlowQuery::line($ip, $name, 60, $end, 'l2bps', $direction, start: $start);
-            $query['points'] = $points;
-
-            return self::flowBuckets($this->client->post('graph/line', $query), $start->getTimestamp(), $end->getTimestamp());
-        } catch (\Throwable $e) {
-            Log::warning('Akvorado plugin: historical flow query failed', [
-                'direction' => $direction, 'exception_type' => get_class($e),
-            ]);
             return [];
         }
     }

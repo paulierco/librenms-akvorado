@@ -28,6 +28,14 @@
       ]
     }
   },
+  "scripts": {
+    "test": [
+      "for suite in tests/*.php; do case \"$suite\" in *diagnose-port.php) continue ;; esac; php -d zend.assertions=1 -d assert.exception=1 \"$suite\" || exit 1; done",
+      "node tests/sankey-render.js",
+      "node tests/incident-sharing.js",
+      "node tests/historical-overlay-render.js"
+    ]
+  },
   "minimum-stability": "stable",
   "prefer-stable": true
 }

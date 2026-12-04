@@ -17,11 +17,7 @@ final class ExporterResolver
      */
     public function resolve(object $device): ?array
     {
-        $raw = (string) config('akvorado-flow.exporter_map', '{}');
-        $map = json_decode($raw, true);
-        if (! is_array($map)) {
-            $map = [];
-        }
+        $map = $this->decodeMap();
         $keys = [(string) ($device->device_id ?? ''), (string) ($device->hostname ?? '')];
         foreach ($keys as $key) {
             if ($key !== '' && isset($map[$key]) && $this->validAddress($map[$key])) {
@@ -36,10 +32,41 @@ final class ExporterResolver
         return null;
     }
 
+    /** True when AKVORADO_FLOW_EXPORTER_MAP is non-empty and cannot be decoded as a JSON object/array. */
+    public function hasInvalidMap(): bool
+    {
+        $raw = trim((string) config('akvorado-flow.exporter_map', '{}'));
+        if ($raw === '') {
+            return false;
+        }
+        $decoded = json_decode($raw, true);
+
+        return ! is_array($decoded) || json_last_error() !== JSON_ERROR_NONE;
+    }
+
+    /** @return array<string,mixed> */
+    private function decodeMap(): array
+    {
+        $raw = trim((string) config('akvorado-flow.exporter_map', '{}'));
+        if ($raw === '') {
+            return [];
+        }
+        $map = json_decode($raw, true);
+        if (! is_array($map)) {
+            if (class_exists(\Illuminate\Support\Facades\Log::class)) {
+                \Illuminate\Support\Facades\Log::warning('Akvorado plugin: AKVORADO_FLOW_EXPORTER_MAP is not valid JSON');
+            }
+
+            return [];
+        }
+
+        return $map;
+    }
+
     /**
      * True only when a candidate exporter address appears in Akvorado's own
-     * ExporterAddress dimension. This separates 'we guessed an address' from 'this
-     * device actually exports flows'.
+     * ExporterAddress dimension. Canonicalizes IPv4-mapped IPv6 and IPv6
+     * shorthand so equivalent addresses always match.
      *
      * Note: Akvorado's widget/exporters returns exporter *names* (e.g. "example-switch"),
      * not addresses, so name membership cannot confirm an IP guess. The address is
@@ -49,12 +76,26 @@ final class ExporterResolver
     public static function isKnownExporter(?array $resolved, array $knownAddresses): bool
     {
         if ($resolved === null) { return false; }
-        $ip = (string) ($resolved['ip'] ?? '');
-        if ($ip === '' || ! filter_var($ip, FILTER_VALIDATE_IP)) { return false; }
+        $canonicalTarget = self::canonicalIp((string) ($resolved['ip'] ?? ''));
+        if ($canonicalTarget === null) { return false; }
         foreach ($knownAddresses as $address) {
-            if (is_string($address) && $address === $ip) { return true; }
+            if (is_string($address) && self::canonicalIp($address) === $canonicalTarget) {
+                return true;
+            }
         }
         return false;
+    }
+
+    /** Canonical hex IP representation, collapsing IPv4-mapped IPv6 (::ffff:a.b.c.d) to IPv4. */
+    public static function canonicalIp(string $ip): ?string
+    {
+        $packed = @inet_pton(trim($ip));
+        if ($packed === false) { return null; }
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\x00", 10)."\xff\xff") {
+            $packed = substr($packed, 12, 4);
+        }
+
+        return bin2hex($packed);
     }
 
     private function validAddress(mixed $value): bool

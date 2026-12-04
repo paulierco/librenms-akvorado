@@ -107,3 +107,48 @@ assert.notEqual(traces[0].color,traces[2].color);
 assert.equal(traces[1].dashes.length,2);
 assert.equal(traces[3].dashes.length,2);
 console.log('PASS port comparison traces share each port color and distinguish flow estimates');
+
+// Live dark-mode theme toggle via MutationObserver on <html>.
+let themeBg='#ffffff';
+let observedTarget=null;
+let observerCallback=null;
+const fillRectStyles=[];
+const themeCtx=new Context();
+themeCtx.fillRect=function(){ fillRectStyles.push(this.fillStyle); };
+const themeCanvas={
+    getContext:()=>themeCtx,
+    getBoundingClientRect:()=>({width:261, left:0, top:0}),
+    addEventListener:()=>{}
+};
+const themeWrap={querySelector:selector=>selector==='canvas'?themeCanvas:{style:{}}};
+const themeRoot={
+    dataset:{},
+    querySelectorAll:()=>[],
+    querySelector:selector=>({
+        '[data-akv-chart="history_in"]':themeWrap,
+        '[data-akv-legend="history_in"]':legend,
+        '.akv-chart-payload':{textContent:JSON.stringify({in:chart})}
+    })[selector]
+};
+class FakeMutationObserver {
+    constructor(cb){ observerCallback=cb; }
+    observe(target){ observedTarget=target; }
+}
+const htmlEl={className:''};
+vm.runInNewContext(script,{
+    document:{
+        documentElement:htmlEl,
+        querySelectorAll:()=>[themeRoot],
+        createElement:()=>({style:{},appendChild(){},setAttribute(){},addEventListener(){}}),
+        createTextNode:text=>text
+    },
+    window:{addEventListener(){}, MutationObserver:FakeMutationObserver},
+    MutationObserver:FakeMutationObserver,
+    getComputedStyle:()=>({getPropertyValue:(prop)=>prop==='--akv-card-bg'?themeBg:''})
+});
+assert.equal(observedTarget, htmlEl);
+assert.equal(fillRectStyles[0], '#ffffff');
+themeBg='#2e3338';
+observerCallback();
+assert.equal(fillRectStyles[fillRectStyles.length-1], '#2e3338');
+console.log('PASS canvas charts re-read CSS theme variables when dark mode toggles');

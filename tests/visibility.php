@@ -85,37 +85,47 @@ if (is_file($librenmsRoot.'/vendor/autoload.php') && is_file($librenmsRoot.'/boo
         $script = <<<'PHP'
 <?php
 declare(strict_types=1);
-require $argv[1].'/vendor/autoload.php';
-$app = require $argv[1].'/bootstrap/app.php';
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-$app['view']->replaceNamespace('akvorado-flow', [$argv[2].'/resources/views']);
-$history = \LibreNMS\Plugins\AkvoradoFlow\Services\SnmpHistory::forPort(
-    (object) ['port_id' => 123, 'ifSpeed' => 1000000000, 'ifHighSpeed' => 1000,
-              'ifInOctets_rate' => 12500000, 'ifOutOctets_rate' => 6250000],
-    time() - 3600, time() - 60);
-$panel = ['ok' => true, 'flowState' => 'no_matching_flows', 'minutes' => 60,
-    'exporter' => '192.0.2.10', 'mapping' => 'explicit', 'deviceId' => 42,
-    'traffic' => ['samples' => [0, 0], 'plot' => [0], 'last' => 0.0, 'avg' => 0.0, 'max' => 0.0],
-    'rankings' => [], 'snmpHistory' => $history];
-$panel['periodComparison'] = [
-    'start' => '2026-11-20 10:30:00', 'end' => '2026-11-20 11:00:00',
-    'series' => [], 'observed' => true, 'unavailable' => [], 'increases' => [],
-    'conversationChanges' => [
-        ['source' => '192.0.2.44', 'destination' => '198.51.100.22', 'window' => 'previous', 'bps' => 2000.0, 'otherObserved' => false],
-    ],
-];
-echo $app['view']->make('akvorado-flow::hooks.panel',
-    ['panel' => $panel, 'heading' => 'Switch traffic', 'context' => 'sw1'])->render();
-foreach (['exporter_unmapped', 'exporter_not_observed', 'exporter_verification_unavailable'] as $state) {
-    echo $app['view']->make('akvorado-flow::hooks.panel', [
-        'panel' => ['flowState' => $state, 'deviceId' => 42], 'heading' => 'Switch traffic', 'context' => 'sw1',
-    ])->render();
+try {
+    require $argv[1].'/vendor/autoload.php';
+    $app = require $argv[1].'/bootstrap/app.php';
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    if (! class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\SnmpHistory::class)) {
+        exit(1);
+    }
+    $app['view']->replaceNamespace('akvorado-flow', [$argv[2].'/resources/views']);
+    $history = \LibreNMS\Plugins\AkvoradoFlow\Services\SnmpHistory::forPort(
+        (object) ['port_id' => 123, 'ifSpeed' => 1000000000, 'ifHighSpeed' => 1000,
+                  'ifInOctets_rate' => 12500000, 'ifOutOctets_rate' => 6250000],
+        time() - 3600, time() - 60);
+    $panel = ['ok' => true, 'flowState' => 'no_matching_flows', 'minutes' => 60,
+        'exporter' => '192.0.2.10', 'mapping' => 'explicit', 'deviceId' => 42,
+        'traffic' => ['samples' => [0, 0], 'plot' => [0], 'last' => 0.0, 'avg' => 0.0, 'max' => 0.0],
+        'rankings' => [], 'snmpHistory' => $history];
+    $panel['periodComparison'] = [
+        'start' => '2026-11-20 10:30:00', 'end' => '2026-11-20 11:00:00',
+        'series' => [], 'observed' => true, 'unavailable' => [], 'increases' => [],
+        'conversationChanges' => [
+            ['source' => '192.0.2.44', 'destination' => '198.51.100.22', 'window' => 'previous', 'bps' => 2000.0, 'otherObserved' => false],
+        ],
+    ];
+    echo $app['view']->make('akvorado-flow::hooks.panel',
+        ['panel' => $panel, 'heading' => 'Switch traffic', 'context' => 'sw1'])->render();
+    foreach (['exporter_unmapped', 'exporter_not_observed', 'exporter_verification_unavailable'] as $state) {
+        echo $app['view']->make('akvorado-flow::hooks.panel', [
+            'panel' => ['flowState' => $state, 'deviceId' => 42], 'heading' => 'Switch traffic', 'context' => 'sw1',
+        ])->render();
+    }
+} catch (\Throwable) {
+    exit(1);
 }
 PHP;
         file_put_contents($probe, $script);
-        $output = shell_exec('php '.escapeshellarg($probe).' '.escapeshellarg($librenmsRoot).' '.escapeshellarg(dirname(__DIR__)).' 2>/dev/null');
+        $lines = [];
+        $exitCode = 1;
+        exec('php '.escapeshellarg($probe).' '.escapeshellarg($librenmsRoot).' '.escapeshellarg(dirname(__DIR__)).' 2>/dev/null', $lines, $exitCode);
         @unlink($probe);
-        $rendered = is_string($output) && strlen($output) > 500 ? $output : null;
+        $output = $exitCode === 0 ? implode("\n", $lines) : '';
+        $rendered = strlen($output) > 500 && str_contains($output, 'class="akv-viz"') ? $output : null;
     } catch (\Throwable $e) {
         // Surface the reason once so a silent fallback is never mistaken for a pass.
         fwrite(STDERR, 'render unavailable: '.get_class($e).': '.substr($e->getMessage(), 0, 120)."\n");

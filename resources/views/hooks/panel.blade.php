@@ -181,17 +181,11 @@
         .akv-viz .akv-sankey-controls label {font-size:12px;margin:0}
         .akv-viz .akv-sankey-controls select {min-width:170px}
         .akv-viz .akv-snmp-util {display:flex;flex-wrap:wrap;gap:10px 22px;font-size:12px;margin-top:12px;color:var(--akv-muted)}
-        .akv-viz .akv-sankey-frame {overflow-x:auto; background:var(--akv-surface); border:1px solid var(--akv-info-border);border-radius:9px; margin-top:10px; padding:10px}
-        .akv-viz .akv-sankey-frame svg {width:100%;height:auto;min-width:690px;display:block}
-        .akv-viz .akv-sankey-legend {font-size:12px;color:var(--akv-muted);padding-top:7px}
-        .akv-viz .akv-sankey-controls {display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
-        .akv-viz .akv-sankey-controls label {font-size:12px;margin:0}
-        .akv-viz .akv-sankey-controls select {min-width:170px}
         .akv-viz .akv-snmp-util strong {color:var(--akv-ink);margin-left:4px}
         @media (max-width:990px) { .akv-viz .akv-snmp-graphs {grid-template-columns:1fr} }
         .akv-viz .akv-zoom-hint {font-size:11px;color:var(--akv-hint-ink);margin-top:9px}
         .akv-viz .akv-section-title {margin:0 0 6px;font-size:13px;color:var(--akv-info-ink)}
-        .akv-viz .akv-table a {color:#176db3;text-decoration:underline}
+        .akv-viz .akv-table a {color:var(--akv-link-ink);text-decoration:underline}
         @media (max-width:1100px) { .akv-viz .akv-big,.akv-viz .akv-small {grid-column:span 12} .akv-viz .akv-stat {grid-column:span 6} }
         @media (max-width:650px) { .akv-viz .akv-half {grid-column:span 12} .akv-viz .akv-stat {grid-column:span 6}.akv-viz .akv-stat-value{font-size:18px} }
     </style>
@@ -294,7 +288,7 @@
         <div class="akv-grid">
             @if($isPort && !$portCombinedFallback)
                 @foreach(['InIf' => ($panel['trafficIn'] ?? null), 'OutIf' => ($panel['trafficOut'] ?? null)] as $directionName => $curve)
-                    @foreach(['last'=>'Latest completed', 'avg'=>'Average completed', 'max'=>'Peak incl. partial'] as $statKey => $statLabel)
+                    @foreach(['last'=>'Latest completed', 'avg'=>'Average completed', 'max'=>'Peak completed'] as $statKey => $statLabel)
                         @php
                             $dirKey = $directionName === 'InIf' ? 'in' : 'out';
                             $cov = $panel['coverage']['directions'][$dirKey] ?? null;
@@ -331,7 +325,7 @@
                 @php $bucketNote = !empty($curveTotal['partialTailExcluded']) ? 'completed buckets only; the still-filling current bucket is excluded' : 'all returned buckets'; @endphp
                 <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Latest completed combined port bucket' : 'Latest completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['last'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
                 <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Average combined port bucket' : 'Average per completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['avg'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
-                <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Peak combined port bucket' : 'Peak observed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['max'],$metric) }}</div><div class="akv-card-sub">highest returned bucket, including the current partial one</div></div>
+                <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Peak combined port bucket' : 'Peak completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['max'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
             @endif
             <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">Packet rate · latest completed</div><div class="akv-stat-value">{{ isset($panel['packets']['samples']) && count($panel['packets']['samples']) ? $fmt::packetRate((float)$panel['packets']['last']) : 'Unavailable' }}</div><div class="akv-card-sub">{{ !empty($panel['packets']['partialTailExcluded']) ? 'completed bucket only' : 'all returned buckets' }}</div></div>
 

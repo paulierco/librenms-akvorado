@@ -2,6 +2,11 @@
     <div class="panel-heading"><strong>Flow diagnostics</strong></div>
     <div class="panel-body">
         @if($diagnostics['state'] === 'unmapped')
+            @if(!empty($diagnostics['mapInvalid']))
+                <div class="alert alert-warning">
+                    <code>AKVORADO_FLOW_EXPORTER_MAP</code> contains invalid JSON and could not be parsed. Fix the JSON object in LibreNMS <code>.env</code> and clear cached config if enabled.
+                </div>
+            @endif
             <p>No exporter address is mapped to this device. Check the address Akvorado receives and map it to the LibreNMS device.</p>
             <a href="https://demo.akvorado.net/docs/exporters" target="_blank" rel="noopener noreferrer">Akvorado exporter setup</a>
         @else

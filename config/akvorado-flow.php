@@ -8,8 +8,8 @@ return [
     'bearer_token' => (string) env('AKVORADO_FLOW_TOKEN', ''),
     // HTTP is allowed ONLY when explicitly opted in for a lab; use HTTPS in production.
     'allow_http' => (bool) env('AKVORADO_FLOW_ALLOW_HTTP', false),
-    'timeout_seconds' => 7,
-    'cache_seconds' => 60,
+    'timeout_seconds' => (int) env('AKVORADO_FLOW_TIMEOUT_SECONDS', 7),
+    'cache_seconds' => (int) env('AKVORADO_FLOW_CACHE_SECONDS', 60),
     // JSON object: {"123":"192.0.2.10","sw01.example.com":"192.0.2.10"}
     // An explicit map is needed when the exporter uses a different address.
     'exporter_map' => (string) env('AKVORADO_FLOW_EXPORTER_MAP', '{}'),

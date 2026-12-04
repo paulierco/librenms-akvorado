@@ -55,35 +55,70 @@ final class PortVisibility
     private function observe(string $ip, array $names, DateTimeImmutable $start, DateTimeImmutable $end): array
     {
         $observations = ['ingress' => [], 'egress' => []];
-        // Cap time spent starting requests so an unresponsive collector cannot hide the SNMP table.
-        $deadline = hrtime(true) + 8_000_000_000;
-        foreach (array_chunk($names, 25) as $batch) {
+        $url = config('akvorado-flow.url');
+        $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
+        $pending = [];
+        foreach (array_chunk($names, 25) as $chunkIndex => $batch) {
             foreach (array_keys($observations) as $direction) {
-                if (hrtime(true) >= $deadline) {
-                    return $observations;
+                try {
+                    $query = FlowQuery::interfaceVisibility($ip, $batch, $direction, $start, $end);
+                    $cacheKey = 'akvorado-port-visibility-v2:'.hash('sha256', json_encode([$url, $query], JSON_THROW_ON_ERROR));
+                } catch (\Throwable $e) {
+                    Log::warning('Akvorado plugin: port visibility check failed', [
+                        'direction' => $direction, 'exception_type' => get_class($e),
+                    ]);
+                    continue;
                 }
-                $observations[$direction] += $this->observeDirection($ip, $batch, $direction, $start, $end);
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached)) {
+                    $observations[$direction] += $cached;
+                } else {
+                    $pending[$chunkIndex.':'.$direction] = [
+                        'direction' => $direction, 'batch' => $batch, 'cacheKey' => $cacheKey, 'query' => $query,
+                    ];
+                }
+            }
+        }
+
+        // Issue uncached batches in concurrent waves of 6 so large switches finish well before the deadline.
+        $deadline = hrtime(true) + 8_000_000_000;
+        foreach (array_chunk($pending, 6, true) as $wave) {
+            if (hrtime(true) >= $deadline) {
+                return $observations;
+            }
+            $requests = array_map(static fn (array $item): array => [
+                'endpoint' => 'graph/line', 'payload' => $item['query'],
+            ], $wave);
+            try {
+                $responses = $this->client->postPool($requests);
+            } catch (\Throwable $e) {
+                Log::warning('Akvorado plugin: port visibility pool failed', ['exception_type' => get_class($e)]);
+                continue;
+            }
+            foreach ($wave as $key => $item) {
+                $res = $responses[$key] ?? ['ok' => false];
+                if (! $res['ok']) {
+                    Log::warning('Akvorado plugin: port visibility check failed', [
+                        'direction' => $item['direction'],
+                        'exception_type' => isset($res['error']) ? get_class($res['error']) : 'RuntimeException',
+                    ]);
+                    continue;
+                }
+                try {
+                    $reported = self::reported($res['data'], $item['batch']);
+                    if ($ttl > 0) {
+                        Cache::put($item['cacheKey'], $reported, $ttl);
+                    }
+                    $observations[$item['direction']] += $reported;
+                } catch (\Throwable $e) {
+                    Log::warning('Akvorado plugin: port visibility check failed', [
+                        'direction' => $item['direction'], 'exception_type' => get_class($e),
+                    ]);
+                }
             }
         }
 
         return $observations;
-    }
-
-    private function observeDirection(string $ip, array $names, string $direction, DateTimeImmutable $start, DateTimeImmutable $end): array
-    {
-        try {
-            $query = FlowQuery::interfaceVisibility($ip, $names, $direction, $start, $end);
-            $key = 'akvorado-port-visibility-v2:'.hash('sha256', json_encode([
-                config('akvorado-flow.url'), $query,
-            ], JSON_THROW_ON_ERROR));
-            return Cache::remember($key, (int)config('akvorado-flow.cache_seconds', 60),
-                fn (): array => self::reported($this->client->post('graph/line', $query), $names));
-        } catch (\Throwable $e) {
-            Log::warning('Akvorado plugin: port visibility check failed', [
-                'direction' => $direction, 'exception_type' => get_class($e),
-            ]);
-            return [];
-        }
     }
 
     /** @return array<string,bool> Only confirmed observations and confirmed empty results. */

@@ -220,18 +220,26 @@ final class FlowCoverage
         $flowOut = self::flowLast($panel['trafficOut'] ?? null);
 
         $directions = [];
-        // Ingress: never attributable to the aggregate itself.
-        $directions['in'] = [
-            'state' => $members === [] ? 'aggregate_unattributable' : 'aggregate_member_ingress',
-            'label' => $members === [] ? 'Aggregate ingress unattributable' : 'Aggregate ingress on members',
-            'flowBps' => $flowIn,
-            'snmpBps' => $snmpIn,
-            'coverage' => null,
-            'snmpShareOfSpeed' => null,
-            'explanation' => $members === []
-                ? 'This switch cannot sample aggregate ports, and LibreNMS provides no membership for this aggregate, so inbound flow data cannot be attributed.'
-                : 'Inbound flow records are attributed to the physical members, never to this aggregate.',
-        ];
+        // When the exporter reports nonzero inbound flows directly on the logical aggregate
+        // (e.g., routers/switches that sample LAG interfaces natively), classify it normally
+        // instead of asserting member-only attribution.
+        $directAggregateIngress = $flowIn !== null && $flowIn > 0.0;
+        if ($directAggregateIngress) {
+            $directions['in'] = self::classify('in', $flowIn, $snmpIn, $speed);
+        } else {
+            // Ingress not observed on the aggregate itself; likely attributed to physical members.
+            $directions['in'] = [
+                'state' => $members === [] ? 'aggregate_unattributable' : 'aggregate_member_ingress',
+                'label' => $members === [] ? 'Aggregate ingress unattributable' : 'Aggregate ingress on members',
+                'flowBps' => $flowIn,
+                'snmpBps' => $snmpIn,
+                'coverage' => null,
+                'snmpShareOfSpeed' => null,
+                'explanation' => $members === []
+                    ? 'No inbound flows were observed on this aggregate, and LibreNMS provides no membership for it, so inbound flow data cannot be attributed.'
+                    : 'Inbound flow records are attributed to the physical members rather than to this aggregate.',
+            ];
+        }
         // Egress: attributable to the aggregate (layer-2 output decision).
         $directions['out'] = [
             'state' => $flowOut === null ? 'flow_unavailable' : 'aggregate_egress',
@@ -249,9 +257,13 @@ final class FlowCoverage
             if ($name !== '') { $memberNames[] = $name; }
         }
 
-        $note = $members === []
-            ? 'Aggregate ingress cannot be observed on this switch, and member attribution is unavailable: LibreNMS exposes no IF-MIB ports_stack membership for this aggregate, and this plugin does not collect membership from a scheduled SNMP job. Inbound is therefore reported as unattributed, not as zero traffic.'
-            : 'Ingress for this link aggregate is observed on the physical members ('.implode(', ', $memberNames).'), not on the aggregate. Enable the member-inclusive view for the true inbound figure; sampling an aggregate port is not possible on this platform.';
+        $note = $directAggregateIngress
+            ? ($memberNames === []
+                ? 'Inbound flows were observed directly on this link aggregate interface.'
+                : 'Inbound flows were observed directly on this link aggregate interface. Discovered physical members: '.implode(', ', $memberNames).'.')
+            : ($members === []
+                ? 'Aggregate ingress was not observed on this logical port, and member attribution is unavailable: LibreNMS exposes no IF-MIB ports_stack membership for this aggregate, and this plugin does not collect membership from a scheduled SNMP job. Inbound is therefore reported as unattributed, not as zero traffic.'
+                : 'Ingress for this link aggregate is observed on the physical members ('.implode(', ', $memberNames).'), not on the aggregate. Enable the member-inclusive view for the true inbound figure; sampling an aggregate port is not possible on this platform.');
 
         return [
             'available' => true,

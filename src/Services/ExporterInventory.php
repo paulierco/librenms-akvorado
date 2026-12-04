@@ -30,8 +30,9 @@ final class ExporterInventory
      */
     public function known(): array
     {
+        $urlHash = hash('sha256', (string) config('akvorado-flow.url', ''));
         try {
-            $response = Cache::remember('akvorado-flow-v060-known-exporters',
+            $response = Cache::remember('akvorado-flow-v0729-known-exporters:'.$urlHash,
                 max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300))),
                 fn (): array => $this->client->get('widget/exporters'));
             $parsed = self::normalizeWidget($response);
@@ -50,8 +51,9 @@ final class ExporterInventory
     public function observedAddresses(): array
     {
         $minutes = max(5, min(1440, (int) config('akvorado-flow.inventory_probe_minutes', self::PROBE_MINUTES)));
+        $urlHash = hash('sha256', (string) config('akvorado-flow.url', ''));
         try {
-            $addresses = Cache::remember('akvorado-flow-v060-observed-addresses-'.$minutes,
+            $addresses = Cache::remember('akvorado-flow-v0729-observed-addresses-'.$minutes.':'.$urlHash,
                 max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300))),
                 function () use ($minutes): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -59,7 +61,7 @@ final class ExporterInventory
                         'dimensions' => ['ExporterAddress'],
                         'start' => $now->modify('-'.$minutes.' minutes')->format('Y-m-d\TH:i:s\Z'),
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
-                        'limit' => 50, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
+                        'limit' => 250, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
                     ]);
                     return self::normalizeAddressRows($response);
                 });
@@ -151,12 +153,6 @@ final class ExporterInventory
 
     private static function canonicalIp(string $ip): ?string
     {
-        $packed = @inet_pton(trim($ip));
-        if ($packed === false) { return null; }
-        // Akvorado can return IPv4-mapped IPv6 identities for IPv4 exporters.
-        if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\x00", 10)."\xff\xff") {
-            $packed = substr($packed, 12, 4);
-        }
-        return bin2hex($packed);
+        return ExporterResolver::canonicalIp($ip);
     }
 }

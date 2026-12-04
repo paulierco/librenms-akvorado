@@ -79,9 +79,11 @@ if (is_string($rendered) && strlen($rendered) > 200) {
 } else {
     // Structural fallback only when Laravel cannot bootstrap in this context.
     $templ = (string) file_get_contents(__DIR__.'/../resources/views/hooks/snmp-history.blade.php');
+    $service = (string) file_get_contents(__DIR__.'/../src/Services/SnmpHistory.php');
     test(str_contains($templ, 'http_build_query') && str_contains($templ, "url('graph.php')"),
         'native graph path uses encoded whitelisted parameters');
-    test(str_contains($templ, 'port_bits') && str_contains($templ, 'port_errors'),
+    test(str_contains($templ, "\$history['graphs']['traffic']") && str_contains($templ, "\$history['graphs']['errorsDiscards']")
+        && str_contains($service, 'port_bits') && str_contains($service, 'port_errors'),
         'whitelisted native graph types referenced');
     echo "All SNMP history tests passed (structural).\n";
 }
