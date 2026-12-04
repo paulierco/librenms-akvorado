@@ -28,6 +28,20 @@ composer config --global repositories.akvorado-flow vcs https://github.com/pauli
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
 
+### Upgrading and Composer troubleshooting
+
+Run all `./lnms` and `composer` commands as the `librenms` user (never with `sudo` / `root`).
+
+If upgrading fails with `found community/librenms-akvorado[dev-main] but it does not match the constraint`, Composer is still pointed at a local `path` repository (from an earlier local checkout) or a stale cache instead of the GitHub `vcs` repository. Check `~/.config/composer/config.json`, switch the global repository to GitHub VCS, clear Composer's cache, and re-run the upgrade:
+
+~~~sh
+composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
+composer clear-cache
+./lnms plugin:add community/librenms-akvorado 0.7.29
+php artisan view:clear
+php artisan config:clear
+~~~
+
 Enable **akvorado-flow** in the LibreNMS plugin settings. Set the Console URL and map devices using the exporter addresses Akvorado receives. Example LibreNMS .env configuration:
 
 ~~~dotenv
