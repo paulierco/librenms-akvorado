@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.8.1
+
+- Fix the Protocol / port mix donut aspect ratio so it renders as a true 1:1 circle instead of a horizontally squashed oval (previously clamped to 210×185 inside a 185×185 box).
+- Make donut slices interactive: click any slice to smoothly pop it outward like a pizza slice and reveal its percentage outside the ring (plus its bitrate and label in the center); click the slice again (or the center hole) to snap it back in.
+
 ## v0.8.0
 
 - Enrich matching IPv4 and IPv6 addresses in top talkers, conversations, previous-period comparisons, and Sankey tables with clickable badges linking to authorized LibreNMS devices and interfaces (`IpEnricher`).

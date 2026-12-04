@@ -11,10 +11,13 @@ const strokes=[];
 const axisLabels=[];
 class Context {
     setTransform() {}
+    clearRect() {}
     fillRect() {}
     fillText(text) { axisLabels.push(text); }
+    strokeText() {}
     fill() {}
     arc() {}
+    closePath() {}
     beginPath() { this.path=[]; }
     moveTo(){ this.path.push('move'); }
     lineTo(){ this.path.push('line'); }
@@ -203,3 +206,55 @@ tzClickHandler();
 assert.equal(tzBtn.textContent, 'Time: Local');
 assert(tzAxisLabels.length > beforeToggleCount, 'toggling timezone redraws charts');
 console.log('PASS timezone toggle redraws charts and donut legend links include service names');
+
+// Interactive Protocol/Port donut: true 1:1 circle + click-to-explode pizza slice with outer percentage.
+const donutTexts=[];
+const donutArcs=[];
+const donutHandlers={};
+const dCtx=new Context();
+dCtx.fillText=text=>{ donutTexts.push(text); };
+dCtx.arc=(x,y,r)=>{ donutArcs.push({x,y,r}); };
+const dCanvas={
+    width:0, height:0, style:{},
+    getContext:()=>dCtx,
+    getBoundingClientRect:()=>({width:240, height:240, left:0, top:0}),
+    addEventListener:(ev,fn)=>{ donutHandlers[ev]=fn; }
+};
+const dWrap={querySelector:()=>dCanvas};
+const dRoot={
+    dataset:{},
+    querySelectorAll:()=>[],
+    querySelector:selector=>({
+        '[data-akv-donut]':dWrap,
+        '[data-akv-donut-legend]':{appendChild(){}},
+        '.akv-chart-payload':{textContent:JSON.stringify({
+            donut:[
+                {label:'UDP/51835', value:60000000},
+                {label:'TCP/443', value:40000000, service:'HTTPS'}
+            ]
+        })}
+    })[selector]
+};
+vm.runInNewContext(script,{
+    document:{
+        querySelectorAll:()=>[dRoot],
+        createElement:()=>({style:{}, classList:{toggle(){}}, appendChild(){}, setAttribute(){}, addEventListener(){}}),
+        createTextNode:text=>text
+    },
+    window:{addEventListener(){}},
+    getComputedStyle:()=>({getPropertyValue:()=>''})
+});
+assert.equal(dCanvas.width, dCanvas.height, 'donut canvas keeps a strict 1:1 square aspect ratio');
+assert(!donutTexts.some(t=>t.includes('%')), 'no percentage label is drawn on the donut before clicking a slice');
+// First slice spans 0%..60% clockwise from 12 o'clock, so 3 o'clock (cx + 62, cy) hits slice 0.
+donutTexts.length=0;
+donutArcs.length=0;
+donutHandlers.click({clientX:120+62, clientY:120});
+assert(donutTexts.includes('60.0%'), 'clicking a slice pops it out and renders its percentage outside');
+assert(donutTexts.includes('60.0 Mbps'), 'popped slice updates center readout to slice bitrate');
+assert(donutArcs[0].x !== 120 || donutArcs[0].y !== 120, 'popped slice shifts outward from donut center');
+// Clicking the popped slice again collapses it back in and hides the outer percentage.
+donutTexts.length=0;
+donutHandlers.click({clientX:120+62, clientY:120});
+assert(!donutTexts.includes('60.0%'), 'clicking a popped slice again collapses it and hides outer percentage');
+console.log('PASS donut draws a true 1:1 circle and toggles exploded pizza slices with outer percentages');

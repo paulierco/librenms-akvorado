@@ -180,8 +180,9 @@
         .akv-viz .akv-full { grid-column:span 12 }
         .akv-viz .akv-chart-wrap { position:relative;height:252px;min-height:252px;margin-top:8px }
         .akv-viz .akv-chart-wrap canvas { display:block;width:100%;height:100% }
-        .akv-viz .akv-donut-wrap { width:185px;height:185px;position:relative;margin:auto }
-        .akv-viz .akv-donut-wrap canvas {width:100%;height:100%}
+        .akv-viz .akv-donut-wrap { width:240px;height:240px;position:relative;margin:4px auto 6px }
+        .akv-viz .akv-donut-wrap canvas { display:block;width:240px;height:240px }
+        .akv-viz .akv-row.is-selected { background:var(--akv-chip-bg);border-radius:4px;padding:2px 6px;margin:9px -6px }
         .akv-viz .akv-legend { display:flex;gap:8px 14px;flex-wrap:wrap;margin-top:8px;min-height:23px }
         .akv-viz button.akv-legend-item { appearance:none;background:none;border:0;padding:1px 0;color:var(--akv-legend-ink);font-size:11px;cursor:pointer }
         .akv-viz button.akv-legend-item[aria-pressed="false"] {opacity:.36;text-decoration:line-through}
@@ -541,7 +542,8 @@
                 <h4>Protocol / port mix</h4>
                 <div class="akv-card-sub">Share of ranked port flows with an identifiable service port (not all traffic; no DPI). The <em>Other</em> remainder and the unattributed port 0 bucket are excluded from the slices.</div>
                 @if(count($chartPayload['donut']))
-                    <div class="akv-donut-wrap" data-akv-donut><canvas aria-label="Ranked protocol and port split" role="img"></canvas></div>
+                    <div class="akv-donut-wrap" data-akv-donut><canvas aria-label="Ranked protocol and port split — click a slice to pop it out" role="img"></canvas></div>
+                    <div class="akv-card-sub" style="text-align:center;margin:0 0 8px">Click a slice to pop it out and inspect its share</div>
                     <div data-akv-donut-legend></div>
                 @else
                     <div class="akv-empty">Protocol and destination-port breakdown unavailable.</div>

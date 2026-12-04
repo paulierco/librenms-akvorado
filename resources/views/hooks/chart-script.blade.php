@@ -243,16 +243,149 @@
         const legend=root.querySelector('[data-akv-donut-legend]');
         const safe=items.filter(it=>finite(it.value)>0).slice(0,8);
         const total=safe.reduce((s,x)=>s+finite(x.value),0);if(!total)return;
+        const exploded=new Set();
+        const anim=safe.map(()=>0);
+        let focusIdx=-1;
+        let rafId=null;
+        const slices=[];
+        let cursor=0;
+        safe.forEach((item,i)=>{
+            const sweep=2*Math.PI*finite(item.value)/total;
+            const start=-Math.PI/2+cursor;
+            slices.push({
+                index:i, item, value:finite(item.value),
+                pct:(100*finite(item.value)/total),
+                relStart:cursor, relEnd:cursor+sweep,
+                start, end:start+sweep, mid:start+sweep/2,
+                color:colors[i%colors.length]
+            });
+            cursor+=sweep;
+        });
+        function metrics(){
+            const bounds=canvas.getBoundingClientRect();
+            const rawW=bounds.width||240, rawH=bounds.height||240;
+            const size=Math.max(160,Math.round(Math.min(rawW,rawH)));
+            return {size, cx:size/2, cy:size/2, rOuter:size*0.33, rInner:size*0.33*0.60, explodePx:Math.max(9,size*0.055)};
+        }
+        const legendRows=[];
+        function syncLegend(){
+            legendRows.forEach((row,i)=>{
+                if(row.classList)row.classList.toggle('is-selected', exploded.has(i));
+            });
+        }
         function draw(){
             const th=theme(root);
-            const {ctx,width:w,height:h}=setupCanvas(canvas,185);
-            const x=w/2,y=h/2,r=Math.min(w,h)*.42;
-            let angle=-Math.PI/2;
-            safe.forEach((item,i)=>{const sweep=2*Math.PI*finite(item.value)/total;ctx.beginPath();ctx.moveTo(x,y);ctx.arc(x,y,r,angle,angle+sweep);ctx.closePath();ctx.fillStyle=colors[i%colors.length];ctx.fill();angle+=sweep;});
-            ctx.beginPath();ctx.arc(x,y,r*.61,0,Math.PI*2);ctx.fillStyle=th.donutHole;ctx.fill();
-            ctx.textAlign='center';ctx.fillStyle=th.ink;ctx.font='bold 18px sans-serif';ctx.fillText(niceNumber(total,'l3bps'),x,y-1);
-            ctx.fillStyle=th.muted;ctx.font='10px sans-serif';ctx.fillText('ranked flows',x,y+15);
+            const {size,cx,cy,rOuter,rInner,explodePx}=metrics();
+            const dpr=Math.min(2,window.devicePixelRatio||1);
+            canvas.width=Math.round(size*dpr); canvas.height=Math.round(size*dpr);
+            const ctx=canvas.getContext('2d');
+            ctx.setTransform(dpr,0,0,dpr,0,0);
+            ctx.clearRect(0,0,size,size);
+            slices.forEach((s,i)=>{
+                const offset=explodePx*anim[i];
+                const sx=cx+Math.cos(s.mid)*offset;
+                const sy=cy+Math.sin(s.mid)*offset;
+                ctx.beginPath();
+                ctx.arc(sx,sy,rOuter,s.start,s.end);
+                ctx.arc(sx,sy,rInner,s.end,s.start,true);
+                ctx.closePath();
+                ctx.fillStyle=s.color;
+                ctx.fill();
+                ctx.strokeStyle=th.surface;
+                ctx.lineWidth=1.5;
+                ctx.stroke();
+            });
+            slices.forEach((s,i)=>{
+                if(anim[i]<0.5)return;
+                const labelR=rOuter+explodePx*anim[i]+15;
+                const lx=Math.min(size-22,Math.max(22,cx+Math.cos(s.mid)*labelR));
+                const ly=Math.min(size-10,Math.max(10,cy+Math.sin(s.mid)*labelR));
+                const pctText=s.pct.toFixed(1)+'%';
+                ctx.font='bold 11px sans-serif';
+                ctx.textAlign='center';
+                ctx.textBaseline='middle';
+                ctx.lineWidth=3;
+                ctx.strokeStyle=th.surface;
+                ctx.strokeText(pctText,lx,ly);
+                ctx.fillStyle=th.ink;
+                ctx.fillText(pctText,lx,ly);
+            });
+            const activeSlice=focusIdx>=0 && exploded.has(focusIdx) ? slices[focusIdx] : null;
+            const centerTop=activeSlice ? niceNumber(activeSlice.value,'l3bps') : niceNumber(total,'l3bps');
+            const centerSub=activeSlice
+                ? String(activeSlice.item.label)+(activeSlice.item.service?' ('+String(activeSlice.item.service)+')':'')
+                : 'ranked flows';
+            ctx.textAlign='center';
+            ctx.textBaseline='middle';
+            ctx.fillStyle=th.ink;
+            ctx.font='bold 14px sans-serif';
+            ctx.fillText(centerTop,cx,cy-6);
+            ctx.fillStyle=th.muted;
+            ctx.font='10px sans-serif';
+            const shortSub=centerSub.length>18 ? centerSub.slice(0,17)+'…' : centerSub;
+            ctx.fillText(shortSub,cx,cy+10);
         }
+        function animate(){
+            if(typeof requestAnimationFrame!=='function'){
+                slices.forEach((_,i)=>{ anim[i]=exploded.has(i)?1:0; });
+                draw();
+                return;
+            }
+            if(rafId!==null)cancelAnimationFrame(rafId);
+            const step=()=>{
+                let moving=false;
+                for(let i=0;i<anim.length;i++){
+                    const target=exploded.has(i)?1:0;
+                    const diff=target-anim[i];
+                    if(Math.abs(diff)<0.02){ anim[i]=target; }
+                    else { anim[i]+=diff*0.28; moving=true; }
+                }
+                draw();
+                rafId=moving ? requestAnimationFrame(step) : null;
+            };
+            rafId=requestAnimationFrame(step);
+        }
+        function hitSlice(e){
+            const rect=canvas.getBoundingClientRect();
+            const px=e.clientX-rect.left, py=e.clientY-rect.top;
+            const {cx,cy,rOuter,rInner,explodePx}=metrics();
+            for(let i=0;i<slices.length;i++){
+                const s=slices[i];
+                const offset=explodePx*anim[i];
+                const dx=px-(cx+Math.cos(s.mid)*offset);
+                const dy=py-(cy+Math.sin(s.mid)*offset);
+                const dist=Math.hypot(dx,dy);
+                if(dist>=rInner && dist<=rOuter){
+                    const rel=(Math.atan2(dy,dx)+Math.PI/2+Math.PI*2)%(Math.PI*2);
+                    if(rel>=s.relStart && rel<=s.relEnd)return i;
+                }
+            }
+            if(Math.hypot(px-cx,py-cy)<rInner)return -2;
+            return -1;
+        }
+        canvas.addEventListener('mousemove',function(e){
+            const hit=hitSlice(e);
+            if(canvas.style)canvas.style.cursor=(hit>=0 || (hit===-2 && exploded.size>0)) ? 'pointer' : 'default';
+        });
+        canvas.addEventListener('click',function(e){
+            const hit=hitSlice(e);
+            if(hit===-2 && exploded.size>0){
+                exploded.clear(); focusIdx=-1; syncLegend(); animate();
+                return;
+            }
+            if(hit>=0){
+                if(exploded.has(hit)){
+                    exploded.delete(hit);
+                    const remaining=Array.from(exploded);
+                    focusIdx=remaining.length ? remaining[remaining.length-1] : -1;
+                }else{
+                    exploded.add(hit);
+                    focusIdx=hit;
+                }
+                syncLegend();
+                animate();
+            }
+        });
         safe.forEach((item,i)=>{
             const row=document.createElement('div');row.className='akv-row';
             const left=document.createElement('span');const dot=document.createElement('span');dot.className='akv-dot';dot.style.backgroundColor=colors[i%colors.length];left.appendChild(dot);
@@ -264,7 +397,9 @@
                 left.appendChild(document.createTextNode(text));
             }
             const right=document.createElement('strong');right.textContent=(100*finite(item.value)/total).toFixed(1)+'%';
-            row.appendChild(left);row.appendChild(right);if(legend)legend.appendChild(row);
+            row.appendChild(left);row.appendChild(right);
+            legendRows.push(row);
+            if(legend)legend.appendChild(row);
         });
         if('ResizeObserver' in window){new ResizeObserver(draw).observe(container);}
         if('MutationObserver' in window && document.documentElement){new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['class']});}
