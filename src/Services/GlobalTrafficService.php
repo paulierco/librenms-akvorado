@@ -69,7 +69,7 @@ final class GlobalTrafficService
     public function summary(User $viewer, int $minutes, string $metric, string $dimension, array $focus, string $limitType = 'avg'): array
     {
         $minutes = FlowQuery::window($minutes);
-        $metric = in_array($metric, ['l3bps', 'l2bps', 'pps'], true) ? $metric : 'l3bps';
+        $metric = in_array($metric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $metric : 'l3bps';
         $limitType = FlowQuery::limitType($limitType);
 
         $mapped = [];

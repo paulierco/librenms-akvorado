@@ -12,7 +12,7 @@ final class FlowFormatter
         // Akvorado response: t[timeIndex] and points[seriesIndex][timeIndex].
         $times = $payload['t'] ?? [];
         $series = $payload['points'] ?? [];
-        $empty = ['samples' => [], 'labels' => [], 'avg' => 0.0, 'max' => 0.0, 'last' => 0.0];
+        $empty = ['samples' => [], 'labels' => [], 'avg' => 0.0, 'max' => 0.0, 'p95' => 0.0, 'last' => 0.0];
         if (! is_array($times) || ! is_array($series) || $times === [] || $series === []) {
             return $empty;
         }
@@ -69,8 +69,29 @@ final class FlowFormatter
             // Peak over completed buckets only: a partial bin is never a true peak.
             'max' => $maxVal,
             'maxTimestamp' => $maxTimestamp,
+            'p95' => self::percentile($completed, 95.0),
             'last' => $completed[count($completed) - 1],
         ];
+    }
+
+    /** Nearest-rank percentile (e.g. 95th percentile ISP capacity metric) over completed samples. */
+    public static function percentile(array $samples, float $p = 95.0): float
+    {
+        $clean = [];
+        foreach ($samples as $v) {
+            if (is_numeric($v) && is_finite((float) $v)) {
+                $clean[] = max(0.0, (float) $v);
+            }
+        }
+        $n = count($clean);
+        if ($n === 0) {
+            return 0.0;
+        }
+        sort($clean, SORT_NUMERIC);
+        $rank = (int) ceil((max(0.0, min(100.0, $p)) / 100.0) * $n) - 1;
+        $idx = max(0, min($n - 1, $rank));
+
+        return $clean[$idx];
     }
 
     /** Minimum series length at which the newest bin is treated as an incomplete interval. */
@@ -374,9 +395,17 @@ final class FlowFormatter
     {
         return match ($metric) {
             'pps' => self::packetRate($value),
+            'fps' => self::flowRate($value),
             'bytes' => self::bytes($value),
             default => self::bitrate($value),
         };
+    }
+
+    public static function flowRate(float $value): string
+    {
+        if ($value >= 1e6) { return number_format($value / 1e6, 2).' Mfps'; }
+        if ($value >= 1e3) { return number_format($value / 1e3, 2).' kfps'; }
+        return number_format($value, 1).' fps';
     }
 
     public static function bytes(float $value): string

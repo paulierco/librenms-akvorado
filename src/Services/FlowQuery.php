@@ -28,11 +28,18 @@ final class FlowQuery
         'OutIfBoundary' => 'Egress boundary',
         'InIfConnectivity' => 'Ingress connectivity',
         'OutIfConnectivity' => 'Egress connectivity',
+        'InIfDescription' => 'Ingress interface description',
+        'OutIfDescription' => 'Egress interface description',
+        'InIfProvider' => 'Ingress provider',
+        'OutIfProvider' => 'Egress provider',
         'NextHop' => 'Next hop',
         'BGPNextHop' => 'BGP next hop',
+        'ASPath' => 'BGP AS path',
+        'BGPCommunities' => 'BGP communities',
         'TCPFlags' => 'TCP flags',
         'ForwardingStatus' => 'Forwarding status',
         'Dscp' => 'QoS / DSCP',
+        'IPTTL' => 'IP TTL',
         'SrcNetPrefix' => 'Reported source prefix',
         'DstNetPrefix' => 'Reported destination prefix',
         'SrcVlan' => 'Source VLAN',
@@ -51,6 +58,7 @@ final class FlowQuery
         'out_boundary' => ['dimension' => 'OutIfBoundary', 'label' => 'Egress boundary'],
         'next_hop' => ['dimension' => 'NextHop', 'label' => 'Next hop'],
         'dscp' => ['dimension' => 'Dscp', 'label' => 'DSCP'],
+        'ip_ttl' => ['dimension' => 'IPTTL', 'label' => 'IP TTL'],
     ];
     private const LIMIT_TYPES = [
         'avg' => 'Average (sustained)',
@@ -129,7 +137,7 @@ final class FlowQuery
             }
             $result['next_hop'] = trim($nh);
         }
-        foreach (['src_port' => 65535, 'dst_port' => 65535, 'exclude_port' => 65535, 'proto' => 255, 'dscp' => 63, 'src_vlan' => 4094, 'dst_vlan' => 4094] as $field => $max) {
+        foreach (['src_port' => 65535, 'dst_port' => 65535, 'exclude_port' => 65535, 'proto' => 255, 'dscp' => 63, 'ip_ttl' => 255, 'src_vlan' => 4094, 'dst_vlan' => 4094] as $field => $max) {
             $value = $input[$field] ?? null;
             if ($value === null || $value === '') { continue; }
             if (! is_string($value) && ! is_int($value)) { throw new InvalidArgumentException('Invalid numeric filter'); }
@@ -249,7 +257,7 @@ final class FlowQuery
             'src' => 'SrcAddr', 'dst' => 'DstAddr', 'src_port' => 'SrcPort', 'dst_port' => 'DstPort',
             'proto' => 'Proto', 'etype' => 'EType', 'src_as' => 'SrcAS', 'dst_as' => 'DstAS',
             'in_boundary' => 'InIfBoundary', 'out_boundary' => 'OutIfBoundary',
-            'next_hop' => 'NextHop', 'dscp' => 'Dscp',
+            'next_hop' => 'NextHop', 'dscp' => 'Dscp', 'ip_ttl' => 'IPTTL',
         ] + self::L2_FIELDS as $key => $column) {
             if (isset($safe[$key])) { $parts[] = $column.' = '.$safe[$key]; }
         }
@@ -321,7 +329,7 @@ final class FlowQuery
     /** Client-side display modes; bytes means L3 volume estimated from an L3 rate, not a native API unit. */
     public static function metric(string $metric): string
     {
-        return in_array($metric, ['l3bps', 'l2bps', 'pps', 'bytes'], true) ? $metric : 'l3bps';
+        return in_array($metric, ['l3bps', 'l2bps', 'pps', 'fps', 'bytes'], true) ? $metric : 'l3bps';
     }
 
     /** Akvorado ranking mode for top-N selection: sustained average, peak burst, or latest bucket. */
@@ -406,7 +414,7 @@ final class FlowQuery
         $fields = [
             'SrcAddr' => 'src', 'DstAddr' => 'dst', 'SrcPort' => 'src_port', 'DstPort' => 'dst_port',
             'Proto' => 'proto', 'EType' => 'etype', 'InIfBoundary' => 'in_boundary', 'OutIfBoundary' => 'out_boundary',
-            'NextHop' => 'next_hop', 'Dscp' => 'dscp', 'SrcNetPrefix' => 'src', 'DstNetPrefix' => 'dst',
+            'NextHop' => 'next_hop', 'Dscp' => 'dscp', 'IPTTL' => 'ip_ttl', 'SrcNetPrefix' => 'src', 'DstNetPrefix' => 'dst',
         ] + array_flip(self::L2_FIELDS);
         if (! isset($fields[$dimension])
             || (in_array($dimension, ['SrcNetPrefix', 'DstNetPrefix'], true) && ! str_contains($trimmed, '/'))) {
@@ -431,7 +439,7 @@ final class FlowQuery
         return in_array($dimension, [
             'SrcAddr', 'DstAddr', 'SrcPort', 'DstPort', 'Proto', 'EType',
             'SrcAS', 'DstAS', 'SrcCountry', 'DstCountry', 'InIfBoundary', 'OutIfBoundary',
-            'NextHop', 'Dscp', 'SrcNetPrefix', 'DstNetPrefix',
+            'NextHop', 'Dscp', 'IPTTL', 'SrcNetPrefix', 'DstNetPrefix',
         ], true) || in_array($dimension, self::L2_FIELDS, true);
     }
 

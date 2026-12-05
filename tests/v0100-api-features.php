@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/../src/Services/FlowQuery.php';
+require_once __DIR__.'/../src/Services/FlowFormatter.php';
 require_once __DIR__.'/../src/Services/AkvoradoClient.php';
 
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
+use LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
 
 function ok(bool $cond, string $label): void
@@ -130,4 +132,35 @@ ok(str_contains($tabBlade, 'name="limit_type"') && str_contains($tabBlade, 'name
     && str_contains($globalBlade, 'name="limit_type"'),
     'all v0.10.0 UI controls present across device tab, Sankey, diagnostics, and global views');
 
-echo "All v0.10.0 API feature tests passed.\n";
+// 7. v0.11.0 features: fps metric, P95 percentile, extra BGP/classification dimensions, and UI controls.
+ok(FlowQuery::metric('fps') === 'fps'
+    && FlowFormatter::readable(2500.0, 'fps') === '2.50 kfps'
+    && FlowFormatter::readable(1500000.0, 'fps') === '1.50 Mfps'
+    && FlowFormatter::readable(42.5, 'fps') === '42.5 fps',
+    'fps metric accepted and formatted cleanly');
+
+$p95Samples = range(1, 100);
+ok(FlowFormatter::percentile($p95Samples, 95.0) === 95.0 && FlowFormatter::percentile([], 95.0) === 0.0,
+    'FlowFormatter::percentile computes exact 95th percentile');
+
+$p95Curve = FlowFormatter::line([
+    't' => ['2026-12-05T19:00:00Z', '2026-12-05T19:05:00Z', '2026-12-05T19:10:00Z', '2026-12-05T19:15:00Z'],
+    'points' => [[100, 500, 900, 200]],
+    'axis' => [1],
+], 'l3bps', 60, true);
+ok($p95Curve['p95'] === 900.0, 'FlowFormatter::line includes p95 over completed buckets');
+
+$v11Dims = FlowQuery::dimensionOptions(['InIfDescription', 'OutIfDescription', 'InIfProvider', 'OutIfProvider', 'ASPath', 'BGPCommunities', 'IPTTL']);
+ok(isset($v11Dims['InIfDescription'], $v11Dims['OutIfProvider'], $v11Dims['ASPath'], $v11Dims['BGPCommunities'], $v11Dims['IPTTL']),
+    'v0.11.0 BGP and interface-classification dimensions auto-discovered when advertised');
+ok(FlowQuery::focus(['ip_ttl' => '64']) === ['ip_ttl' => '64']
+    && str_contains(FlowQuery::filter('192.0.2.10', null, 'both', ['ip_ttl' => '64']), 'IPTTL = 64')
+    && FlowQuery::rankingFilter('IPTTL', '64') === ['ip_ttl' => '64'],
+    'ip_ttl filter and ranking drill-down work cleanly');
+
+ok(str_contains($tabBlade, "'fps'=>'Flows/s'") && str_contains($globalBlade, "'fps' => 'Flows/s'")
+    && str_contains($panelBlade, 'data-akv-mirror-toggle') && str_contains($panelBlade, 'data-akv-chart="rankings"')
+    && str_contains($panelBlade, '95th percentile:'),
+    'v0.11.0 UI controls (fps, Mirror In/Out, P95 stat, rankings timeline) present');
+
+echo "All v0.10.0 / v0.11.0 API feature tests passed.\n";

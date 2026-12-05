@@ -161,7 +161,7 @@
                             <div class="form-group">
                                 <label for="akv-metric">Metric</label>
                                 <select class="form-control" id="akv-metric" name="metric">
-                                    @foreach(['l3bps'=>'L3 bits/s','l2bps'=>'L2 bits/s','pps'=>'Packets/s','bytes'=>'Estimated L3 bytes / bucket'] as $value=>$label)
+                                    @foreach(['l3bps'=>'L3 bits/s','l2bps'=>'L2 bits/s','pps'=>'Packets/s','fps'=>'Flows/s','bytes'=>'Estimated L3 bytes / bucket'] as $value=>$label)
                                         <option value="{{ $value }}" @selected($data['metric'] === $value)>{{ $label }}</option>
                                     @endforeach
                                 </select>
@@ -285,6 +285,11 @@
                                 @if(isset($data['dimensionOptions']['Dscp']))
                                     <div class="form-group"><label for="akv-dscp">DSCP</label>
                                         <input class="form-control" type="number" id="akv-dscp" name="dscp" min="0" max="63" placeholder="0–63" value="{{ $data['focus']['dscp'] ?? '' }}" style="width:82px" />
+                                    </div>
+                                @endif
+                                @if(isset($data['dimensionOptions']['IPTTL']))
+                                    <div class="form-group"><label for="akv-ip-ttl">IP TTL</label>
+                                        <input class="form-control" type="number" id="akv-ip-ttl" name="ip_ttl" min="0" max="255" placeholder="0–255" value="{{ $data['focus']['ip_ttl'] ?? '' }}" style="width:82px" />
                                     </div>
                                 @endif
                                 @foreach($data['layer2Options'] as $field => $label)

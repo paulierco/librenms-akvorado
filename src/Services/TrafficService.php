@@ -286,9 +286,12 @@ final class TrafficService
                     }
                 }
                 $ranks = [];
+                $rankingTimeline = ['labels' => [], 'series' => [], 'unit' => $metric];
                 if ($needRankings) {
                     if ($responses['rankings']['ok']) {
                         $ranks = FlowFormatter::rankings($responses['rankings']['data'], $metric, 12, $dimension);
+                        $rankingTimeline = FlowFormatter::groupedSeries($responses['rankings']['data'], 8, $isHistorical);
+                        $rankingTimeline['unit'] = $metric;
                     } else {
                         $partial[] = 'Top grouped traffic unavailable';
                     }
@@ -312,6 +315,7 @@ final class TrafficService
                 return [
                     'ok' => true, 'exporter' => $ip, 'mapping' => $exporter['method'],
                     'metric' => $metric, 'dimension' => $dimension, 'rankings' => $ranks,
+                    'rankingTimeline' => $rankingTimeline,
                     'focus' => $focus, 'detailedFlows' => $detailedFlows,
                     'ifIndex' => $index, 'ifName' => $interfaceName, 'minutes' => $minutes,
                     'traffic' => $traffic, 'trafficIn' => $trafficIn, 'trafficOut' => $trafficOut,

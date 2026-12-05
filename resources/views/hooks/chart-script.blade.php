@@ -28,6 +28,9 @@
         if (kind === 'pps') {
             return v >= 1e6 ? (v/1e6).toFixed(2)+' Mpps' : v >= 1000 ? (v/1000).toFixed(1)+' kpps' : v.toFixed(0)+' pps';
         }
+        if (kind === 'fps') {
+            return v >= 1e6 ? (v/1e6).toFixed(2)+' Mfps' : v >= 1000 ? (v/1000).toFixed(1)+' kfps' : v.toFixed(0)+' fps';
+        }
         if (kind === 'bytes') {
             return v >= 1e12 ? (v/1e12).toFixed(2)+' TB' : v >= 1e9 ? (v/1e9).toFixed(2)+' GB' : v >= 1e6 ? (v/1e6).toFixed(1)+' MB' : v >= 1000 ? (v/1000).toFixed(1)+' kB' : v.toFixed(0)+' B';
         }
@@ -37,6 +40,12 @@
     try {
         if (typeof localStorage !== 'undefined' && localStorage.getItem('akv_tz_mode') === 'local') {
             tzMode = 'local';
+        }
+    } catch (e) { /* storage unavailable */ }
+    let mirrorMode = false;
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem('akv_mirror_mode') === '1') {
+            mirrorMode = true;
         }
     } catch (e) { /* storage unavailable */ }
     function pad2(n) { return n < 10 ? '0' + n : String(n); }
@@ -93,21 +102,38 @@
 
         const xLeft=65,xRight=14,yTop=14,yBottom=32;
         const xAt=(i,n,w)=>(xLeft+(w-xLeft-xRight)*(n===1 ? .5 : i/(n-1)));
+        const isOutSeries = (s, i) => {
+            const lbl = String(s.label || '').toLowerCase();
+            if (lbl.includes('outif') || lbl.includes('egress')) return true;
+            if (lbl.includes('inif') || lbl.includes('ingress')) return false;
+            return i === 1;
+        };
         function draw() {
             const th=theme(root);
             const {ctx,width:w,height:h}=setupCanvas(canvas,252);
             const n=data.labels.length, pH=h-yTop-yBottom;
             ctx.fillStyle=th.surface;ctx.fillRect(0,0,w,h);
+            const mirrored = name === 'main' && data.canMirror === true && mirrorMode === true && !stacked;
             const totals=Array(n).fill(0);
             series.forEach((s,i)=>{if(active[i])s.values.forEach((v,j)=>{if(j<n) totals[j]+=v;});});
             const maxY=Math.max(1,stacked?Math.max(...totals):Math.max(...series.flatMap((s,i)=>active[i]?s.values:[]),1));
             const scaleMax=data.unit==='percent' ? 100 : maxY*1.13;
-            const yAt=(v)=>yTop+pH*(1-v/scaleMax);
+            const yAt=(v)=> mirrored ? (yTop + pH * 0.5 * (1 - v / scaleMax)) : (yTop + pH * (1 - v / scaleMax));
+            const zeroY = mirrored ? (yTop + pH * 0.5) : (yTop + pH);
             ctx.lineWidth=1;ctx.font='11px sans-serif';ctx.textBaseline='middle';
-            for(let i=0;i<=4;i++){
-                const value=scaleMax*i/4,y=yAt(value);
-                ctx.strokeStyle=th.rule;ctx.beginPath();ctx.moveTo(xLeft,y);ctx.lineTo(w-xRight,y);ctx.stroke();
-                ctx.fillStyle=th.muted;ctx.textAlign='right';ctx.fillText(niceNumber(value,data.unit),xLeft-8,y);
+            if (mirrored) {
+                for(let i=-2;i<=2;i++){
+                    const value=scaleMax*i/2,y=yAt(value);
+                    ctx.strokeStyle=i===0 ? th.muted : th.rule;
+                    ctx.beginPath();ctx.moveTo(xLeft,y);ctx.lineTo(w-xRight,y);ctx.stroke();
+                    ctx.fillStyle=th.muted;ctx.textAlign='right';ctx.fillText(niceNumber(Math.abs(value),data.unit),xLeft-8,y);
+                }
+            } else {
+                for(let i=0;i<=4;i++){
+                    const value=scaleMax*i/4,y=yAt(value);
+                    ctx.strokeStyle=th.rule;ctx.beginPath();ctx.moveTo(xLeft,y);ctx.lineTo(w-xRight,y);ctx.stroke();
+                    ctx.fillStyle=th.muted;ctx.textAlign='right';ctx.fillText(niceNumber(value,data.unit),xLeft-8,y);
+                }
             }
             const ticks=Math.min(5,n-1);
             for(let j=0;j<=ticks;j++){
@@ -118,12 +144,13 @@
             const bottom=Array(n).fill(0);
             series.forEach((s,i)=>{
                 if (!active[i]) return;
+                const sign = mirrored && isOutSeries(s, i) ? -1 : 1;
                 if (s.lineOnly) {
                     ctx.beginPath();
                     let drawing=false;
                     s.values.forEach((value,j)=>{
                         if(value===null){drawing=false;return;}
-                        const x=xAt(j,n,w),y=yAt(value);
+                        const x=xAt(j,n,w),y=yAt(sign*value);
                         if(drawing)ctx.lineTo(x,y);else ctx.moveTo(x,y);
                         drawing=true;
                     });
@@ -133,23 +160,48 @@
                         ctx.fillStyle=s.color;
                         s.values.forEach((value,j)=>{
                             if(value!==null){
-                                ctx.beginPath();ctx.arc(xAt(j,n,w),yAt(value),2,0,Math.PI*2);ctx.fill();
+                                ctx.beginPath();ctx.arc(xAt(j,n,w),yAt(sign*value),2,0,Math.PI*2);ctx.fill();
                             }
                         });
                     }
                     return;
                 }
-                const top=s.values.map((v,j)=>v+(stacked?bottom[j]||0:0));
+                const top=s.values.map((v,j)=>sign*v+(stacked?bottom[j]||0:0));
                 const base=stacked?bottom:Array(n).fill(0);
                 ctx.beginPath();
-                ctx.moveTo(xAt(0,n,w),yAt(base[0]));
+                ctx.moveTo(xAt(0,n,w),stacked ? yAt(base[0]) : zeroY);
                 for(let j=0;j<n;j++)ctx.lineTo(xAt(j,n,w),yAt(top[j]||0));
-                for(let j=n-1;j>=0;j--)ctx.lineTo(xAt(j,n,w),yAt(base[j]||0));
+                for(let j=n-1;j>=0;j--)ctx.lineTo(xAt(j,n,w),stacked ? yAt(base[j]||0) : zeroY);
                 ctx.closePath();ctx.fillStyle=s.color+(stacked?'a6':'20');ctx.fill();
                 ctx.beginPath();top.forEach((v,j)=>{if(j===0)ctx.moveTo(xAt(j,n,w),yAt(v||0));else ctx.lineTo(xAt(j,n,w),yAt(v||0));});
                 ctx.strokeStyle=s.color;ctx.lineWidth=1.8;ctx.stroke();
                 if(stacked)for(let j=0;j<n;j++)bottom[j]=top[j]||0;
             });
+            // Draw subtle 95th-percentile reference line(s) on the main traffic chart.
+            if (name === 'main') {
+                const drawP95 = (val, label, sign) => {
+                    if (!Number.isFinite(Number(val)) || Number(val) <= 0) return;
+                    const y = yAt(sign * Number(val));
+                    if (y < yTop + 4 || y > h - yBottom - 4) return;
+                    ctx.save && ctx.save();
+                    ctx.setLineDash([6, 4]);
+                    ctx.strokeStyle = '#d97706';
+                    ctx.lineWidth = 1.2;
+                    ctx.beginPath(); ctx.moveTo(xLeft, y); ctx.lineTo(w - xRight, y); ctx.stroke();
+                    ctx.setLineDash([]);
+                    ctx.font = 'bold 10px sans-serif';
+                    ctx.fillStyle = '#d97706';
+                    ctx.textAlign = 'right';
+                    ctx.fillText(label + ' ' + niceNumber(Number(val), data.unit), w - xRight - 4, y - 6);
+                    ctx.restore && ctx.restore();
+                };
+                if (mirrored) {
+                    drawP95(data.p95In, 'P95 In', 1);
+                    drawP95(data.p95Out, 'P95 Out', -1);
+                } else if (data.p95) {
+                    drawP95(data.p95, 'P95', 1);
+                }
+            }
             if(dragStart>=0 && dragEnd>=0) {
                 const x1=xAt(Math.min(dragStart,dragEnd),n,w),x2=xAt(Math.max(dragStart,dragEnd),n,w);
                 ctx.fillStyle='rgba(36,134,237,0.16)';ctx.fillRect(x1,yTop,Math.max(2,x2-x1),pH);
@@ -522,6 +574,20 @@
                 redrawHooks.forEach(fn => fn());
             });
         }
+        const mirrorBtn = root.querySelector('[data-akv-mirror-toggle]');
+        if (mirrorBtn) {
+            const syncMirror = () => {
+                mirrorBtn.textContent = mirrorMode ? 'Mirrored In/Out ✓' : 'Mirror In/Out';
+                mirrorBtn.setAttribute('aria-pressed', String(mirrorMode));
+            };
+            syncMirror();
+            mirrorBtn.addEventListener('click', function () {
+                mirrorMode = !mirrorMode;
+                try { if (typeof localStorage !== 'undefined') localStorage.setItem('akv_mirror_mode', mirrorMode ? '1' : '0'); } catch (e) {}
+                syncMirror();
+                redrawHooks.forEach(fn => fn());
+            });
+        }
         const refreshNowBtn = root.querySelector('[data-akv-refresh-now]');
         if (refreshNowBtn) {
             refreshNowBtn.addEventListener('click', function () {
@@ -624,6 +690,7 @@
             const data=JSON.parse(root.querySelector('.akv-chart-payload').textContent);
             chartFor(root,'main',data.main,false,redrawHooks);
             chartFor(root,'ports',data.ports,true,redrawHooks);
+            chartFor(root,'rankings',data.rankings,true,redrawHooks);
             chartFor(root,'member_in',data.member_in,false,redrawHooks);
             chartFor(root,'member_out',data.member_out,false,redrawHooks);
             chartFor(root,'history_in',data.in,false,redrawHooks);

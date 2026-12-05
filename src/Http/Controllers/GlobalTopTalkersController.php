@@ -25,7 +25,7 @@ final class GlobalTopTalkersController
         $period = $request->query('period', (string) config('akvorado-flow.window_minutes', 60));
         $minutes = FlowQuery::window(is_scalar($period) ? (int) $period : 60);
         $rawMetric = is_string($request->query('metric')) ? $request->query('metric') : 'l3bps';
-        $metric = in_array($rawMetric, ['l3bps', 'l2bps', 'pps'], true) ? $rawMetric : 'l3bps';
+        $metric = in_array($rawMetric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $rawMetric : 'l3bps';
         $limitType = FlowQuery::limitType(is_string($request->query('limit_type')) ? $request->query('limit_type') : 'avg');
 
         $dimensions = FlowQuery::dimensionOptions($client->investigationDimensions()) + ['ExporterAddress' => 'Exporter address'];

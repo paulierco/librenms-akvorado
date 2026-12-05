@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.11.0
+
+- Add **Flows/s (`fps`)** metric support (`units: "fps"`) across the device Akvorado tab, Network-wide Top Talkers, and canvas charts (`fps` / `kfps` / `Mfps`).
+- Compute **95th percentile (`P95`)** over completed buckets (zero extra API calls), display it on the Average stat cards, and plot dashed `P95` reference lines on the main traffic chart.
+- Add a stacked **Top `<dimension>` over time** chart on the **Top talkers** tab reusing the existing ranking time-series response (zero extra API calls).
+- Add a **Mirror In/Out** toggle on selected-port traffic charts to plot `InIf` above zero and `OutIf` mirrored below zero (persisted in `localStorage`).
+- Auto-discover remaining optional Akvorado schema dimensions when advertised (`InIfDescription`, `OutIfDescription`, `InIfProvider`, `OutIfProvider`, `ASPath`, `BGPCommunities`, and `IPTTL` with `ip_ttl` filter/drill-down).
+
 ## v0.10.0
 
 - Add **Rank by** (`limitType`: Average sustained, Peak burst `max`, Latest bucket `last`) on both the device Akvorado tab and Network-wide Top Talkers to surface short traffic bursts as well as sustained heavy hitters.

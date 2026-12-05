@@ -15,6 +15,7 @@
         $mainSeries[] = ['label' => $name, 'values' => array_values($curve['plot'] ?? $curve['samples'] ?? [])];
     }
     $periodComparison = $panel['periodComparison'] ?? null;
+    $canMirror = $isPort && !$portCombinedFallback && count($mainSeries) >= 2;
     $chartPayload = [
         'main' => [
             'labels' => array_values($firstCurve['plotLabels'] ?? $firstCurve['labels'] ?? []),
@@ -22,12 +23,22 @@
             'unit' => $metric,
             'timestamps' => array_values($firstCurve['plotTimestamps'] ?? []),
             'partialTailExcluded' => !empty($firstCurve['partialTailExcluded']),
+            'canMirror' => $canMirror,
+            'p95' => $isPort ? null : ($firstCurve['p95'] ?? null),
+            'p95In' => $isPort ? ($panel['trafficIn']['p95'] ?? null) : null,
+            'p95Out' => $isPort ? ($panel['trafficOut']['p95'] ?? null) : null,
         ],
         'ports' => [
             'labels' => array_values($panel['portTimeline']['plotLabels'] ?? $panel['portTimeline']['labels'] ?? []),
             'series' => array_map(static fn ($series) => ['label' => (string) $series['label'], 'values' => array_values($series['plot'] ?? $series['samples'] ?? [])], $panel['portTimeline']['series'] ?? []),
             'unit' => 'l3bps',
             'partialTailExcluded' => !empty($panel['portTimeline']['partialTailExcluded']),
+        ],
+        'rankings' => [
+            'labels' => array_values($panel['rankingTimeline']['plotLabels'] ?? $panel['rankingTimeline']['labels'] ?? []),
+            'series' => array_map(static fn ($series) => ['label' => (string) $series['label'], 'values' => array_values($series['plot'] ?? $series['samples'] ?? [])], $panel['rankingTimeline']['series'] ?? []),
+            'unit' => $metric === 'bytes' ? 'l3bps' : $metric,
+            'partialTailExcluded' => !empty($panel['rankingTimeline']['partialTailExcluded']),
         ],
         'donut' => array_values($panel['portBreakdown'] ?? []),
         'member_in' => [
@@ -408,6 +419,8 @@
                                 <div class="akv-card-sub">{{ $cov['label'] ?? '' }} — see “Collection quality”</div>
                             @elseif($notObserved)
                                 <div class="akv-card-sub">SNMP still reports traffic on this direction</div>
+                            @elseif($statKey === 'avg' && isset($curve['p95']) && (float) $curve['p95'] > 0)
+                                <div class="akv-card-sub">95th percentile: <strong>{{ $fmt::readable((float) $curve['p95'], $metric) }}</strong></div>
                             @elseif($statKey === 'max' && ($peakUrl = $peakZoomUrl($curve['maxTimestamp'] ?? null)) !== null)
                                 <a class="akv-peak-link" href="{{ $peakUrl }}">Inspect peak (±5m)</a>
                             @endif
@@ -417,7 +430,16 @@
             @else
                 @php $bucketNote = !empty($curveTotal['partialTailExcluded']) ? 'completed buckets only; the still-filling current bucket is excluded' : 'all returned buckets'; @endphp
                 <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Latest completed combined port bucket' : 'Latest completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['last'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
-                <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">{{ $isPort ? 'Average combined port bucket' : 'Average per completed bucket' }}</div><div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['avg'],$metric) }}</div><div class="akv-card-sub">{{ $bucketNote }}</div></div>
+                <div class="akv-card akv-stat akv-section" data-akv-section="traffic">
+                    <div class="akv-stat-label">{{ $isPort ? 'Average combined port bucket' : 'Average per completed bucket' }}</div>
+                    <div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['avg'],$metric) }}</div>
+                    <div class="akv-card-sub">
+                        @if(isset($curveTotal['p95']) && (float) $curveTotal['p95'] > 0)
+                            95th percentile: <strong>{{ $fmt::readable((float) $curveTotal['p95'], $metric) }}</strong> ·
+                        @endif
+                        {{ $bucketNote }}
+                    </div>
+                </div>
                 <div class="akv-card akv-stat akv-section" data-akv-section="traffic">
                     <div class="akv-stat-label">{{ $isPort ? 'Peak combined port bucket' : 'Peak completed bucket' }}</div>
                     <div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['max'],$metric) }}</div>
@@ -430,8 +452,15 @@
             <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">Packet rate · latest completed</div><div class="akv-stat-value">{{ isset($panel['packets']['samples']) && count($panel['packets']['samples']) ? $fmt::packetRate((float)$panel['packets']['last']) : 'Unavailable' }}</div><div class="akv-card-sub">{{ !empty($panel['packets']['partialTailExcluded']) ? 'completed bucket only' : 'all returned buckets' }}</div></div>
 
             <div class="akv-card akv-big akv-pad akv-section" data-akv-section="traffic">
-                <h4>Flow traffic over time</h4>
-                <div class="akv-card-sub">{{ $metric === 'pps' ? 'Packets per second' : ($metric === 'bytes' ? 'Estimated bytes per time bucket' : 'Flow-derived '.strtoupper($metric).' rate') }} · {{ !empty($panel['lagIncluded']) ? 'Logical LAG plus discovered members; estimates may double-count' : ($isPort ? ($portCombinedFallback ? 'InIf OR OutIf combined; not directional' : 'InIf / OutIf observation paths') : 'Entire exporter') }}</div>
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+                    <div>
+                        <h4>Flow traffic over time</h4>
+                        <div class="akv-card-sub">{{ $metric === 'pps' ? 'Packets per second' : ($metric === 'fps' ? 'Flows per second' : ($metric === 'bytes' ? 'Estimated bytes per time bucket' : 'Flow-derived '.strtoupper($metric).' rate')) }} · {{ !empty($panel['lagIncluded']) ? 'Logical LAG plus discovered members; estimates may double-count' : ($isPort ? ($portCombinedFallback ? 'InIf OR OutIf combined; not directional' : 'InIf / OutIf observation paths') : 'Entire exporter') }}</div>
+                    </div>
+                    @if($canMirror)
+                        <button type="button" class="btn btn-default btn-xs" data-akv-mirror-toggle aria-pressed="false" title="Mirror OutIf below the zero axis (bidirectional view)">Mirror In/Out</button>
+                    @endif
+                </div>
                 @if(count($mainSeries))
                     <div class="akv-chart-wrap" data-akv-chart="main"><canvas aria-label="Flow throughput time series" role="img"></canvas><div class="akv-tooltip"></div></div>
                     <div class="akv-legend" data-akv-legend="main"></div>
@@ -587,6 +616,14 @@
                 @endif
             </div>
 
+            @if(count($chartPayload['rankings']['series'] ?? []) > 0 && count($chartPayload['rankings']['labels'] ?? []) > 1)
+                <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
+                    <h4>Top {{ strtolower($queryBuilder::dimensionOptions([$rankDimension])[$rankDimension] ?? 'group') }} over time</h4>
+                    <div class="akv-card-sub">Stacked {{ $metric === 'pps' ? 'packets/s' : ($metric === 'fps' ? 'flows/s' : strtoupper($metric === 'bytes' ? 'l3bps' : $metric)) }} across completed buckets for the leading ranked entries</div>
+                    <div class="akv-chart-wrap" data-akv-chart="rankings"><canvas aria-label="Stacked top talkers over time" role="img"></canvas><div class="akv-tooltip"></div></div>
+                    <div class="akv-legend" data-akv-legend="rankings"></div>
+                </div>
+            @endif
             <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
                 <h4>Top by {{ $queryBuilder::dimensionOptions([$rankDimension])[$rankDimension] ?? 'group' }}</h4>
                 <div class="akv-card-sub">Akvorado-ranked results for current time and interface filter</div>
@@ -674,6 +711,14 @@
                     </table></div>
                 @else <div class="akv-empty">No conversations returned</div> @endif
             </div>
+            @if(count($chartPayload['rankings']['series'] ?? []) > 0 && count($chartPayload['rankings']['labels'] ?? []) > 1)
+                <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
+                    <h4>Top {{ strtolower($queryBuilder::dimensionOptions([$rankDimension])[$rankDimension] ?? 'group') }} over time</h4>
+                    <div class="akv-card-sub">Stacked {{ $metric === 'pps' ? 'packets/s' : ($metric === 'fps' ? 'flows/s' : strtoupper($metric === 'bytes' ? 'l3bps' : $metric)) }} across completed buckets for the leading ranked entries</div>
+                    <div class="akv-chart-wrap" data-akv-chart="rankings"><canvas aria-label="Stacked top talkers over time" role="img"></canvas><div class="akv-tooltip"></div></div>
+                    <div class="akv-legend" data-akv-legend="rankings"></div>
+                </div>
+            @endif
             <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
                 <h4>Most active peers from top returned conversations</h4>
                 <div class="akv-card-sub">These summaries reflect only the leading conversation rows and may omit lower-volume peers.</div>

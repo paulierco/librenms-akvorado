@@ -95,7 +95,7 @@
                 <div class="form-group">
                     <label for="akv-g-metric" style="display:block;font-size:11px">Metric</label>
                     <select id="akv-g-metric" name="metric" class="form-control input-sm">
-                        @foreach(['l3bps' => 'L3 bits/s', 'l2bps' => 'L2 bits/s', 'pps' => 'Packets/s'] as $val => $label)
+                        @foreach(['l3bps' => 'L3 bits/s', 'l2bps' => 'L2 bits/s', 'pps' => 'Packets/s', 'fps' => 'Flows/s'] as $val => $label)
                             <option value="{{ $val }}" @selected($metric === $val)>{{ $label }}</option>
                         @endforeach
                     </select>

@@ -328,3 +328,61 @@ assert.equal(navigatedTo, stepPrevLink.href, 'bracket shortcut navigates to prev
 keydownHandler({key:'r',preventDefault(){}});
 assert.equal(reloaded, true, 'r shortcut reloads page');
 console.log('PASS v0.9.1 polish: Tbps formatting, legend dot slice pop-out, sub-tab link sync, and keyboard shortcuts');
+
+// v0.11.0 features: fps unit formatting, P95 reference line, Mirror In/Out toggle, and Top talkers timeline.
+const v11Texts=[];
+let mirrorClick=null;
+const mirrorBtn={textContent:'Mirror In/Out', attrs:{}, setAttribute(k,v){this.attrs[k]=v;}, addEventListener(ev,fn){if(ev==='click')mirrorClick=fn;}};
+const v11Ctx=new Context();
+v11Ctx.fillText=t=>v11Texts.push(t);
+v11Ctx.save=()=>{};
+v11Ctx.restore=()=>{};
+const v11Canvas={width:0,height:0,style:{},getContext:()=>v11Ctx,getBoundingClientRect:()=>({width:420,height:252,left:0,top:0}),addEventListener(){}};
+const v11Wrap={querySelector:s=>s==='canvas'?v11Canvas:{style:{}}};
+const v11Root={
+    dataset:{},
+    querySelectorAll:()=>[],
+    querySelector:s=>({
+        '[data-akv-chart="main"]':v11Wrap,
+        '[data-akv-legend="main"]':{appendChild(){}},
+        '[data-akv-chart="rankings"]':v11Wrap,
+        '[data-akv-legend="rankings"]':{appendChild(){}},
+        '[data-akv-mirror-toggle]':mirrorBtn,
+        '.akv-chart-payload':{textContent:JSON.stringify({
+            main:{
+                labels:['2026-12-05 19:00:00 UTC','2026-12-05 19:05:00 UTC','2026-12-05 19:10:00 UTC'],
+                unit:'fps',
+                canMirror:true,
+                p95:2500,
+                p95In:2500,
+                p95Out:1200,
+                series:[
+                    {label:'Observed InIf', values:[1000,2500,2000]},
+                    {label:'Observed OutIf', values:[500,1200,800]}
+                ]
+            },
+            rankings:{
+                labels:['2026-12-05 19:00:00 UTC','2026-12-05 19:05:00 UTC'],
+                unit:'fps',
+                series:[{label:'192.0.2.10', values:[1500,2000]}]
+            }
+        })}
+    })[s]
+};
+vm.runInNewContext(script,{
+    document:{
+        querySelectorAll:()=>[v11Root],
+        createElement:()=>({style:{},appendChild(){},setAttribute(){},addEventListener(){}}),
+        createTextNode:t=>t
+    },
+    window:{addEventListener(){}},
+    getComputedStyle:()=>({getPropertyValue:()=>''})
+});
+assert(v11Texts.some(t=>t.includes('kfps') || t.includes('fps')), 'chart formats fps rates cleanly');
+assert(v11Texts.some(t=>t.includes('P95 2.5 kfps')), 'main chart draws P95 reference label');
+v11Texts.length=0;
+mirrorClick();
+assert.equal(mirrorBtn.textContent, 'Mirrored In/Out ✓');
+assert(v11Texts.some(t=>t.includes('P95 In 2.5 kfps')) && v11Texts.some(t=>t.includes('P95 Out 1.2 kfps')),
+    'mirrored mode draws P95 In above and P95 Out below zero axis');
+console.log('PASS v0.11.0 features: fps formatting, P95 reference lines, Mirror In/Out toggle, and talker timeline');
