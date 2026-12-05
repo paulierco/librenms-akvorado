@@ -47,6 +47,10 @@ final class InvestigationView
                 'metric' => FlowQuery::metric(is_string($input['metric'] ?? null) ? $input['metric'] : 'l3bps'),
                 'dimension' => FlowQuery::dimension(is_string($input['dimension'] ?? null) ? $input['dimension'] : 'SrcAddr'),
             ] + FlowQuery::focus($input);
+            $limitType = FlowQuery::limitType(is_string($input['limit_type'] ?? null) ? $input['limit_type'] : 'avg');
+            if ($limitType !== 'avg') {
+                $params['limit_type'] = $limitType;
+            }
             if (($input['compare'] ?? null) === 'previous') {
                 $params['compare'] = 'previous';
             }

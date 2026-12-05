@@ -49,7 +49,9 @@
                     @include('akvorado-flow::device.tabs.investigation-views')
                     @if($data['exporterReady'])
                     @php
-                        $activeFilterCount = count($data['focus'] ?? []) + (($data['dimension'] ?? 'SrcAddr') !== 'SrcAddr' ? 1 : 0);
+                        $activeFilterCount = count($data['focus'] ?? [])
+                            + (($data['dimension'] ?? 'SrcAddr') !== 'SrcAddr' ? 1 : 0)
+                            + (($data['limitType'] ?? 'avg') !== 'avg' ? 1 : 0);
                         $showPortFilter = $data['ports']->count() > 8;
                         $tabBaseQuery = $data['viewSettings'] ?? [];
                         $tabUrl = static function (array $change) use ($device, $tabBaseQuery): string {
@@ -192,6 +194,14 @@
                                         @endforeach
                                     </select>
                                 </div>
+                                <div class="form-group">
+                                    <label for="akv-limit-type">Rank by</label>
+                                    <select class="form-control" id="akv-limit-type" name="limit_type">
+                                        @foreach(\LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::limitTypeOptions() as $value=>$label)
+                                            <option value="{{ $value }}" @selected(($data['limitType'] ?? 'avg') === $value)>{{ $label }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
                                 <div class="form-group"><label for="akv-host">Host IP or CIDR (either direction)</label>
                                     <input class="form-control" id="akv-host" name="host" maxlength="49" placeholder="Any host or subnet" value="{{ $data['focus']['host'] ?? '' }}" style="width:175px" />
                                 </div>
@@ -207,6 +217,11 @@
                                 <div class="form-group"><label for="akv-dst-port">Destination port</label>
                                     <input class="form-control" type="number" id="akv-dst-port" name="dst_port" min="0" max="65535" placeholder="Any" value="{{ $data['focus']['dst_port'] ?? '' }}" style="width:100px" />
                                 </div>
+                                @if(isset($data['dimensionOptions']['SrcPort']))
+                                    <div class="form-group"><label for="akv-src-port">Source port</label>
+                                        <input class="form-control" type="number" id="akv-src-port" name="src_port" min="0" max="65535" placeholder="Any" value="{{ $data['focus']['src_port'] ?? '' }}" style="width:100px" />
+                                    </div>
+                                @endif
                                 <div class="form-group"><label for="akv-exclude-port">Exclude dst port</label>
                                     <input class="form-control" type="number" id="akv-exclude-port" name="exclude_port" min="0" max="65535" placeholder="None" value="{{ $data['focus']['exclude_port'] ?? '' }}" style="width:100px" />
                                 </div>
@@ -217,6 +232,15 @@
                                         @endforeach
                                     </select>
                                 </div>
+                                @if(isset($data['dimensionOptions']['EType']))
+                                    <div class="form-group"><label for="akv-etype">EtherType</label>
+                                        <select id="akv-etype" name="etype" class="form-control">
+                                            @foreach([''=>'Any','IPv4'=>'IPv4','IPv6'=>'IPv6'] as $value=>$label)
+                                                <option value="{{ $value }}" @selected(($data['focus']['etype'] ?? '') === $value)>{{ $label }}</option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endif
                                 <div class="form-group"><label for="akv-src-as">Source AS</label>
                                     <input class="form-control" type="number" id="akv-src-as" name="src_as" min="1" max="4294967295" placeholder="Any ASN" value="{{ $data['focus']['src_as'] ?? '' }}" style="width:110px" />
                                 </div>
@@ -235,6 +259,34 @@
                                         <input class="form-control" id="akv-dst-country" name="dst_country" maxlength="2" placeholder="e.g. US" value="{{ $data['focus']['dst_country'] ?? '' }}" style="width:82px;text-transform:uppercase" />
                                     </div>
                                 @endif
+                                @if(isset($data['dimensionOptions']['InIfBoundary']))
+                                    <div class="form-group"><label for="akv-in-boundary">Ingress boundary</label>
+                                        <select id="akv-in-boundary" name="in_boundary" class="form-control">
+                                            @foreach([''=>'Any','external'=>'external','internal'=>'internal','undefined'=>'undefined'] as $value=>$label)
+                                                <option value="{{ $value }}" @selected(($data['focus']['in_boundary'] ?? '') === $value)>{{ $label }}</option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endif
+                                @if(isset($data['dimensionOptions']['OutIfBoundary']))
+                                    <div class="form-group"><label for="akv-out-boundary">Egress boundary</label>
+                                        <select id="akv-out-boundary" name="out_boundary" class="form-control">
+                                            @foreach([''=>'Any','external'=>'external','internal'=>'internal','undefined'=>'undefined'] as $value=>$label)
+                                                <option value="{{ $value }}" @selected(($data['focus']['out_boundary'] ?? '') === $value)>{{ $label }}</option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endif
+                                @if(isset($data['dimensionOptions']['NextHop']))
+                                    <div class="form-group"><label for="akv-next-hop">Next hop</label>
+                                        <input class="form-control" id="akv-next-hop" name="next_hop" maxlength="45" placeholder="Any IP" value="{{ $data['focus']['next_hop'] ?? '' }}" style="width:145px" />
+                                    </div>
+                                @endif
+                                @if(isset($data['dimensionOptions']['Dscp']))
+                                    <div class="form-group"><label for="akv-dscp">DSCP</label>
+                                        <input class="form-control" type="number" id="akv-dscp" name="dscp" min="0" max="63" placeholder="0–63" value="{{ $data['focus']['dscp'] ?? '' }}" style="width:82px" />
+                                    </div>
+                                @endif
                                 @foreach($data['layer2Options'] as $field => $label)
                                     <div class="form-group">
                                         <label for="akv-{{ $field }}">{{ $label }}</label>
@@ -251,6 +303,23 @@
                                             <input type="checkbox" id="akv-lag-members" name="lag_members" value="1" @checked(!empty($data['panel']['lagIncluded']))>
                                             Include discovered LAG members (flow observations)
                                         </label>
+                                    </div>
+                                @endif
+                                @if(config('akvorado-flow.advanced_filter', false))
+                                    <div class="form-group" style="flex:1 1 360px;min-width:260px">
+                                        <label for="akv-raw-filter">Advanced Akvorado filter <small class="text-muted">(scoped to this exporter)</small></label>
+                                        <div style="display:flex;gap:6px;align-items:center">
+                                            <input class="form-control" id="akv-raw-filter" name="raw_filter" list="akv-raw-filter-completions" maxlength="256"
+                                                   placeholder="e.g. Proto = TCP AND DstPort != 443"
+                                                   value="{{ $data['focus']['raw_filter'] ?? '' }}"
+                                                   data-akv-validate-url="{{ route('akvorado.filter.validate') }}"
+                                                   data-akv-complete-url="{{ route('akvorado.filter.complete') }}"
+                                                   data-akv-csrf="{{ csrf_token() }}"
+                                                   style="flex:1;min-width:200px;font-family:monospace;font-size:12px" />
+                                            <button type="button" class="btn btn-default btn-sm" id="akv-raw-filter-check">Validate</button>
+                                        </div>
+                                        <datalist id="akv-raw-filter-completions"></datalist>
+                                        <small id="akv-raw-filter-status" class="text-muted" style="display:block;margin-top:3px"></small>
                                     </div>
                                 @endif
                             </div>
@@ -328,6 +397,50 @@
                                 });
                             });
                         }
+                        var rawInput=document.getElementById('akv-raw-filter');
+                        var rawCheck=document.getElementById('akv-raw-filter-check');
+                        var rawStatus=document.getElementById('akv-raw-filter-status');
+                        var rawList=document.getElementById('akv-raw-filter-completions');
+                        if(rawInput && rawCheck && rawStatus){
+                            var csrf=rawInput.dataset.akvCsrf || '';
+                            rawCheck.addEventListener('click',function(){
+                                var expr=rawInput.value.trim();
+                                if(!expr){ rawStatus.textContent=''; return; }
+                                rawStatus.textContent='Validating…';
+                                fetch(rawInput.dataset.akvValidateUrl,{
+                                    method:'POST',
+                                    headers:{'Content-Type':'application/json','X-CSRF-TOKEN':csrf,'Accept':'application/json'},
+                                    body:JSON.stringify({filter:expr})
+                                }).then(function(r){return r.json();}).then(function(res){
+                                    rawStatus.textContent=res.valid ? '✓ Valid Akvorado filter' : ('✕ ' + (res.error || 'Invalid filter'));
+                                    rawStatus.style.color=res.valid ? '#18773b' : '#c9302c';
+                                }).catch(function(){
+                                    rawStatus.textContent='Validation unavailable';
+                                    rawStatus.style.color='';
+                                });
+                            });
+                            var compTimer=null;
+                            rawInput.addEventListener('input',function(){
+                                if(!rawList)return;
+                                clearTimeout(compTimer);
+                                var expr=rawInput.value;
+                                if(expr.trim().length<2){ rawList.innerHTML=''; return; }
+                                compTimer=setTimeout(function(){
+                                    fetch(rawInput.dataset.akvCompleteUrl,{
+                                        method:'POST',
+                                        headers:{'Content-Type':'application/json','X-CSRF-TOKEN':csrf,'Accept':'application/json'},
+                                        body:JSON.stringify({filter:expr})
+                                    }).then(function(r){return r.json();}).then(function(res){
+                                        rawList.innerHTML='';
+                                        (res.completions||[]).forEach(function(item){
+                                            var opt=document.createElement('option');
+                                            opt.value=item;
+                                            rawList.appendChild(opt);
+                                        });
+                                    }).catch(function(){});
+                                },260);
+                            });
+                        }
                     })();
                     </script>
                     @endif
@@ -349,6 +462,7 @@
                     'heading' => $data['selectedPort'] ? 'Traffic — '.($data['selectedPort']->ifName ?? 'Port') : 'Switch traffic',
                     'context' => $data['selectedPort'] ? 'ifIndex '.($data['selectedPort']->ifIndex ?? '?') : $device->hostname,
                     'hideFilterChips' => true,
+                    'dimensionOptions' => $data['dimensionOptions'] ?? [],
                 ])
             @endif
         </div></div>

@@ -57,11 +57,12 @@ final class ExporterInventory
                 max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300))),
                 function () use ($minutes): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+                    $limit = method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50;
                     $response = $this->client->post('graph/line', [
                         'dimensions' => ['ExporterAddress'],
                         'start' => $now->modify('-'.$minutes.' minutes')->format('Y-m-d\TH:i:s\Z'),
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
-                        'limit' => 50, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
+                        'limit' => $limit, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
                     ]);
                     return [
                         'addresses' => self::normalizeAddressRows($response),

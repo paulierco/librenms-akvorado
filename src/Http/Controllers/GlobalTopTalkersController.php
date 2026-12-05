@@ -26,6 +26,7 @@ final class GlobalTopTalkersController
         $minutes = FlowQuery::window(is_scalar($period) ? (int) $period : 60);
         $rawMetric = is_string($request->query('metric')) ? $request->query('metric') : 'l3bps';
         $metric = in_array($rawMetric, ['l3bps', 'l2bps', 'pps'], true) ? $rawMetric : 'l3bps';
+        $limitType = FlowQuery::limitType(is_string($request->query('limit_type')) ? $request->query('limit_type') : 'avg');
 
         $dimensions = FlowQuery::dimensionOptions($client->investigationDimensions()) + ['ExporterAddress' => 'Exporter address'];
         $rawDimension = is_string($request->query('dimension')) ? $request->query('dimension') : 'SrcAddr';
@@ -37,16 +38,23 @@ final class GlobalTopTalkersController
             abort(422, 'Invalid Akvorado filter parameter.');
         }
 
+        if (isset($focus['raw_filter'])) {
+            abort_unless(config('akvorado-flow.advanced_filter', false), 422, 'Advanced Akvorado filters are disabled.');
+            $validation = $client->validateFilter($focus['raw_filter']);
+            abort_unless($validation['valid'], 422, $validation['error'] ?? 'Invalid Akvorado filter expression.');
+        }
+
         $allowedFocus = FlowQuery::filterLabels($dimensions);
         abort_unless(array_diff_key($focus, $allowedFocus) === [], 422, 'Filter is not advertised by this Akvorado schema.');
 
-        $summary = $service->summary($request->user(), $minutes, $metric, $dimension, $focus);
+        $summary = $service->summary($request->user(), $minutes, $metric, $dimension, $focus, $limitType);
 
         return view('akvorado-flow::global.index', [
             'summary' => $summary,
             'period' => $minutes,
             'metric' => $metric,
             'dimension' => $dimension,
+            'limitType' => $limitType,
             'dimensionOptions' => $dimensions,
             'focus' => $focus,
             'filterLabels' => $allowedFocus,

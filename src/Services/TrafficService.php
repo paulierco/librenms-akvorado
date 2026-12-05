@@ -45,11 +45,12 @@ final class TrafficService
                 $this->cacheTtl(),
                 function (): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+                    $probeLimit = method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50;
                     $response = $this->client->post('graph/line', [
                         'dimensions' => ['ExporterAddress'],
                         'start' => $now->modify('-15 minutes')->format('Y-m-d\TH:i:s\Z'),
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
-                        'limit' => 50, 'points' => 5, 'units' => 'l3bps',
+                        'limit' => $probeLimit, 'points' => 5, 'units' => 'l3bps',
                     ]);
                     $rows = $response['rows'] ?? null;
                     if (! is_array($rows)) {
@@ -68,7 +69,8 @@ final class TrafficService
             }
             // Akvorado's default dimensions-limit is 50. When the top-50 list is full,
             // run a single bounded probe filtered directly to this exporter address.
-            if (count($addresses) >= 50) {
+            $probeLimit = method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50;
+            if (count($addresses) >= $probeLimit) {
                 $ip = (string) $resolved['ip'];
                 $observed = Cache::remember(
                     'akvorado-exporter-address-probe-v1:'.hash('sha256', $url.'|'.$ip),
@@ -102,7 +104,7 @@ final class TrafficService
     }
 
     /** @return array<string,mixed> */
-    public function panel(object $device, ?object $port = null, ?int $requestedMinutes = null, string $requestedMetric = 'l3bps', string $requestedDimension = 'SrcAddr', array $requestedFocus = [], ?array $requestedBounds = null, ?string $sankeyView = null, bool $includeLagMembers = false, bool $comparePrevious = false, ?string $csvReport = null): array
+    public function panel(object $device, ?object $port = null, ?int $requestedMinutes = null, string $requestedMetric = 'l3bps', string $requestedDimension = 'SrcAddr', array $requestedFocus = [], ?array $requestedBounds = null, ?string $sankeyView = null, bool $includeLagMembers = false, bool $comparePrevious = false, ?string $csvReport = null, string $requestedLimitType = 'avg'): array
     {
         $exporter = $this->resolver->resolve($device);
         if (! $exporter) { return ['ok' => false, 'message' => 'No exporter mapping for this device.']; }
@@ -123,6 +125,7 @@ final class TrafficService
         $minutes = FlowQuery::window($requestedMinutes ?? (int) config('akvorado-flow.window_minutes', 60));
         $metric = FlowQuery::metric($requestedMetric);
         $dimension = FlowQuery::dimension($requestedDimension);
+        $limitType = FlowQuery::limitType($requestedLimitType);
         $focus = FlowQuery::focus($requestedFocus);
         $sankeyView = $sankeyView !== null ? FlowQuery::sankeyMode($sankeyView) : null;
         $now = $requestedBounds['end'] ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -136,13 +139,13 @@ final class TrafficService
 
         $scope = $port ? 'port'.(string) ($port->port_id ?? $index) : 'device';
         $url = (string) config('akvorado-flow.url', '');
-        // Include the LAG flag and CSV subset mode so targeted exports do not pollute full panel caches.
-        $key = 'akvorado-flow-v0729:'.hash('sha256', json_encode([
-            $url, $exporter['ip'], $interfaceScope, $scope, $minutes, $metric, $dimension, $focus,
+        // Include the LAG flag, limitType, and CSV subset mode so targeted exports do not pollute full panel caches.
+        $key = 'akvorado-flow-v0100:'.hash('sha256', json_encode([
+            $url, $exporter['ip'], $interfaceScope, $scope, $minutes, $metric, $dimension, $limitType, $focus,
             $now->getTimestamp(), $windowStart, $lagIncluded ? 'lag-members' : 'logical', $csvReport,
         ], JSON_THROW_ON_ERROR));
         try {
-            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $metric, $dimension, $focus, $start, $interfaceScope, $lagIncluded, $isHistorical, $csvReport): array {
+            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $metric, $dimension, $limitType, $focus, $start, $interfaceScope, $lagIncluded, $isHistorical, $csvReport): array {
                 $ip = $exporter['ip'];
                 $needPackets = $csvReport === null;
                 $needConversations = $csvReport === null || in_array($csvReport, ['conversations', 'previous-period'], true);
@@ -163,19 +166,19 @@ final class TrafficService
                     $batch['packets'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'pps', 'both', null, 10, $focus, $start)];
                 }
                 if ($needConversations) {
-                    $batch['conversations'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr'], FlowQuery::CONVERSATION_RANK_LIMIT, $focus, $start)];
+                    $batch['conversations'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr'], FlowQuery::CONVERSATION_RANK_LIMIT, $focus, $start, $limitType)];
                 }
                 if ($needProtocolPorts) {
-                    $batch['protocolPorts'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['Proto', 'DstPort'], 20, $focus, $start)];
+                    $batch['protocolPorts'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['Proto', 'DstPort'], 20, $focus, $start, $limitType)];
                 }
                 if ($needPortTimeline) {
-                    $batch['portTimeline'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'l3bps', 'both', 'DstPort', 6, $focus, $start)];
+                    $batch['portTimeline'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'l3bps', 'both', 'DstPort', 6, $focus, $start, $limitType)];
                 }
                 if ($needRankings) {
-                    $batch['rankings'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', $dimension, 12, $focus, $start)];
+                    $batch['rankings'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', $dimension, 12, $focus, $start, $limitType)];
                 }
                 if ($needDetailedFlows) {
-                    $batch['detailedFlows'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'], FlowQuery::DETAILED_FLOW_LIMIT, $focus, $start)];
+                    $batch['detailedFlows'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'], FlowQuery::DETAILED_FLOW_LIMIT, $focus, $start, $limitType)];
                 }
 
                 $responses = $this->postMany($batch);
@@ -340,7 +343,7 @@ final class TrafficService
                     'requested' => 'lag-members',
                 ]);
                 return $this->panel($device, $port, $requestedMinutes, $requestedMetric,
-                    $requestedDimension, $requestedFocus, $requestedBounds, $sankeyView, true, $comparePrevious, $csvReport);
+                    $requestedDimension, $requestedFocus, $requestedBounds, $sankeyView, true, $comparePrevious, $csvReport, $limitType);
             }
             // Optional LAG-member attribution charts: one grouped line API call
             // per direction (pooled), only when the operator selects member-inclusive mode.
@@ -391,8 +394,8 @@ final class TrafficService
                 // An independent cache means switching Sankey presets does not
                 // re-run the much more expensive core dashboard queries.
                 // Never cache transient failures for the full TTL.
-                $sankeyKey = 'akvorado-sankey-v0729:'.hash('sha256', json_encode([
-                    $url, $exporter['ip'], $interfaceScope, $minutes, $focus,
+                $sankeyKey = 'akvorado-sankey-v0100:'.hash('sha256', json_encode([
+                    $url, $exporter['ip'], $interfaceScope, $minutes, $limitType, $focus,
                     $now->getTimestamp(), $windowStart, $sankeyView,
                 ], JSON_THROW_ON_ERROR));
                 $sankeyResult = $this->cacheGet($sankeyKey);
@@ -400,7 +403,7 @@ final class TrafficService
                     try {
                         $dimensions = FlowQuery::sankeyPreset($sankeyView);
                         $response = $this->client->post('graph/sankey', FlowQuery::sankey(
-                            $exporter['ip'], $interfaceScope, $minutes, $now, $dimensions, FlowQuery::MAP_RANK_LIMIT, $focus, $start
+                            $exporter['ip'], $interfaceScope, $minutes, $now, $dimensions, FlowQuery::MAP_RANK_LIMIT, $focus, $start, $limitType
                         ));
                         if (! is_array($response['rows'] ?? null) || ! is_array($response['xps'] ?? null) || count($response['rows']) !== count($response['xps'])) {
                             throw new \RuntimeException('Invalid communication map response');
@@ -520,10 +523,14 @@ final class TrafficService
             $data['windowEnd'] = $now->getTimestamp();
             $data['lagMembers'] = $lagMembers;
             $data['lagIncluded'] = $lagIncluded;
+            $data['limitType'] = $limitType;
             $data['queryArgs'] = array_merge([
                 'period' => $minutes, 'metric' => $metric, 'dimension' => $dimension,
             ], $port !== null ? ['port' => (int) ($port->port_id ?? 0)] : [],
                 $isZoomed ? ['start' => $start->getTimestamp(), 'end' => $now->getTimestamp()] : [], $focus);
+            if ($limitType !== 'avg') {
+                $data['queryArgs']['limit_type'] = $limitType;
+            }
             if ($lagIncluded) {
                 $data['queryArgs']['lag_members'] = '1';
             }

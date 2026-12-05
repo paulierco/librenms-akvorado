@@ -55,6 +55,48 @@
             @else
                 <a href="https://demo.akvorado.net/docs/troubleshooting" target="_blank" rel="noopener noreferrer">Akvorado troubleshooting guide</a>
             @endif
+            @php
+                $collector = $diagnostics['collector'] ?? null;
+                $collectorCfg = $collector['config'] ?? ['ok' => false, 'dimensions' => [], 'dimensionsLimit' => 50];
+                $lastFlow = $collector['lastFlow'] ?? ['ok' => false, 'timestamp' => null];
+                $supportedDims = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::dimensionOptions($collectorCfg['dimensions'] ?? []);
+            @endphp
+            @if($collector !== null)
+                <hr style="margin:18px 0">
+                <h4 style="margin:0 0 8px;font-size:14px;font-weight:650">Akvorado collector &amp; advertised schema</h4>
+                <dl class="dl-horizontal" style="margin-bottom:10px">
+                    <dt>Latest ingested flow</dt>
+                    <dd>
+                        @if(!empty($lastFlow['ok']) && !empty($lastFlow['timestamp']))
+                            <span class="label label-success">Pipeline active</span> {{ $lastFlow['timestamp'] }}
+                        @elseif(!empty($lastFlow['ok']))
+                            <span class="label label-info">Reachable</span> (timestamp not reported by widget)
+                        @else
+                            <span class="text-muted">Unavailable</span>
+                        @endif
+                    </dd>
+                    <dt>Dimensions limit</dt>
+                    <dd>
+                        @if(!empty($collectorCfg['ok']))
+                            <code>{{ $collectorCfg['dimensionsLimit'] }}</code>
+                        @else
+                            <span class="text-muted">Unavailable (defaulting to 50)</span>
+                        @endif
+                    </dd>
+                    <dt>Advertised dimensions</dt>
+                    <dd>
+                        @if(!empty($collectorCfg['ok']) && count($collectorCfg['dimensions']) > 0)
+                            <div style="display:flex;flex-wrap:wrap;gap:4px">
+                                @foreach($collectorCfg['dimensions'] as $dimName)
+                                    <span class="label {{ isset($supportedDims[$dimName]) ? 'label-primary' : 'label-default' }}" title="{{ isset($supportedDims[$dimName]) ? 'Supported in plugin Top by / filters' : 'Advertised by Akvorado' }}">{{ $dimName }}</span>
+                                @endforeach
+                            </div>
+                        @else
+                            <span class="text-muted">Could not fetch advertised dimensions from <code>/api/v0/console/configuration</code>.</span>
+                        @endif
+                    </dd>
+                </dl>
+            @endif
         @endif
     </div>
 </div>

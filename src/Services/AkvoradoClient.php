@@ -13,34 +13,169 @@ use RuntimeException;
 
 final class AkvoradoClient
 {
-    private const POST_ENDPOINTS = ['graph/line', 'graph/sankey', 'filter/validate'];
+    private const POST_ENDPOINTS = ['graph/line', 'graph/sankey', 'filter/validate', 'filter/complete'];
 
     /** Fetch allowlisted read-only Console metadata. */
     public function get(string $endpoint): array
     {
-        if (! in_array($endpoint, ['widget/exporters', 'configuration'], true)) {
+        if (! in_array($endpoint, ['widget/exporters', 'widget/flow-last', 'configuration'], true)) {
             throw new RuntimeException('Unsupported Akvorado endpoint');
         }
         $response = $this->httpRequest()->get($this->baseUrl().'/api/v0/console/'.$endpoint);
         return $this->responseJson($response);
     }
 
-    public function investigationDimensions(): array
+    /**
+     * Fetch cached Console configuration metadata (advertised dimensions & dimensions-limit).
+     * @return array{ok:bool,dimensions:list<string>,dimensionsLimit:int}
+     */
+    public function consoleConfiguration(): array
     {
-        $key = 'akvorado-investigation-dimensions-v1:'.hash('sha256', (string) config('akvorado-flow.url'));
+        $key = 'akvorado-console-config-v1:'.hash('sha256', (string) config('akvorado-flow.url'));
         $cached = Cache::get($key);
-        if (is_array($cached)) {
+        if (is_array($cached) && isset($cached['dimensions'], $cached['dimensionsLimit'])) {
             return $cached;
         }
         try {
-            $dimensions = $this->get('configuration')['dimensions'] ?? null;
-            $result = is_array($dimensions) && array_is_list($dimensions)
+            $raw = $this->get('configuration');
+            $dimensions = $raw['dimensions'] ?? null;
+            $dimList = is_array($dimensions) && array_is_list($dimensions)
                 ? array_values(array_filter($dimensions, 'is_string')) : [];
+            $rawLimit = $raw['dimensions-limit'] ?? ($raw['dimensionsLimit'] ?? 50);
+            $limit = is_numeric($rawLimit) ? max(10, min(250, (int) $rawLimit)) : 50;
+            $result = ['ok' => true, 'dimensions' => $dimList, 'dimensionsLimit' => $limit];
             Cache::put($key, $result, 300);
 
             return $result;
         } catch (RuntimeException|ConnectionException) {
-            // Do not cache transient failures; returning [] temporarily avoids hiding L2 filters for 5 minutes.
+            return ['ok' => false, 'dimensions' => [], 'dimensionsLimit' => 50];
+        }
+    }
+
+    public function investigationDimensions(): array
+    {
+        return $this->consoleConfiguration()['dimensions'];
+    }
+
+    public function dimensionsLimit(): int
+    {
+        return $this->consoleConfiguration()['dimensionsLimit'];
+    }
+
+    /**
+     * Query Akvorado's latest ingested flow widget to verify collector pipeline liveness.
+     * @return array{ok:bool,timestamp:?string}
+     */
+    public function latestFlowInfo(): array
+    {
+        $key = 'akvorado-flow-last-v1:'.hash('sha256', (string) config('akvorado-flow.url'));
+        $cached = Cache::get($key);
+        if (is_array($cached) && array_key_exists('ok', $cached)) {
+            return $cached;
+        }
+        try {
+            $raw = $this->get('widget/flow-last');
+            $ts = self::extractFlowTimestamp($raw);
+            $result = ['ok' => true, 'timestamp' => $ts];
+            Cache::put($key, $result, 30);
+
+            return $result;
+        } catch (RuntimeException|ConnectionException) {
+            return ['ok' => false, 'timestamp' => null];
+        }
+    }
+
+    /** Extract a UTC timestamp string from Akvorado's widget/flow-last payload. */
+    public static function extractFlowTimestamp(array $payload): ?string
+    {
+        $candidates = [
+            $payload['TimeReceived'] ?? null,
+            $payload['timeReceived'] ?? null,
+            $payload['timestamp'] ?? null,
+            $payload['last'] ?? null,
+            $payload['flow']['TimeReceived'] ?? null,
+            $payload['flow']['timeReceived'] ?? null,
+        ];
+        foreach ($candidates as $val) {
+            if (is_int($val) || (is_string($val) && ctype_digit($val))) {
+                $num = (int) $val;
+                if ($num > 1000000000000) {
+                    $num = intdiv($num, 1000);
+                }
+                if ($num > 946684800 && $num < 4102444800) {
+                    return gmdate('Y-m-d H:i:s', $num).' UTC';
+                }
+            } elseif (is_string($val) && trim($val) !== '') {
+                $parsed = strtotime($val);
+                if ($parsed !== false && $parsed > 946684800) {
+                    return gmdate('Y-m-d H:i:s', $parsed).' UTC';
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Validate an Akvorado filter expression server-side via /api/v0/console/filter/validate.
+     * @return array{valid:bool,error:?string}
+     */
+    public function validateFilter(string $expression): array
+    {
+        $expr = trim($expression);
+        if ($expr === '' || strlen($expr) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expr)) {
+            return ['valid' => false, 'error' => 'Filter expression must be 1–256 printable characters.'];
+        }
+        try {
+            $response = $this->httpRequest()->post($this->baseUrl().'/api/v0/console/filter/validate', ['filter' => $expr]);
+            if ($response->successful()) {
+                $json = $response->json();
+                if (is_array($json) && isset($json['error']) && is_string($json['error']) && $json['error'] !== '') {
+                    return ['valid' => false, 'error' => substr($json['error'], 0, 200)];
+                }
+
+                return ['valid' => true, 'error' => null];
+            }
+            $body = $response->json();
+            $msg = is_array($body) && is_string($body['error'] ?? ($body['message'] ?? null))
+                ? (string) ($body['error'] ?? $body['message'])
+                : 'Akvorado rejected this filter expression (HTTP '.$response->status().').';
+
+            return ['valid' => false, 'error' => substr($msg, 0, 200)];
+        } catch (\Throwable) {
+            return ['valid' => false, 'error' => 'Could not reach Akvorado to validate this filter.'];
+        }
+    }
+
+    /**
+     * Fetch bounded autocomplete suggestions for an Akvorado filter expression.
+     * @return list<string>
+     */
+    public function completeFilter(string $expression): array
+    {
+        $expr = trim($expression);
+        if (strlen($expr) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expr)) {
+            return [];
+        }
+        try {
+            $raw = $this->post('filter/complete', ['filter' => $expr]);
+            $items = $raw['completions'] ?? ($raw['suggestions'] ?? (array_is_list($raw) ? $raw : []));
+            if (! is_array($items)) {
+                return [];
+            }
+            $out = [];
+            foreach ($items as $item) {
+                $val = is_string($item) ? $item : (is_array($item) && is_string($item['value'] ?? ($item['label'] ?? null)) ? (string) ($item['value'] ?? $item['label']) : null);
+                if ($val !== null && $val !== '' && strlen($val) <= 120) {
+                    $out[] = $val;
+                }
+                if (count($out) >= 20) {
+                    break;
+                }
+            }
+
+            return array_values(array_unique($out));
+        } catch (\Throwable) {
             return [];
         }
     }

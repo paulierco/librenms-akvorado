@@ -203,7 +203,8 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
         && ($probePayloads[1]['limit'] ?? 0) === 1,
         'exporterStatus stays within limit=50 and confirms >50th exporter via targeted probe');
     $invSrc = (string) file_get_contents(__DIR__.'/../src/Services/ExporterInventory.php');
-    ok(str_contains($invSrc, "'limit' => 50"), 'ExporterInventory probe stays within Akvorado default limit=50');
+    ok(str_contains($invSrc, 'dimensionsLimit()') && ! str_contains($invSrc, "'limit' => 250"),
+        'ExporterInventory probe respects Akvorado advertised dimensions-limit (default 50)');
 
     echo "All resilience and regression tests passed.\n";
 }

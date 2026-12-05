@@ -744,16 +744,24 @@
                 <div class="akv-card-sub">Ribbon width represents average observed L3 bits/sec for the leading ranked paths. Not a verified physical forwarding path.</div>
                 <form class="akv-sankey-controls" method="get" action="{{ $canDrill ? route('device.akvorado', ['device' => $panel['deviceId']]) : '' }}" style="margin:14px 0 12px">
                     @foreach(($panel['queryArgs'] ?? []) as $field=>$value)
-                        @if((in_array($field, ['port','period','metric','dimension','start','end','lag_members','compare'], true) || isset($filterLabels[$field])) && is_scalar($value))
+                        @if((in_array($field, ['port','period','metric','dimension','limit_type','start','end','lag_members','compare'], true) || isset($filterLabels[$field])) && is_scalar($value))
                             <input type="hidden" name="{{ $field }}" value="{{ $value }}" />
                         @endif
                     @endforeach
                     <input type="hidden" name="section" value="sankey" />
+                    @php $availDims = is_array($dimensionOptions ?? null) ? $dimensionOptions : []; @endphp
                     <div><label for="akv-sankey-view-{{ $panel['deviceId'] }}">Network perspective</label>
                         <select class="form-control" name="sankey_view" id="akv-sankey-view-{{ $panel['deviceId'] }}">
                             <option value="ports" @selected($sankeyView === 'ports')>Input port → Output port</option>
                             <option value="ips" @selected($sankeyView === 'ips')>Source IP → Destination IP</option>
                             <option value="services" @selected($sankeyView === 'services')>Source IP → Destination IP → Service port</option>
+                            <option value="port_services" @selected($sankeyView === 'port_services')>Input port → Service port</option>
+                            @if(isset($availDims['DstAS']) || $sankeyView === 'as')
+                                <option value="as" @selected($sankeyView === 'as')>Source AS → Destination AS</option>
+                            @endif
+                            @if((isset($availDims['SrcCountry']) && isset($availDims['DstCountry'])) || $sankeyView === 'countries')
+                                <option value="countries" @selected($sankeyView === 'countries')>Source Country → Destination Country</option>
+                            @endif
                         </select>
                     </div>
                     @if($sankeyView === 'ports')

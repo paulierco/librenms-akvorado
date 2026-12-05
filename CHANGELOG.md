@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.10.0
+
+- Add **Rank by** (`limitType`: Average sustained, Peak burst `max`, Latest bucket `last`) on both the device Akvorado tab and Network-wide Top Talkers to surface short traffic bursts as well as sustained heavy hitters.
+- Expand auto-discovered dimensions from `/api/v0/console/configuration` (`SrcPort`, `Proto`, `EType`, `InIfName`, `OutIfName`, `InIfBoundary`, `OutIfBoundary`, `InIfConnectivity`, `OutIfConnectivity`, `NextHop`, `BGPNextHop`, `TCPFlags`, `ForwardingStatus`, `Dscp`), with schema-gated filter inputs and click-to-filter drill-downs.
+- Add three new Sankey diagram perspectives: **Input port → Service port**, **Source AS → Destination AS**, and **Source Country → Destination Country** (the latter two shown automatically when advertised).
+- Add an **Akvorado collector & advertised schema** card in **Flow diagnostics** displaying latest ingested flow liveness (`widget/flow-last`), configured `dimensions-limit`, and advertised dimensions; dynamically respect Akvorado's advertised `dimensions-limit` in exporter probes.
+- Add an opt-in **Advanced Akvorado filter** input (`AKVORADO_FLOW_ADVANCED_FILTER=true`, off by default) with live server-side validation (`/filter/validate`) and autocomplete (`/filter/complete`), always parenthesized inside the authorized exporter/port scope.
+
 ## v0.9.2
 
 - Switch **Top by `<dimension>`** and **Top conversations** cards to full-width layouts (eliminating the empty right half on Top Talkers and Conversations tabs).

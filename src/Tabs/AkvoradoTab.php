@@ -46,6 +46,7 @@ final class AkvoradoTab implements DeviceTab
             'compare' => $request->query('compare'), 'lag_members' => $request->query('lag_members'),
             'sankey_view' => $request->query('sankey_view'), 'sankey_paths' => $request->query('sankey_paths'),
             'metric' => $data['metric'] ?? null, 'dimension' => $data['dimension'] ?? null,
+            'limit_type' => $data['limitType'] ?? null,
         ] + ($data['focus'] ?? []);
 
         return $data + [
@@ -69,6 +70,7 @@ final class AkvoradoTab implements DeviceTab
         $minutes = FlowQuery::window(is_scalar($period) ? (int) $period : 60);
         $metric = FlowQuery::metric(is_string($request->query('metric')) ? $request->query('metric') : 'l3bps');
         $dimension = FlowQuery::dimension(is_string($request->query('dimension')) ? $request->query('dimension') : 'SrcAddr');
+        $limitType = FlowQuery::limitType(is_string($request->query('limit_type')) ? $request->query('limit_type') : 'avg');
         // Only narrow validated fields reach Akvorado; malformed user filters are rejected.
         try {
             $focus = FlowQuery::focus($request->query());
@@ -169,8 +171,14 @@ final class AkvoradoTab implements DeviceTab
             ];
         }
 
-        $dimensions = FlowQuery::dimensionOptions(app(AkvoradoClient::class)->investigationDimensions());
+        $client = app(AkvoradoClient::class);
+        $dimensions = FlowQuery::dimensionOptions($client->investigationDimensions());
         $layer2Options = FlowQuery::layer2Options($dimensions);
+        if (isset($focus['raw_filter'])) {
+            abort_unless(config('akvorado-flow.advanced_filter', false), 422, 'Advanced Akvorado filters are disabled.');
+            $validation = $client->validateFilter($focus['raw_filter']);
+            abort_unless($validation['valid'], 422, $validation['error'] ?? 'Invalid Akvorado filter expression.');
+        }
         abort_unless(isset($dimensions[$dimension])
             && array_diff_key($focus, FlowQuery::filterLabels($dimensions)) === [],
             422, 'The current Akvorado schema does not advertise this filter or grouping.');
@@ -183,10 +191,14 @@ final class AkvoradoTab implements DeviceTab
         // The selected Sankey preset is loaded on demand and allowlisted server-side.
         $showSankey = $request->query('section') === 'sankey';
         $sankeyView = FlowQuery::sankeyMode(is_string($request->query('sankey_view')) ? $request->query('sankey_view') : 'ports');
+        if (($sankeyView === 'as' && ! isset($dimensions['DstAS']))
+            || ($sankeyView === 'countries' && (! isset($dimensions['SrcCountry']) || ! isset($dimensions['DstCountry'])))) {
+            $sankeyView = 'ports';
+        }
         $panel = $traffic->panel(
             $device, $port, $minutes, $metric, $dimension, $focus, $bounds, $showSankey ? $sankeyView : null,
             $port !== null && $request->query('lag_members') === '1', $request->query('compare') === 'previous',
-            $csvReport
+            $csvReport, $limitType
         );
         if ($showSankey) {
             // Only authorized, visible ports may be targets of Sankey click-through.
@@ -215,6 +227,7 @@ final class AkvoradoTab implements DeviceTab
             'period' => $minutes,
             'metric' => $metric,
             'dimension' => $dimension,
+            'limitType' => $limitType,
             'dimensionOptions' => $dimensions,
             'layer2Options' => $layer2Options,
             'focus' => $focus, 'bounds' => $bounds,

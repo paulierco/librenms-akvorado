@@ -16,17 +16,46 @@ final class FlowQuery
 
     private const BASE_DIMENSIONS = ['SrcAddr' => 'Source IP', 'DstAddr' => 'Destination IP', 'DstPort' => 'Destination port', 'SrcAS' => 'Source AS'];
     private const OPTIONAL_DIMENSIONS = [
+        'SrcPort' => 'Source port',
+        'Proto' => 'Protocol',
+        'EType' => 'EtherType (IPv4 / IPv6)',
+        'InIfName' => 'Input interface',
+        'OutIfName' => 'Output interface',
         'DstAS' => 'Destination AS',
-        'SrcCountry' => 'Source country', 'DstCountry' => 'Destination country',
-        'SrcNetPrefix' => 'Reported source prefix', 'DstNetPrefix' => 'Reported destination prefix',
-        'SrcVlan' => 'Source VLAN', 'DstVlan' => 'Destination VLAN',
-        'SrcMAC' => 'Source MAC', 'DstMAC' => 'Destination MAC',
+        'SrcCountry' => 'Source country',
+        'DstCountry' => 'Destination country',
+        'InIfBoundary' => 'Ingress boundary',
+        'OutIfBoundary' => 'Egress boundary',
+        'InIfConnectivity' => 'Ingress connectivity',
+        'OutIfConnectivity' => 'Egress connectivity',
+        'NextHop' => 'Next hop',
+        'BGPNextHop' => 'BGP next hop',
+        'TCPFlags' => 'TCP flags',
+        'ForwardingStatus' => 'Forwarding status',
+        'Dscp' => 'QoS / DSCP',
+        'SrcNetPrefix' => 'Reported source prefix',
+        'DstNetPrefix' => 'Reported destination prefix',
+        'SrcVlan' => 'Source VLAN',
+        'DstVlan' => 'Destination VLAN',
+        'SrcMAC' => 'Source MAC',
+        'DstMAC' => 'Destination MAC',
     ];
     private const L2_FIELDS = ['src_vlan' => 'SrcVlan', 'dst_vlan' => 'DstVlan', 'src_mac' => 'SrcMAC', 'dst_mac' => 'DstMAC'];
     private const OPTIONAL_ENRICHMENT_FIELDS = [
+        'src_port' => ['dimension' => 'SrcPort', 'label' => 'Src port'],
+        'etype' => ['dimension' => 'EType', 'label' => 'EtherType'],
         'dst_as' => ['dimension' => 'DstAS', 'label' => 'Destination AS'],
         'src_country' => ['dimension' => 'SrcCountry', 'label' => 'Source country'],
         'dst_country' => ['dimension' => 'DstCountry', 'label' => 'Destination country'],
+        'in_boundary' => ['dimension' => 'InIfBoundary', 'label' => 'Ingress boundary'],
+        'out_boundary' => ['dimension' => 'OutIfBoundary', 'label' => 'Egress boundary'],
+        'next_hop' => ['dimension' => 'NextHop', 'label' => 'Next hop'],
+        'dscp' => ['dimension' => 'Dscp', 'label' => 'DSCP'],
+    ];
+    private const LIMIT_TYPES = [
+        'avg' => 'Average (sustained)',
+        'max' => 'Peak burst (max)',
+        'last' => 'Latest bucket',
     ];
 
     public static function filter(string $ip, string|array|null $interfaceName = null, string $direction = 'both', array $focus = []): string
@@ -81,7 +110,7 @@ final class FlowQuery
         return $quoted;
     }
 
-    /** Validate the only user-controlled traffic filters we support; never accept raw expressions. */
+    /** Validate user-controlled traffic filters; raw_filter is only allowed when explicitly enabled and server-validated. */
     public static function focus(array $input): array
     {
         $result = [];
@@ -93,7 +122,14 @@ final class FlowQuery
             }
             $result[$field] = $address;
         }
-        foreach (['dst_port' => 65535, 'exclude_port' => 65535, 'proto' => 255, 'src_vlan' => 4094, 'dst_vlan' => 4094] as $field => $max) {
+        if (isset($input['next_hop']) && $input['next_hop'] !== '') {
+            $nh = $input['next_hop'];
+            if (! is_string($nh) || ! filter_var(trim($nh), FILTER_VALIDATE_IP)) {
+                throw new InvalidArgumentException('Invalid next_hop IP address');
+            }
+            $result['next_hop'] = trim($nh);
+        }
+        foreach (['src_port' => 65535, 'dst_port' => 65535, 'exclude_port' => 65535, 'proto' => 255, 'dscp' => 63, 'src_vlan' => 4094, 'dst_vlan' => 4094] as $field => $max) {
             $value = $input[$field] ?? null;
             if ($value === null || $value === '') { continue; }
             if (! is_string($value) && ! is_int($value)) { throw new InvalidArgumentException('Invalid numeric filter'); }
@@ -103,6 +139,27 @@ final class FlowQuery
                 throw new InvalidArgumentException('Invalid numeric filter');
             }
             $result[$field] = (string) (int) $value;
+        }
+        if (isset($input['etype']) && $input['etype'] !== '') {
+            $et = is_scalar($input['etype']) ? strtolower(trim((string) $input['etype'])) : '';
+            $mapped = match ($et) {
+                'ipv4', '2048', '0x0800' => 'IPv4',
+                'ipv6', '34525', '0x86dd' => 'IPv6',
+                default => null,
+            };
+            if ($mapped === null) {
+                throw new InvalidArgumentException('Invalid EtherType filter');
+            }
+            $result['etype'] = $mapped;
+        }
+        foreach (['in_boundary', 'out_boundary'] as $field) {
+            $value = $input[$field] ?? null;
+            if ($value === null || $value === '') { continue; }
+            $val = is_string($value) ? strtolower(trim($value)) : '';
+            if (! in_array($val, ['external', 'internal', 'undefined'], true)) {
+                throw new InvalidArgumentException('Invalid interface boundary filter');
+            }
+            $result[$field] = $val;
         }
         foreach (['src_as', 'dst_as'] as $field) {
             $value = $input[$field] ?? null;
@@ -136,6 +193,19 @@ final class FlowQuery
                 $result['hide_non_ip'] = '1';
             } elseif ($raw !== null && $raw !== '' && $raw !== '0' && $raw !== 0 && $raw !== false) {
                 throw new InvalidArgumentException('Invalid hide_non_ip flag');
+            }
+        }
+        if (isset($input['raw_filter']) && $input['raw_filter'] !== '') {
+            $expr = $input['raw_filter'];
+            if (! is_string($expr)) {
+                throw new InvalidArgumentException('Invalid advanced filter');
+            }
+            $expr = trim($expr);
+            if ($expr !== '') {
+                if (strlen($expr) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expr)) {
+                    throw new InvalidArgumentException('Invalid advanced filter');
+                }
+                $result['raw_filter'] = $expr;
             }
         }
         return $result;
@@ -175,7 +245,12 @@ final class FlowQuery
         if (isset($safe['host'])) {
             $parts[] = '(SrcAddr = '.$safe['host'].' OR DstAddr = '.$safe['host'].')';
         }
-        foreach (['src' => 'SrcAddr', 'dst' => 'DstAddr', 'dst_port' => 'DstPort', 'proto' => 'Proto', 'src_as' => 'SrcAS', 'dst_as' => 'DstAS'] + self::L2_FIELDS as $key => $column) {
+        foreach ([
+            'src' => 'SrcAddr', 'dst' => 'DstAddr', 'src_port' => 'SrcPort', 'dst_port' => 'DstPort',
+            'proto' => 'Proto', 'etype' => 'EType', 'src_as' => 'SrcAS', 'dst_as' => 'DstAS',
+            'in_boundary' => 'InIfBoundary', 'out_boundary' => 'OutIfBoundary',
+            'next_hop' => 'NextHop', 'dscp' => 'Dscp',
+        ] + self::L2_FIELDS as $key => $column) {
             if (isset($safe[$key])) { $parts[] = $column.' = '.$safe[$key]; }
         }
         foreach (['src_country' => 'SrcCountry', 'dst_country' => 'DstCountry'] as $key => $column) {
@@ -189,6 +264,10 @@ final class FlowQuery
         }
         if (isset($safe['hide_non_ip'])) {
             $parts[] = '(SrcAddr != :: AND DstAddr != ::)';
+        }
+        if (isset($safe['raw_filter'])) {
+            // Always parenthesize so OR expressions inside raw_filter cannot escape ExporterAddress scope.
+            $parts[] = '('.$safe['raw_filter'].')';
         }
         return $parts;
     }
@@ -245,6 +324,18 @@ final class FlowQuery
         return in_array($metric, ['l3bps', 'l2bps', 'pps', 'bytes'], true) ? $metric : 'l3bps';
     }
 
+    /** Akvorado ranking mode for top-N selection: sustained average, peak burst, or latest bucket. */
+    public static function limitType(string $value): string
+    {
+        return isset(self::LIMIT_TYPES[$value]) ? $value : 'avg';
+    }
+
+    /** @return array<string,string> */
+    public static function limitTypeOptions(): array
+    {
+        return self::LIMIT_TYPES;
+    }
+
     public static function dimension(string $dimension): string
     {
         return isset(self::BASE_DIMENSIONS[$dimension]) || isset(self::OPTIONAL_DIMENSIONS[$dimension]) ? $dimension : 'SrcAddr';
@@ -282,7 +373,7 @@ final class FlowQuery
             'host' => 'Host', 'src' => 'Source', 'dst' => 'Destination',
             'dst_port' => 'Dst port', 'proto' => 'Protocol', 'src_as' => 'Source AS',
             'exclude_host' => 'Exclude host', 'exclude_port' => 'Exclude dst port',
-            'hide_non_ip' => 'Hide non-IP (::)',
+            'hide_non_ip' => 'Hide non-IP (::)', 'raw_filter' => 'Advanced filter',
         ] + $optional + self::layer2Options($dims);
     }
 
@@ -305,8 +396,18 @@ final class FlowQuery
             }
             return [];
         }
-        $fields = ['SrcAddr' => 'src', 'DstAddr' => 'dst', 'DstPort' => 'dst_port', 'SrcNetPrefix' => 'src', 'DstNetPrefix' => 'dst']
-            + array_flip(self::L2_FIELDS);
+        if ($dimension === 'Proto') {
+            $protoMap = ['tcp' => '6', 'udp' => '17', 'icmp' => '1', 'icmpv6' => '58', 'gre' => '47', 'esp' => '50'];
+            $low = strtolower($trimmed);
+            if (isset($protoMap[$low])) {
+                return ['proto' => $protoMap[$low]];
+            }
+        }
+        $fields = [
+            'SrcAddr' => 'src', 'DstAddr' => 'dst', 'SrcPort' => 'src_port', 'DstPort' => 'dst_port',
+            'Proto' => 'proto', 'EType' => 'etype', 'InIfBoundary' => 'in_boundary', 'OutIfBoundary' => 'out_boundary',
+            'NextHop' => 'next_hop', 'Dscp' => 'dscp', 'SrcNetPrefix' => 'src', 'DstNetPrefix' => 'dst',
+        ] + array_flip(self::L2_FIELDS);
         if (! isset($fields[$dimension])
             || (in_array($dimension, ['SrcNetPrefix', 'DstNetPrefix'], true) && ! str_contains($trimmed, '/'))) {
             return [];
@@ -327,8 +428,11 @@ final class FlowQuery
     /** True when a dimension supports click-to-filter drilling in Top talkers. */
     public static function supportsRankingFilter(string $dimension): bool
     {
-        return in_array($dimension, ['SrcAddr', 'DstAddr', 'DstPort', 'SrcAS', 'DstAS', 'SrcCountry', 'DstCountry', 'SrcNetPrefix', 'DstNetPrefix'], true)
-            || in_array($dimension, self::L2_FIELDS, true);
+        return in_array($dimension, [
+            'SrcAddr', 'DstAddr', 'SrcPort', 'DstPort', 'Proto', 'EType',
+            'SrcAS', 'DstAS', 'SrcCountry', 'DstCountry', 'InIfBoundary', 'OutIfBoundary',
+            'NextHop', 'Dscp', 'SrcNetPrefix', 'DstNetPrefix',
+        ], true) || in_array($dimension, self::L2_FIELDS, true);
     }
 
     /**
@@ -365,7 +469,7 @@ final class FlowQuery
      * @param list<string> $exporterIps
      * @return array<string,mixed>
      */
-    public static function globalLine(array $exporterIps, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', ?string $dimension = null, int $limit = 15, array $focus = []): array
+    public static function globalLine(array $exporterIps, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', ?string $dimension = null, int $limit = 15, array $focus = [], string $limitType = 'avg'): array
     {
         $units = self::metric($units);
         $apiUnit = $units === 'bytes' ? 'l3bps' : $units;
@@ -382,7 +486,7 @@ final class FlowQuery
             'end' => $now->format('Y-m-d\TH:i:s\Z'),
             'dimensions' => $dims,
             'limit' => $dims === [] ? 1 : max(1, min(25, $limit)),
-            'limitType' => 'avg',
+            'limitType' => self::limitType($limitType),
             'filter' => self::multiExporterFilter($exporterIps, $focus),
             'units' => $apiUnit,
             'points' => 60,
@@ -395,7 +499,7 @@ final class FlowQuery
      * @param list<string> $exporterIps
      * @return array<string,mixed>
      */
-    public static function globalConversations(array $exporterIps, int $minutes, \DateTimeImmutable $now, int $limit = 20, array $focus = []): array
+    public static function globalConversations(array $exporterIps, int $minutes, \DateTimeImmutable $now, int $limit = 20, array $focus = [], string $limitType = 'avg'): array
     {
         $now = $now->setTimezone(new \DateTimeZone('UTC'));
 
@@ -404,7 +508,7 @@ final class FlowQuery
             'end' => $now->format('Y-m-d\TH:i:s\Z'),
             'dimensions' => ['SrcAddr', 'DstAddr'],
             'limit' => max(1, min(30, $limit)),
-            'limitType' => 'avg',
+            'limitType' => self::limitType($limitType),
             'filter' => self::multiExporterFilter($exporterIps, $focus),
             'units' => 'l3bps',
             'bidirectional' => false,
@@ -412,12 +516,12 @@ final class FlowQuery
     }
 
     /** @return array<string,mixed> */
-    public static function line(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', string $direction = 'both', ?string $dimension = null, int $limit = 10, array $focus = [], ?\DateTimeImmutable $start = null): array
+    public static function line(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', string $direction = 'both', ?string $dimension = null, int $limit = 10, array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg'): array
     {
         $units = self::metric($units);
         $apiUnit = $units === 'bytes' ? 'l3bps' : $units;
         $dims = $dimension !== null ? [self::dimension($dimension)] : [];
-        return array_replace(self::common($ip, $interfaceName, $minutes, $now, $direction, $focus, $start), [
+        return array_replace(self::common($ip, $interfaceName, $minutes, $now, $direction, $focus, $start, $limitType), [
             'units' => $apiUnit, 'points' => 100, 'bidirectional' => false,
             'dimensions' => $dims, 'limit' => $dims === [] ? 1 : max(1, min(20, $limit)),
         ]);
@@ -450,23 +554,26 @@ final class FlowQuery
         return match ($preset) {
             'ports' => ['InIfName', 'OutIfName'],
             'services' => ['SrcAddr', 'DstAddr', 'DstPort'],
+            'port_services' => ['InIfName', 'DstPort'],
+            'as' => ['SrcAS', 'DstAS'],
+            'countries' => ['SrcCountry', 'DstCountry'],
             default => ['SrcAddr', 'DstAddr'],
         };
     }
 
     public static function sankeyMode(string $value): string
     {
-        return in_array($value, ['ports', 'ips', 'services'], true) ? $value : 'ports';
+        return in_array($value, ['ports', 'ips', 'services', 'port_services', 'as', 'countries'], true) ? $value : 'ports';
     }
 
     /** @return array<string,mixed> */
-    public static function sankey(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, array $dimensions, int $limit = 16, array $focus = [], ?\DateTimeImmutable $start = null): array
+    public static function sankey(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, array $dimensions, int $limit = 16, array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg'): array
     {
-        $allowed = ['SrcAddr', 'DstAddr', 'SrcPort', 'DstPort', 'Proto', 'InIfName', 'OutIfName'];
+        $allowed = ['SrcAddr', 'DstAddr', 'SrcPort', 'DstPort', 'Proto', 'InIfName', 'OutIfName', 'SrcAS', 'DstAS', 'SrcCountry', 'DstCountry'];
         if (count($dimensions) < 2 || count($dimensions) > 4 || array_diff($dimensions, $allowed) !== []) {
             throw new InvalidArgumentException('Invalid dimensions');
         }
-        return array_replace(self::common($ip, $interfaceName, $minutes, $now, 'both', $focus, $start), [
+        return array_replace(self::common($ip, $interfaceName, $minutes, $now, 'both', $focus, $start, $limitType), [
             'dimensions' => array_values($dimensions), 'limit' => max(1, min(30, $limit)),
             'bidirectional' => false,
         ]);
@@ -523,13 +630,13 @@ final class FlowQuery
         return $base;
     }
 
-    private static function common(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $direction = 'both', array $focus = [], ?\DateTimeImmutable $start = null): array
+    private static function common(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $direction = 'both', array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg'): array
     {
         $now = $now->setTimezone(new \DateTimeZone('UTC'));
         return [
             'start' => ($start ?? $now->modify('-'.self::window($minutes).' minutes'))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z'),
             'end' => $now->format('Y-m-d\TH:i:s\Z'),
-            'dimensions' => [], 'limit' => 1, 'limitType' => 'avg',
+            'dimensions' => [], 'limit' => 1, 'limitType' => self::limitType($limitType),
             'filter' => self::filter($ip, $interfaceName, $direction, $focus), 'units' => 'l3bps',
         ];
     }

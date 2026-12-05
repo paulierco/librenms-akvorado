@@ -39,6 +39,10 @@ return [
     'ptr_lookup' => (bool) env('AKVORADO_FLOW_PTR_LOOKUP', false),
     'ptr_cache_seconds' => (int) env('AKVORADO_FLOW_PTR_CACHE_SECONDS', 3600),
     'ptr_max_per_request' => (int) env('AKVORADO_FLOW_PTR_MAX_PER_REQUEST', 20),
+    // Opt-in advanced Akvorado filter expression input (off by default). When enabled,
+    // user expressions are validated via Akvorado's /filter/validate endpoint and always
+    // parenthesized inside the authorized ExporterAddress (and selected port) scope.
+    'advanced_filter' => (bool) env('AKVORADO_FLOW_ADVANCED_FILTER', false),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection
     // exists in this plugin: a mapping written by an ad-hoc CLI run must never be presented
     // as current fact, so there is no persisted discovery file to expire or trust.

@@ -41,7 +41,16 @@ final class FlowDiagnostics
             }
         }
 
-        return ['exporter' => $exporter, 'start' => $query['start'], 'end' => $query['end']] + $result;
+        $collector = [
+            'config' => method_exists($this->client, 'consoleConfiguration')
+                ? $this->client->consoleConfiguration()
+                : ['ok' => false, 'dimensions' => [], 'dimensionsLimit' => 50],
+            'lastFlow' => method_exists($this->client, 'latestFlowInfo')
+                ? $this->client->latestFlowInfo()
+                : ['ok' => false, 'timestamp' => null],
+        ];
+
+        return ['exporter' => $exporter, 'start' => $query['start'], 'end' => $query['end'], 'collector' => $collector] + $result;
     }
 
     private function measure(array $query): array

@@ -4,7 +4,7 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
     $queryBuilder = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::class;
-    $baseParams = ['period' => $period, 'metric' => $metric, 'dimension' => $dimension] + $focus;
+    $baseParams = ['period' => $period, 'metric' => $metric, 'dimension' => $dimension] + (($limitType ?? 'avg') !== 'avg' ? ['limit_type' => $limitType] : []) + $focus;
     $globalUrl = static function (array $change) use ($baseParams): string {
         $q = array_merge($baseParams, $change);
         foreach ($q as $k => $v) {
@@ -97,6 +97,14 @@
                     <select id="akv-g-metric" name="metric" class="form-control input-sm">
                         @foreach(['l3bps' => 'L3 bits/s', 'l2bps' => 'L2 bits/s', 'pps' => 'Packets/s'] as $val => $label)
                             <option value="{{ $val }}" @selected($metric === $val)>{{ $label }}</option>
+                        @endforeach
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="akv-g-limittype" style="display:block;font-size:11px">Rank by</label>
+                    <select id="akv-g-limittype" name="limit_type" class="form-control input-sm">
+                        @foreach($queryBuilder::limitTypeOptions() as $val => $label)
+                            <option value="{{ $val }}" @selected(($limitType ?? 'avg') === $val)>{{ $label }}</option>
                         @endforeach
                     </select>
                 </div>

@@ -66,10 +66,11 @@ final class GlobalTrafficService
      * @param array<string,string> $focus
      * @return array<string,mixed>
      */
-    public function summary(User $viewer, int $minutes, string $metric, string $dimension, array $focus): array
+    public function summary(User $viewer, int $minutes, string $metric, string $dimension, array $focus, string $limitType = 'avg'): array
     {
         $minutes = FlowQuery::window($minutes);
         $metric = in_array($metric, ['l3bps', 'l2bps', 'pps'], true) ? $metric : 'l3bps';
+        $limitType = FlowQuery::limitType($limitType);
 
         $mapped = [];
         $devices = Device::query()
@@ -128,21 +129,22 @@ final class GlobalTrafficService
         $filterExpression = FlowQuery::multiExporterFilter($exporterIps, $focus);
 
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v090-global:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0100-global:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,
             'dimension' => $dimension,
+            'limitType' => $limitType,
             'filter' => $filterExpression,
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus): array {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType): array {
                 $requests = [
-                    'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, 15, $focus)],
-                    'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', 15, $focus)],
-                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', 12, $focus)],
-                    'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, 20, $focus)],
+                    'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, 15, $focus, $limitType)],
+                    'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', 15, $focus, $limitType)],
+                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', 12, $focus, $limitType)],
+                    'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, 20, $focus, $limitType)],
                 ];
                 $responses = $this->client->postPool($requests);
                 $out = [];
