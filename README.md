@@ -21,31 +21,25 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 ## Screenshots
 
 ### Traffic & charts
-![Traffic and charts overview](docs/screenshots/traffic-charts.png)
+![Traffic and charts overview](docs/screenshots/traffic-charts.jpg)
 
-### Communications map (Sankey)
-![Communications map Sankey diagram](docs/screenshots/communications-map.png)
+### Network-wide Top Talkers
+![Network-wide Top Talkers](docs/screenshots/network-top-talkers.jpg)
 
 ### Traffic heatmap
 ![Hourly traffic heatmap](docs/screenshots/traffic-heatmap.png)
 
 <details>
-<summary>More views: Top talkers, Conversations, Port visibility, Flow diagnostics, and Exporter inventory</summary>
-
-#### Top talkers
-![Top talkers](docs/screenshots/top-talkers.png)
-
-#### Conversations & conversation explorer
-![Conversations](docs/screenshots/conversations.png)
+<summary>More views: Port visibility, Side-by-side port comparison, and Flow diagnostics</summary>
 
 #### Port visibility
-![Port visibility](docs/screenshots/port-visibility.png)
+![Port visibility](docs/screenshots/port-visibility.jpg)
 
-#### Flow diagnostics & exporter health history
-![Flow diagnostics](docs/screenshots/flow-diagnostics.png)
+#### Side-by-side port comparison
+![Side-by-side port comparison](docs/screenshots/port-comparison.jpg)
 
-#### Exporter inventory
-![Exporter inventory](docs/screenshots/exporter-inventory.png)
+#### Flow diagnostics & collector schema
+![Flow diagnostics and collector schema](docs/screenshots/flow-diagnostics.jpg)
 
 </details>
 
