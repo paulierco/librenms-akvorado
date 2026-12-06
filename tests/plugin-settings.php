@@ -97,12 +97,17 @@ ok($lab['url'] === 'http://192.0.2.10:8080' && $lab['allow_http'] === true,
 $provider = (string) file_get_contents(__DIR__.'/../src/AkvoradoFlowServiceProvider.php');
 $routes = (string) file_get_contents(__DIR__.'/../routes/web.php');
 $ctrl = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/AkvoradoSettingsController.php');
+$settingsHook = (string) file_get_contents(__DIR__.'/../src/Hooks/AkvoradoSettings.php');
+$settingsMenuHook = (string) file_get_contents(__DIR__.'/../src/Hooks/AkvoradoSettingsMenu.php');
 $view = (string) file_get_contents(__DIR__.'/../resources/views/hooks/settings.blade.php');
 $menuView = (string) file_get_contents(__DIR__.'/../resources/views/hooks/menu-settings.blade.php');
 
 ok(str_contains($provider, 'AkvoradoSettings::class') && str_contains($provider, 'AkvoradoSettingsMenu::class')
     && str_contains($provider, 'PluginSettings::merge'),
     'ServiceProvider registers SettingsHook, SettingsMenu, and merges stored settings on boot');
+ok(str_contains($settingsHook, "Gate::allows('plugin.admin')") && str_contains($settingsMenuHook, "Gate::allows('plugin.admin')")
+    && ! str_contains($settingsHook, '$user->can(') && ! str_contains($settingsMenuHook, '$user->can('),
+    'SettingsHook and SettingsMenu authorize via Gate::allows(plugin.admin) rather than container-resolved empty User');
 ok(str_contains($routes, 'akvorado.settings.update') && str_contains($routes, 'akvorado.settings.reset')
     && str_contains($routes, 'akvorado.settings.test'),
     'settings update, reset, and test routes registered');

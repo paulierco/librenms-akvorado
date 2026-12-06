@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.1
+
+- Fix **Akvorado — Settings** menu item and Plugin Admin settings page not appearing for admins: LibreNMS's `PluginManager::call()` injects an empty `App\Models\User` into `authorize(User $user)` when called without explicit user args, so `AkvoradoSettings` and `AkvoradoSettingsMenu` now check `Gate::allows('plugin.admin')` against the authenticated user.
+
 ## v0.12.0
 
 - Add a native LibreNMS **Akvorado Settings** UI (**Overview → Plugins → Akvorado — Settings** and **Plugin Admin → Settings**, restricted to `plugin.admin` users) so all `.env` options (Console URL, bearer token, exporter map JSON, auto-match IP, timeouts/cache, PTR lookups, advanced filter, metadata bridge, and UI toggles) can be configured directly from the web UI.
