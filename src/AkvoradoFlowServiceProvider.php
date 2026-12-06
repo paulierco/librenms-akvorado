@@ -10,12 +10,16 @@ use LibreNMS\Plugins\AkvoradoFlow\Tabs\AkvoradoTab;
 use LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
+use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoGlobalMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoInventoryMenu;
+use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoSettings;
+use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoSettingsMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\DeviceOverview;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\PortTab;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\PortTabMenu;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 
 final class AkvoradoFlowServiceProvider extends ServiceProvider
 {
@@ -28,6 +32,20 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
 
     public function boot(PluginManagerInterface $plugins): void
     {
+        // Merge UI-managed plugin settings (from LibreNMS plugins table) over .env defaults
+        // before evaluating device_tab / overview_panel / route visibility.
+        try {
+            if ($plugins->pluginEnabled(self::NAME)) {
+                $stored = $plugins->getSettings(self::NAME);
+                if (is_array($stored) && $stored !== []) {
+                    $base = (array) $this->app['config']->get(self::NAME, []);
+                    $this->app['config']->set(self::NAME, PluginSettings::merge($base, $stored));
+                }
+            }
+        } catch (\Throwable) {
+            // Ignore DB unavailability during early CLI/install/migration phases; fall back to .env.
+        }
+
         $this->loadViewsFrom(__DIR__.'/../resources/views', self::NAME);
 
         // LibreNMS DeviceController resolves un-namespaced device.tabs.{slug} views.
@@ -56,10 +74,16 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             $plugins->publishHook(self::NAME, \App\Plugins\Hooks\PortTabHook::class, PortTabMenu::class);
         }
 
-        // Top-bar Plugins menu entries for network-wide views.
+        // Top-bar Plugins menu entries for network-wide views and admin settings.
         if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInventoryMenu::class);
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoSettingsMenu::class);
+        }
+
+        // Native LibreNMS Plugin Admin settings page (Overview -> Plugins -> Plugin Admin -> Settings).
+        if (class_exists(\App\Plugins\Hooks\SettingsHook::class) && interface_exists(SettingsHook::class)) {
+            $plugins->publishHook(self::NAME, SettingsHook::class, AkvoradoSettings::class);
         }
     }
     /**

@@ -41,6 +41,13 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('akvorado.filter.validate');
     Route::post('/plugin/akvorado/filter/complete', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoFilterAssistController::class, 'completeFilter'])
         ->name('akvorado.filter.complete');
+    // Admin-only UI settings persistence & connection test (backed by LibreNMS plugins.settings).
+    Route::post('/plugin/akvorado/settings', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'update'])
+        ->name('akvorado.settings.update');
+    Route::post('/plugin/akvorado/settings/reset', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'reset'])
+        ->name('akvorado.settings.reset');
+    Route::post('/plugin/akvorado/settings/test', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'test'])
+        ->name('akvorado.settings.test');
 });
 // LibreNMS -> Akvorado metadata feed. Uses LibreNMS's `api` middleware group, which carries
 // `auth:sanctum` (bearer token) plus JSON enforcement, so no anonymous caller can read it.

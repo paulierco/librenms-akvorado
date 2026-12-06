@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.12.0
+
+- Add a native LibreNMS **Akvorado Settings** UI (**Overview → Plugins → Akvorado — Settings** and **Plugin Admin → Settings**, restricted to `plugin.admin` users) so all `.env` options (Console URL, bearer token, exporter map JSON, auto-match IP, timeouts/cache, PTR lookups, advanced filter, metadata bridge, and UI toggles) can be configured directly from the web UI.
+- Saved UI settings are stored in LibreNMS's `plugins` table, take effect immediately without running `config:clear`, and override `.env` values while unset fields seamlessly inherit from `.env`.
+- Include secret-safe bearer token handling (never echoed into HTML; leave blank to keep or check to clear), strict URL & JSON exporter map validation, a live **Test saved connection** button, and a one-click **Reset to `.env` defaults** action.
+
 ## v0.11.0
 
 - Add **Flows/s (`fps`)** metric support (`units: "fps"`) across the device Akvorado tab, Network-wide Top Talkers, and canvas charts (`fps` / `kfps` / `Mfps`).

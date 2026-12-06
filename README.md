@@ -51,7 +51,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.11.0
+./lnms plugin:add community/librenms-akvorado 0.12.0
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -65,12 +65,12 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.11.0
+./lnms plugin:add community/librenms-akvorado 0.12.0
 php artisan view:clear
 php artisan config:clear
 ~~~
 
-Enable **akvorado-flow** in the LibreNMS plugin settings. Set the Console URL and map devices using the exporter addresses Akvorado receives. Example LibreNMS .env configuration:
+Enable **akvorado-flow** in the LibreNMS plugin settings (**Overview → Plugins → Plugin Admin**). You can configure all plugin options directly in the web UI under **Overview → Plugins → Akvorado — Settings** (admin-only, takes effect immediately and overrides `.env`), or via LibreNMS `.env`:
 
 ~~~dotenv
 AKVORADO_FLOW_URL=https://akvorado.example.net

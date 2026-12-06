@@ -1,0 +1,256 @@
+@php
+    $val = static function (string $key, mixed $fallback = '') use ($effective) {
+        return old('settings.'.$key, $effective[$key] ?? $fallback);
+    };
+    $checked = static function (string $key, bool $fallback = false) use ($effective): bool {
+        $old = old('settings.'.$key);
+        if ($old !== null) {
+            return in_array(strtolower((string) $old), ['1', 'true', 'yes', 'on'], true);
+        }
+        return (bool) ($effective[$key] ?? $fallback);
+    };
+@endphp
+<div class="container-fluid" style="max-width:1040px;margin:18px auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+            <h3 style="margin:0">Akvorado Flow — Plugin Settings</h3>
+            <p class="text-muted" style="margin:4px 0 0">
+                Settings saved here are stored in the LibreNMS database and override <code>.env</code> values immediately (no <code>config:clear</code> needed).
+                @if(!empty($hasStoredOverrides))
+                    <span class="label label-info">UI overrides active</span>
+                @else
+                    <span class="label label-default">Using .env defaults</span>
+                @endif
+            </p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+            @if(!empty($effective['url']))
+                <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-sm"><i class="fa fa-area-chart"></i> Top Talkers</a>
+                <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-sm"><i class="fa fa-list-alt"></i> Exporter Inventory</a>
+            @endif
+        </div>
+    </div>
+
+    @if(session('akv_settings_saved'))
+        <div class="alert alert-success">{{ session('akv_settings_saved') }}</div>
+    @endif
+    @if(session('akv_settings_error'))
+        <div class="alert alert-danger">{{ session('akv_settings_error') }}</div>
+    @endif
+
+    <form method="POST" action="{{ route('akvorado.settings.update') }}">
+        @csrf
+
+        <div class="panel panel-default">
+            <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <strong>Connection &amp; Exporter Mapping</strong>
+                <button type="button" class="btn btn-default btn-xs" id="akv-test-conn"
+                        data-url="{{ route('akvorado.settings.test') }}"
+                        data-csrf="{{ csrf_token() }}">
+                    <i class="fa fa-plug"></i> Test saved connection
+                </button>
+            </div>
+            <div class="panel-body">
+                <div id="akv-test-result" class="alert" style="display:none;margin-bottom:14px"></div>
+
+                <div class="form-group">
+                    <label for="akv-set-url">Akvorado Console URL <small class="text-muted"><code>AKVORADO_FLOW_URL</code></small></label>
+                    <input id="akv-set-url" type="url" class="form-control" name="settings[url]"
+                           placeholder="https://akvorado.example.net"
+                           value="{{ $val('url', '') }}" />
+                    <p class="help-block">Server-side base URL of the Akvorado Console API (no trailing slash). Must use HTTPS unless plain HTTP is enabled below.</p>
+                </div>
+
+                <div class="form-group">
+                    <label for="akv-set-token">Bearer Token (optional) <small class="text-muted"><code>AKVORADO_FLOW_TOKEN</code></small></label>
+                    <input id="akv-set-token" type="password" class="form-control" name="settings[bearer_token]" autocomplete="new-password"
+                           placeholder="{{ !empty($hasStoredToken) ? 'Saved token present — leave blank to keep' : (!empty($hasEnvToken) ? 'Inherited from .env — enter a value to override' : 'Leave empty if Console needs no bearer token') }}" />
+                    @if(!empty($hasStoredToken))
+                        <div class="checkbox" style="margin-top:6px">
+                            <label><input type="checkbox" name="settings[clear_bearer_token]" value="1"> Clear saved UI token</label>
+                        </div>
+                    @endif
+                </div>
+
+                <div class="row">
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[allow_http]" value="0">
+                                <input type="checkbox" name="settings[allow_http]" value="1" @checked($checked('allow_http', false))>
+                                Allow plain HTTP (lab only) <small class="text-muted"><code>AKVORADO_FLOW_ALLOW_HTTP</code></small>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[auto_match_management_ip]" value="0">
+                                <input type="checkbox" name="settings[auto_match_management_ip]" value="1" @checked($checked('auto_match_management_ip', false))>
+                                Auto-match LibreNMS management IP <small class="text-muted"><code>AKVORADO_FLOW_AUTO_MATCH_IP</code></small>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="form-group" style="margin-top:10px">
+                    <label for="akv-set-map">Explicit Exporter Map (JSON) <small class="text-muted"><code>AKVORADO_FLOW_EXPORTER_MAP</code></small></label>
+                    <textarea id="akv-set-map" class="form-control" name="settings[exporter_map]" rows="3" style="font-family:monospace;font-size:12px"
+                              placeholder='{"123":"192.0.2.10","switch01.example.net":"192.0.2.20"}'>{{ $val('exporter_map', '{}') }}</textarea>
+                    <p class="help-block">JSON object mapping LibreNMS device IDs or hostnames to the exporter source IP Akvorado receives.</p>
+                </div>
+
+                <div class="row">
+                    <div class="col-sm-6">
+                        <div class="form-group">
+                            <label for="akv-set-timeout">API Timeout (seconds, 1–60) <small class="text-muted"><code>AKVORADO_FLOW_TIMEOUT_SECONDS</code></small></label>
+                            <input id="akv-set-timeout" type="number" min="1" max="60" class="form-control" name="settings[timeout_seconds]" value="{{ $val('timeout_seconds', 7) }}" />
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <div class="form-group">
+                            <label for="akv-set-cache">Query Cache TTL (seconds, 0–3600) <small class="text-muted"><code>AKVORADO_FLOW_CACHE_SECONDS</code></small></label>
+                            <input id="akv-set-cache" type="number" min="0" max="3600" class="form-control" name="settings[cache_seconds]" value="{{ $val('cache_seconds', 60) }}" />
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>UI &amp; Navigation</strong></div>
+            <div class="panel-body">
+                <div class="row">
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[device_tab]" value="0">
+                                <input type="checkbox" name="settings[device_tab]" value="1" @checked($checked('device_tab', true))>
+                                Register Akvorado Device Tab <small class="text-muted"><code>AKVORADO_FLOW_DEVICE_TAB</code></small>
+                            </label>
+                        </div>
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[overview_panel]" value="0">
+                                <input type="checkbox" name="settings[overview_panel]" value="1" @checked($checked('overview_panel', false))>
+                                Show inline Device Overview panel <small class="text-muted"><code>AKVORADO_FLOW_OVERVIEW_PANEL</code></small>
+                            </label>
+                        </div>
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[show_direct_link]" value="0">
+                                <input type="checkbox" name="settings[show_direct_link]" value="1" @checked($checked('show_direct_link', false))>
+                                Show "Open in Akvorado" button <small class="text-muted"><code>AKVORADO_FLOW_SHOW_LINK</code></small>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[inventory_enabled]" value="0">
+                                <input type="checkbox" name="settings[inventory_enabled]" value="1" @checked($checked('inventory_enabled', true))>
+                                Enable Exporter Inventory &amp; Network Top Talkers <small class="text-muted"><code>AKVORADO_FLOW_INVENTORY_ENABLED</code></small>
+                            </label>
+                        </div>
+                        <div class="form-group" style="margin-top:10px">
+                            <label for="akv-set-probe">Inventory Activity Probe Window (minutes, 5–1440) <small class="text-muted"><code>AKVORADO_FLOW_INVENTORY_PROBE_MINUTES</code></small></label>
+                            <input id="akv-set-probe" type="number" min="5" max="1440" class="form-control" name="settings[inventory_probe_minutes]" value="{{ $val('inventory_probe_minutes', 60) }}" />
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>Enrichment, Filtering &amp; Metadata Bridge</strong></div>
+            <div class="panel-body">
+                <div class="row">
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[ptr_lookup]" value="0">
+                                <input type="checkbox" name="settings[ptr_lookup]" value="1" @checked($checked('ptr_lookup', false))>
+                                Enable cached Reverse DNS (PTR) badges <small class="text-muted"><code>AKVORADO_FLOW_PTR_LOOKUP</code></small>
+                            </label>
+                        </div>
+                        <div class="form-group" style="margin-top:8px">
+                            <label for="akv-set-ptr-ttl">PTR Cache TTL (seconds, 60–86400) <small class="text-muted"><code>AKVORADO_FLOW_PTR_CACHE_SECONDS</code></small></label>
+                            <input id="akv-set-ptr-ttl" type="number" min="60" max="86400" class="form-control" name="settings[ptr_cache_seconds]" value="{{ $val('ptr_cache_seconds', 3600) }}" />
+                        </div>
+                        <div class="form-group">
+                            <label for="akv-set-ptr-max">Max uncached PTR lookups / page (1–50) <small class="text-muted"><code>AKVORADO_FLOW_PTR_MAX_PER_REQUEST</code></small></label>
+                            <input id="akv-set-ptr-max" type="number" min="1" max="50" class="form-control" name="settings[ptr_max_per_request]" value="{{ $val('ptr_max_per_request', 20) }}" />
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[advanced_filter]" value="0">
+                                <input type="checkbox" name="settings[advanced_filter]" value="1" @checked($checked('advanced_filter', false))>
+                                Enable Advanced Akvorado filter box <small class="text-muted"><code>AKVORADO_FLOW_ADVANCED_FILTER</code></small>
+                            </label>
+                        </div>
+                        <div class="checkbox" style="margin-top:12px">
+                            <label>
+                                <input type="hidden" name="settings[metadata_bridge_enabled]" value="0">
+                                <input type="checkbox" name="settings[metadata_bridge_enabled]" value="1" @checked($checked('metadata_bridge_enabled', false))>
+                                Enable LibreNMS → Akvorado metadata feed <small class="text-muted"><code>AKVORADO_FLOW_METADATA_BRIDGE</code></small>
+                            </label>
+                        </div>
+                        <div class="form-group" style="margin-top:8px">
+                            <label for="akv-set-meta-page">Metadata feed page size (50–5000) <small class="text-muted"><code>AKVORADO_FLOW_METADATA_BRIDGE_PAGE_SIZE</code></small></label>
+                            <input id="akv-set-meta-page" type="number" min="50" max="5000" class="form-control" name="settings[metadata_bridge_page_size]" value="{{ $val('metadata_bridge_page_size', 2000) }}" />
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save settings</button>
+            @if(!empty($hasStoredOverrides))
+                <button type="submit" form="akv-reset-settings-form" class="btn btn-default"
+                        onclick="return confirm('Clear all UI settings and fall back to .env values?')">
+                    Reset to .env defaults
+                </button>
+            @endif
+        </div>
+    </form>
+
+    @if(!empty($hasStoredOverrides))
+        <form id="akv-reset-settings-form" method="POST" action="{{ route('akvorado.settings.reset') }}" style="display:none">
+            @csrf
+        </form>
+    @endif
+</div>
+
+<script>
+(function(){
+    var btn = document.getElementById('akv-test-conn');
+    var box = document.getElementById('akv-test-result');
+    if (!btn || !box) return;
+    btn.addEventListener('click', function(){
+        btn.disabled = true;
+        box.style.display = 'block';
+        box.className = 'alert alert-info';
+        box.textContent = 'Testing connection to Akvorado…';
+        fetch(btn.dataset.url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': btn.dataset.csrf || '',
+                'Accept': 'application/json'
+            },
+            body: '{}'
+        }).then(function(r){ return r.json(); }).then(function(res){
+            box.className = res.ok ? 'alert alert-success' : 'alert alert-danger';
+            box.textContent = res.message || (res.ok ? 'Connection succeeded.' : 'Connection failed.');
+        }).catch(function(){
+            box.className = 'alert alert-danger';
+            box.textContent = 'Could not reach the LibreNMS test endpoint.';
+        }).finally(function(){
+            btn.disabled = false;
+        });
+    });
+})();
+</script>
