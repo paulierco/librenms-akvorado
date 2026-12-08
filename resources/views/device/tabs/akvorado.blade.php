@@ -48,19 +48,6 @@
                         @endif
                     </div>
                     @include('akvorado-flow::device.tabs.investigation-views')
-                    @if(!empty($data['expiredSavedView']))
-                        <div class="alert alert-warning" role="alert" style="margin:0 0 12px">
-                            <strong>Saved fixed time window expired:</strong>
-                            “{{ $data['expiredSavedView']['name'] }}”
-                            @if(!empty($data['expiredSavedView']['start']) && !empty($data['expiredSavedView']['end']))
-                                originally targeted <strong>{{ gmdate('Y-m-d H:i', $data['expiredSavedView']['start']) }}–{{ gmdate('Y-m-d H:i', $data['expiredSavedView']['end']) }} UTC</strong>,
-                                which is outside the 8-day fixed-window retention limit.
-                            @else
-                                targeted a fixed UTC window that is no longer within the 8-day retention limit.
-                            @endif
-                            Showing the saved rolling lookback instead — verify the active time range before drawing incident conclusions.
-                        </div>
-                    @endif
                     @if($data['exporterReady'])
                     @php
                         $activeFilterCount = count($data['focus'] ?? [])
@@ -465,7 +452,47 @@
                     @endif
                 </div>
             </div>
-            @if($historicalOverlay !== null)
+            @if(!empty($data['expiredSavedView']))
+                @php
+                    $exp = $data['expiredSavedView'];
+                    $expStart = $exp['start'] ?? null;
+                    $expEnd = $exp['end'] ?? null;
+                    $expWindowLabel = null;
+                    if ($expStart !== null && $expEnd !== null) {
+                        $sameDay = gmdate('Y-m-d', $expStart) === gmdate('Y-m-d', $expEnd);
+                        $expWindowLabel = $sameDay
+                            ? gmdate('F j, Y · H:i', $expStart).'–'.gmdate('H:i', $expEnd).' UTC'
+                            : gmdate('F j, Y H:i', $expStart).' – '.gmdate('F j, Y H:i', $expEnd).' UTC';
+                    }
+                @endphp
+                <div class="panel panel-warning" role="alert">
+                    <div class="panel-heading">
+                        <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
+                        <strong>Historical investigation expired</strong>
+                    </div>
+                    <div class="panel-body">
+                        <p style="margin:0 0 12px">
+                            The saved investigation <strong>“{{ $exp['name'] }}”</strong> refers to a fixed UTC time window that is no longer available within the 8-day retention limit.
+                            No live rolling traffic was loaded automatically so this incident view cannot be confused with current traffic.
+                        </p>
+                        @if($expWindowLabel !== null)
+                            <div style="border-top:1px solid rgba(128,128,128,.2);padding-top:10px;margin-bottom:14px">
+                                <div class="text-muted" style="font-size:12px">Original window</div>
+                                <div style="font-size:15px;font-weight:600;margin-top:2px">{{ $expWindowLabel }}</div>
+                            </div>
+                        @endif
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                            <span class="label label-danger" style="padding:6px 10px;font-size:12px">Data unavailable</span>
+                            <a class="btn btn-default btn-sm" href="{{ route('device.akvorado', ['device' => $device->device_id] + $data['viewSettings']) }}">
+                                Open with rolling lookback
+                            </a>
+                            <a class="btn btn-primary btn-sm" href="{{ route('device.akvorado', ['device' => $device->device_id]) }}">
+                                Start new investigation
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            @elseif($historicalOverlay !== null)
                 @include('akvorado-flow::device.tabs.historical-overlay', ['period' => $data['period']])
             @elseif($portComparison !== null)
                 @include('akvorado-flow::device.tabs.port-comparison', ['period' => $data['period'], 'bounds' => $data['bounds']])

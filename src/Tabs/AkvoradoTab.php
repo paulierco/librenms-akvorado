@@ -49,24 +49,10 @@ final class AkvoradoTab implements DeviceTab
             'limit_type' => $data['limitType'] ?? null,
         ] + ($data['focus'] ?? []);
 
-        $expiredSavedView = null;
-        if ($data['bounds'] === null && is_string($request->query('expired_view')) && trim($request->query('expired_view')) !== '') {
-            $expName = mb_substr(trim($request->query('expired_view')), 0, 60);
-            $expStartRaw = $request->query('expired_start');
-            $expEndRaw = $request->query('expired_end');
-            $expStart = is_scalar($expStartRaw) && preg_match('/\A[0-9]+\z/', (string) $expStartRaw) === 1 ? (int) $expStartRaw : null;
-            $expEnd = is_scalar($expEndRaw) && preg_match('/\A[0-9]+\z/', (string) $expEndRaw) === 1 ? (int) $expEndRaw : null;
-            $expiredSavedView = [
-                'name' => $expName,
-                'start' => ($expStart !== null && $expEnd !== null && $expStart > 0 && $expEnd > $expStart) ? $expStart : null,
-                'end' => ($expStart !== null && $expEnd !== null && $expStart > 0 && $expEnd > $expStart) ? $expEnd : null,
-            ];
-        }
-
         return $data + [
             'viewSettings' => InvestigationView::query($settings, $data['bounds']),
             'savedViews' => app(SavedInvestigationViews::class)->forDevice($request->user(), (int)$device->device_id),
-            'expiredSavedView' => $expiredSavedView,
+            'expiredSavedView' => $data['expiredSavedView'] ?? null,
         ];
     }
 
@@ -101,6 +87,33 @@ final class AkvoradoTab implements DeviceTab
             }
         } catch (\InvalidArgumentException $e) {
             abort(422, 'Invalid Akvorado investigation filter or time range.');
+        }
+
+        // Never silently load live rolling traffic when an engineer opens an expired fixed-window
+        // saved investigation: halt here and display an explicit "Historical investigation expired" state.
+        if ($csvReport === null && $bounds === null && is_string($request->query('expired_view')) && trim($request->query('expired_view')) !== '') {
+            $expName = mb_substr(trim($request->query('expired_view')), 0, 60);
+            $expStartRaw = $request->query('expired_start');
+            $expEndRaw = $request->query('expired_end');
+            $expStart = is_scalar($expStartRaw) && preg_match('/\A[0-9]+\z/', (string) $expStartRaw) === 1 ? (int) $expStartRaw : null;
+            $expEnd = is_scalar($expEndRaw) && preg_match('/\A[0-9]+\z/', (string) $expEndRaw) === 1 ? (int) $expEndRaw : null;
+            $hasRange = $expStart !== null && $expEnd !== null && $expStart > 0 && $expEnd > $expStart;
+
+            return [
+                'expiredSavedView' => [
+                    'name' => $expName,
+                    'start' => $hasRange ? $expStart : null,
+                    'end' => $hasRange ? $expEnd : null,
+                ],
+                'exporterReady' => false,
+                'selectedPort' => $port,
+                'period' => $minutes,
+                'metric' => $metric,
+                'dimension' => $dimension,
+                'limitType' => $limitType,
+                'focus' => $focus,
+                'bounds' => null,
+            ];
         }
         if ($request->query('section') === 'diagnostics') {
             return [

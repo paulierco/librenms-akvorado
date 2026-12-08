@@ -64,7 +64,7 @@
                 <li style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:5px">
                     <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $savedLinkQuery) }}">{{ $saved['name'] }}</a>
                     @if($saved['expired'])
-                        <small class="text-muted">Fixed window expired. Opens with the saved lookback.</small>
+                        <small class="text-muted">Fixed window expired (data unavailable).</small>
                     @endif
                     <form method="post" action="{{ route('device.akvorado.saved-views.destroy', ['device' => $device->device_id, 'view' => $id]) }}" style="display:inline">
                         @csrf

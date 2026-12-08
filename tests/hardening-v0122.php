@@ -74,14 +74,16 @@ $elapsed = microtime(true) - $t0;
 assertOk($res === false && $elapsed < 0.2,
     'udpPtrLookup returns false immediately when no nameservers exist');
 
-// 8. Structural checks for expired saved-view banner & ip-badge partial.
+// 8. Structural checks for expired saved-view guard & ip-badge partial.
 $akvView = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/akvorado.blade.php');
+$akvTab = (string) file_get_contents(__DIR__.'/../src/Tabs/AkvoradoTab.php');
 $savedView = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/investigation-views.blade.php');
 $badgeView = (string) file_get_contents(__DIR__.'/../resources/views/hooks/ip-badge.blade.php');
-assertOk(str_contains($akvView, 'expiredSavedView') && str_contains($akvView, 'Saved fixed time window expired'),
-    'akvorado device tab renders prominent warning banner for expired saved views');
+assertOk(str_contains($akvView, 'Historical investigation expired') && str_contains($akvView, 'Data unavailable')
+    && str_contains($akvView, 'Start new investigation') && str_contains($akvTab, "'exporterReady' => false"),
+    'expired saved fixed window halts without loading rolling traffic and shows explicit expired state');
 assertOk(str_contains($savedView, 'expired_view') && str_contains($savedView, 'expired_start'),
-    'investigation-views links pass expired window context for banner display');
+    'investigation-views links pass expired window context for expired-state display');
 assertOk(str_contains($badgeView, "=== 'ambiguous'") && str_contains($badgeView, 'Multiple LibreNMS devices share this IP'),
     'ip-badge partial renders ambiguous IP badge with matching devices tooltip');
 
