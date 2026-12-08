@@ -42,6 +42,8 @@ final class PluginSettings
         'ptr_cache_seconds' => ['type' => 'int', 'min' => 60, 'max' => 86400],
         'ptr_max_per_request' => ['type' => 'int', 'min' => 1, 'max' => 50],
         'advanced_filter' => ['type' => 'bool'],
+        'ot_zones' => ['type' => 'json_object'],
+        'ot_approved_matrix' => ['type' => 'json_object'],
     ];
 
     /**
@@ -226,8 +228,56 @@ final class PluginSettings
             $out['exporter_map'] = '{}';
         }
 
+        foreach (['ot_zones', 'ot_approved_matrix'] as $otKey) {
+            if (! array_key_exists($otKey, $input)) {
+                if (isset($existing[$otKey]) && is_string($existing[$otKey]) && trim($existing[$otKey]) !== '') {
+                    $out[$otKey] = $existing[$otKey];
+                }
+                continue;
+            }
+            $rawOt = trim((string) ($input[$otKey] ?? ''));
+            if ($rawOt === '') {
+                $out[$otKey] = '{}';
+                continue;
+            }
+            try {
+                $decodedOt = json_decode($rawOt, false, 16, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                throw new InvalidArgumentException('Setting "'.$otKey.'" must be valid JSON.');
+            }
+            if (! ($decodedOt instanceof \stdClass)) {
+                throw new InvalidArgumentException('Setting "'.$otKey.'" must be a JSON object.');
+            }
+            $cleanOt = [];
+            foreach (get_object_vars($decodedOt) as $zone => $items) {
+                $zoneName = trim((string) $zone);
+                if ($zoneName === '' || strlen($zoneName) > 24 || ! is_array($items)) {
+                    throw new InvalidArgumentException('Setting "'.$otKey.'" zone "'.$zone.'" must map to a JSON array.');
+                }
+                $cleanList = [];
+                foreach ($items as $entry) {
+                    if (! is_string($entry) || trim($entry) === '') {
+                        throw new InvalidArgumentException('Setting "'.$otKey.'" zone "'.$zoneName.'" contains an invalid entry.');
+                    }
+                    $val = trim($entry);
+                    if ($otKey === 'ot_zones') {
+                        $parts = explode('/', $val, 2);
+                        $ip = filter_var($parts[0], FILTER_VALIDATE_IP);
+                        $prefix = $parts[1] ?? null;
+                        $maxPfx = ($ip !== false && str_contains($ip, ':')) ? 128 : 32;
+                        if ($ip === false || ($prefix !== null && (! ctype_digit($prefix) || (int) $prefix < 0 || (int) $prefix > $maxPfx))) {
+                            throw new InvalidArgumentException('OT zone "'.$zoneName.'" entry "'.$val.'" must be a valid IP or CIDR.');
+                        }
+                    }
+                    $cleanList[] = $val;
+                }
+                $cleanOt[$zoneName] = array_values(array_unique($cleanList));
+            }
+            $out[$otKey] = $cleanOt === [] ? '{}' : json_encode($cleanOt, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        }
+
         foreach (self::SCHEMA as $key => $spec) {
-            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map'], true)) {
+            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix'], true)) {
                 continue;
             }
             if ($spec['type'] === 'bool') {

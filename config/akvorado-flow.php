@@ -43,6 +43,8 @@ return [
     // user expressions are validated via Akvorado's /filter/validate endpoint and always
     // parenthesized inside the authorized ExporterAddress (and selected port) scope.
     'advanced_filter' => (bool) env('AKVORADO_FLOW_ADVANCED_FILTER', false),
+    'ot_zones' => (string) env('AKVORADO_FLOW_OT_ZONES', '{}'),
+    'ot_approved_matrix' => (string) env('AKVORADO_FLOW_OT_APPROVED_MATRIX', '{}'),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection
     // exists in this plugin: a mapping written by an ad-hoc CLI run must never be presented
     // as current fact, so there is no persisted discovery file to expire or trust.

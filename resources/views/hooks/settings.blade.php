@@ -229,6 +229,24 @@
             </div>
         </div>
 
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>OT Security Zones &amp; Approved Communication Matrix</strong></div>
+            <div class="panel-body">
+                <div class="form-group">
+                    <label for="akv-set-ot-zones">Zone CIDR Map (JSON) <small class="text-muted"><code>AKVORADO_FLOW_OT_ZONES</code></small></label>
+                    <textarea id="akv-set-ot-zones" class="form-control" name="settings[ot_zones]" rows="3" style="font-family:monospace;font-size:12px"
+                              placeholder='{"OT":["10.65.0.0/16"],"IT":["10.10.0.0/16"],"DMZ":["10.20.0.0/24"],"Mgmt":["10.99.0.0/24"]}'>{{ $val('ot_zones', '{}') }}</textarea>
+                    <p class="help-block">Map security zone names (e.g. <code>OT</code>, <code>IT</code>, <code>DMZ</code>, <code>Mgmt</code>) to IP/CIDR arrays. Public IPs are automatically classified as <code>Internet</code>.</p>
+                </div>
+                <div class="form-group" style="margin-bottom:0">
+                    <label for="akv-set-ot-matrix">Approved Zone Communication Matrix (JSON) <small class="text-muted"><code>AKVORADO_FLOW_OT_APPROVED_MATRIX</code></small></label>
+                    <textarea id="akv-set-ot-matrix" class="form-control" name="settings[ot_approved_matrix]" rows="3" style="font-family:monospace;font-size:12px"
+                              placeholder='{"IT":["OT","DMZ","Internet","Mgmt"],"OT":["DMZ","Mgmt"],"DMZ":["IT","OT","Internet"],"Internet":["IT","DMZ"],"Mgmt":["IT","OT"]}'>{{ $val('ot_approved_matrix', '{}') }}</textarea>
+                    <p class="help-block">Map each source zone to its list of approved destination zones. Leave as <code>{}</code> to use the built-in Purdue default (disallowing <code>OT → Internet</code>, <code>Internet → OT</code>, <code>OT → IT</code>, and <code>Internet → Mgmt</code>).</p>
+                </div>
+            </div>
+        </div>
+
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
             <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save settings</button>
             @if(!empty($hasStoredOverrides))

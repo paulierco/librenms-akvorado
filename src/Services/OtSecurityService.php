@@ -1,0 +1,464 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use App\Models\Device;
+use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * OT Security Dashboard analytics engine.
+ *
+ * Classifies observed flows into security zones (IT / OT / DMZ / Internet / Mgmt),
+ * evaluates deviations against an approved communication matrix, highlights port-based
+ * OT/ICS protocol activity (explicitly presented as an estimate, not DPI), detects
+ * direct OT <-> Internet traffic, possible unauthorized remote access to OT assets,
+ * and new OT communication relationships.
+ */
+final class OtSecurityService
+{
+    /** @var array<string,array{protocol:string,application:string}> */
+    public const OT_PORTS = [
+        '502' => ['protocol' => 'Modbus TCP', 'application' => 'Industrial communication'],
+        '102' => ['protocol' => 'S7comm', 'application' => 'Siemens PLC communication'],
+        '44818' => ['protocol' => 'EtherNet/IP', 'application' => 'Industrial Ethernet'],
+        '2222' => ['protocol' => 'EtherNet/IP I/O', 'application' => 'Industrial Ethernet I/O'],
+        '4840' => ['protocol' => 'OPC UA', 'application' => 'Industrial data exchange'],
+        '47808' => ['protocol' => 'BACnet/IP', 'application' => 'Building automation'],
+        '20000' => ['protocol' => 'DNP3', 'application' => 'Industrial control'],
+        '2404' => ['protocol' => 'IEC-104', 'application' => 'Telecontrol / SCADA'],
+        '34962' => ['protocol' => 'PROFINET RT', 'application' => 'Industrial Ethernet'],
+        '34963' => ['protocol' => 'PROFINET RT', 'application' => 'Industrial Ethernet'],
+        '34964' => ['protocol' => 'PROFINET CM', 'application' => 'Industrial Ethernet'],
+        '1883' => ['protocol' => 'MQTT', 'application' => 'IoT messaging'],
+        '8883' => ['protocol' => 'MQTTS', 'application' => 'Encrypted IoT messaging'],
+    ];
+
+    /** @var array<string,string> */
+    public const REMOTE_ACCESS_PORTS = [
+        '22' => 'SSH',
+        '23' => 'Telnet',
+        '3389' => 'RDP',
+        '5900' => 'VNC',
+        '5938' => 'TeamViewer',
+        '7070' => 'AnyDesk',
+    ];
+
+    /** @var array<string,list<string>> */
+    public const DEFAULT_APPROVED_MATRIX = [
+        'IT' => ['OT', 'DMZ', 'Internet', 'Mgmt'],
+        'OT' => ['DMZ', 'Mgmt'],
+        'DMZ' => ['IT', 'OT', 'Internet'],
+        'Internet' => ['IT', 'DMZ'],
+        'Mgmt' => ['IT', 'OT'],
+    ];
+
+    public function __construct(
+        private readonly AkvoradoClient $client,
+        private readonly ExporterResolver $resolver,
+        private readonly ExporterInventory $inventory,
+        private readonly IpEnricher $enricher,
+    ) {}
+
+    /**
+     * Parse configured JSON zone map into [zone => list<cidr>].
+     *
+     * @return array<string,list<string>>
+     */
+    public static function parseJsonMap(string $raw): array
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '' || $trimmed === '{}') {
+            return [];
+        }
+        try {
+            $decoded = json_decode($trimmed, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            return [];
+        }
+        if (! is_array($decoded)) {
+            return [];
+        }
+        $out = [];
+        foreach ($decoded as $k => $v) {
+            if (is_string($k) && trim($k) !== '' && is_array($v)) {
+                $out[trim($k)] = array_values(array_filter(array_map(
+                    static fn ($item): string => is_string($item) ? trim($item) : '',
+                    $v
+                ), static fn (string $s): bool => $s !== ''));
+            }
+        }
+
+        return $out;
+    }
+
+    /** Check whether an IPv4 or IPv6 address falls inside a CIDR prefix (or equals an IP). */
+    public static function ipInCidr(string $ip, string $cidr): bool
+    {
+        $parts = explode('/', trim($cidr), 2);
+        $net = @inet_pton($parts[0]);
+        $addr = @inet_pton($ip);
+        if ($net === false || $addr === false || strlen($net) !== strlen($addr)) {
+            return false;
+        }
+        $maxBits = strlen($net) * 8;
+        $prefix = isset($parts[1]) && ctype_digit($parts[1]) ? (int) $parts[1] : $maxBits;
+        if ($prefix < 0 || $prefix > $maxBits) {
+            return false;
+        }
+        $fullBytes = intdiv($prefix, 8);
+        $remBits = $prefix % 8;
+        if ($fullBytes > 0 && substr($addr, 0, $fullBytes) !== substr($net, 0, $fullBytes)) {
+            return false;
+        }
+        if ($remBits > 0) {
+            $mask = (~((1 << (8 - $remBits)) - 1)) & 0xFF;
+            if ((ord($addr[$fullBytes]) & $mask) !== (ord($net[$fullBytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Classify an IP address into a configured security zone (longest-prefix match),
+     * falling back to 'Internet' for public routable IPs and 'Other' for unmatched private IPs.
+     *
+     * @param array<string,list<string>> $zones
+     */
+    public static function classifyIp(string $ip, array $zones): string
+    {
+        $norm = IpEnricher::normalizeIp($ip);
+        if ($norm === null) {
+            return 'Other';
+        }
+
+        $bestZone = null;
+        $bestPrefix = -1;
+        foreach ($zones as $zoneName => $cidrs) {
+            foreach ($cidrs as $cidr) {
+                if (self::ipInCidr($norm, $cidr)) {
+                    $parts = explode('/', $cidr, 2);
+                    $maxBits = str_contains($norm, ':') ? 128 : 32;
+                    $pfx = isset($parts[1]) && ctype_digit($parts[1]) ? (int) $parts[1] : $maxBits;
+                    if ($pfx > $bestPrefix) {
+                        $bestPrefix = $pfx;
+                        $bestZone = $zoneName;
+                    }
+                }
+            }
+        }
+        if ($bestZone !== null) {
+            return $bestZone;
+        }
+
+        if (filter_var($norm, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+            return 'Internet';
+        }
+
+        return 'Other';
+    }
+
+    /**
+     * Build the Approved vs. Observed Zone Communication Matrix and extract policy violations.
+     *
+     * @param list<array{source:string,destination:string,protocol?:string,port?:string,bps:float}> $flows
+     * @param array<string,list<string>> $zones
+     * @param array<string,list<string>> $approvedMatrix
+     * @return array{
+     *     zoneOrder:list<string>,
+     *     cells:array<string,array<string,array{state:'approved'|'unexpected'|'none',bps:float,flows:int}>>,
+     *     violations:list<array{source:string,destination:string,srcZone:string,dstZone:string,protocol:string,port:string,bps:float}>,
+     *     otInternetAlerts:list<array{source:string,destination:string,srcZone:string,dstZone:string,protocol:string,port:string,bps:float}>,
+     *     remoteAccessAlerts:list<array{source:string,destination:string,srcZone:string,dstZone:string,service:string,port:string,bps:float}>
+     * }
+     */
+    public static function evaluateFlows(array $flows, array $zones, array $approvedMatrix): array
+    {
+        $policy = $approvedMatrix !== [] ? $approvedMatrix : self::DEFAULT_APPROVED_MATRIX;
+        $zoneOrder = array_values(array_unique(array_merge(
+            ['IT', 'OT', 'DMZ', 'Internet', 'Mgmt'],
+            array_keys($zones)
+        )));
+
+        $cells = [];
+        foreach ($zoneOrder as $sz) {
+            foreach ($zoneOrder as $dz) {
+                $cells[$sz][$dz] = ['state' => 'none', 'bps' => 0.0, 'flows' => 0];
+            }
+        }
+
+        $violations = [];
+        $otInternet = [];
+        $remoteAccess = [];
+
+        foreach ($flows as $flow) {
+            $src = (string) ($flow['source'] ?? '');
+            $dst = (string) ($flow['destination'] ?? '');
+            $proto = strtoupper(trim((string) ($flow['protocol'] ?? '')));
+            $port = trim((string) ($flow['port'] ?? ''));
+            $bps = max(0.0, (float) ($flow['bps'] ?? 0.0));
+            if ($src === '' || $dst === '' || $bps <= 0.0) {
+                continue;
+            }
+
+            $sz = self::classifyIp($src, $zones);
+            $dz = self::classifyIp($dst, $zones);
+
+            if (isset($cells[$sz][$dz]) && $sz !== $dz) {
+                $allowed = in_array($dz, $policy[$sz] ?? [], true);
+                $cells[$sz][$dz]['bps'] += $bps;
+                $cells[$sz][$dz]['flows']++;
+                $cells[$sz][$dz]['state'] = $allowed ? 'approved' : 'unexpected';
+
+                if (! $allowed) {
+                    $vRow = [
+                        'source' => $src,
+                        'destination' => $dst,
+                        'srcZone' => $sz,
+                        'dstZone' => $dz,
+                        'protocol' => $proto,
+                        'port' => $port,
+                        'bps' => $bps,
+                    ];
+                    $violations[] = $vRow;
+                    if (($sz === 'OT' && $dz === 'Internet') || ($sz === 'Internet' && $dz === 'OT')) {
+                        $otInternet[] = $vRow;
+                    }
+                }
+            }
+
+            // Highlight possible unauthorized remote access targeting OT zone or OT ports.
+            if (isset(self::REMOTE_ACCESS_PORTS[$port]) && ($dz === 'OT' || $sz === 'OT')) {
+                $remoteAccess[] = [
+                    'source' => $src,
+                    'destination' => $dst,
+                    'srcZone' => $sz,
+                    'dstZone' => $dz,
+                    'service' => self::REMOTE_ACCESS_PORTS[$port],
+                    'port' => $port,
+                    'bps' => $bps,
+                ];
+            }
+        }
+
+        usort($violations, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+        usort($otInternet, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+        usort($remoteAccess, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+
+        return [
+            'zoneOrder' => $zoneOrder,
+            'cells' => $cells,
+            'violations' => array_slice($violations, 0, 20),
+            'otInternetAlerts' => array_slice($otInternet, 0, 15),
+            'remoteAccessAlerts' => array_slice($remoteAccess, 0, 15),
+        ];
+    }
+
+    /**
+     * Build the full OT Security Dashboard dataset for the viewer's authorized exporters.
+     *
+     * @return array<string,mixed>
+     */
+    public function dashboard(
+        User $viewer,
+        int $minutes = 60,
+        ?int $locationId = null,
+        ?int $groupId = null,
+        ?string $os = null,
+        ?string $role = null
+    ): array {
+        $minutes = FlowQuery::window($minutes);
+        $zones = self::parseJsonMap((string) config('akvorado-flow.ot_zones', '{}'));
+        $approvedMatrix = self::parseJsonMap((string) config('akvorado-flow.ot_approved_matrix', '{}'));
+
+        $mapped = [];
+        $deviceQuery = Device::query()->hasAccess($viewer);
+        DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
+        $devices = $deviceQuery->orderBy('hostname')->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
+
+        foreach ($devices as $device) {
+            if (! Gate::forUser($viewer)->allows('view', $device)) {
+                continue;
+            }
+            $resolved = $this->resolver->resolve($device);
+            if ($resolved === null || empty($resolved['ip'])) {
+                continue;
+            }
+            $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
+            if ($canonical === null || isset($mapped[$canonical])) {
+                continue;
+            }
+            $mapped[$canonical] = [
+                'ip' => (string) $resolved['ip'],
+                'device_id' => (int) $device->device_id,
+                'hostname' => trim((string) ($device->display ?: $device->hostname ?: 'Device #'.$device->device_id)),
+            ];
+        }
+
+        $totalMapped = count($mapped);
+        if ($totalMapped === 0) {
+            return [
+                'ok' => true,
+                'empty' => true,
+                'message' => 'No authorized LibreNMS devices in this scope have an Akvorado exporter mapping.',
+                'zonesConfigured' => $zones !== [],
+                'zones' => $zones,
+                'totalMapped' => 0,
+                'includedCount' => 0,
+            ];
+        }
+
+        $observed = $this->inventory->observedAddresses();
+        $selected = GlobalTrafficService::selectExporters($mapped, $observed['rates'] ?? [], GlobalTrafficService::MAX_EXPORTERS);
+        $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
+        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, []);
+
+        $otPortList = implode(', ', array_keys(self::OT_PORTS));
+        $otPortFilter = $scopeFilter.' AND DstPort IN ('.$otPortList.')';
+
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $endIso = $now->format('Y-m-d\TH:i:s\Z');
+        $startDt = $now->sub(new \DateInterval('PT'.$minutes.'M'));
+        $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
+        $prevStartIso = $startDt->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
+
+        $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
+        $cacheKey = 'akvorado-flow-v0190-ot:'.hash('sha256', json_encode([
+            'url' => (string) config('akvorado-flow.url', ''),
+            'minutes' => $minutes,
+            'filter' => $scopeFilter,
+        ]));
+
+        try {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $scopeFilter, $otPortFilter): array {
+                $requests = [
+                    'detailed' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $scopeFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
+                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ],
+                    'ot_flows' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $otPortFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
+                            'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ],
+                    'prev_ot_flows' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $prevStartIso, 'end' => $startIso,
+                            'filter' => $otPortFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
+                            'limit' => 40, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ],
+                ];
+                $responses = $this->client->postPool($requests);
+                $out = [];
+                foreach ($responses as $k => $res) {
+                    $out[$k] = $res['ok'] ? $res['data'] : null;
+                }
+
+                return $out;
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: OT security query failed', ['exception_type' => get_class($e)]);
+
+            return ['ok' => false, 'empty' => false, 'message' => 'Could not reach Akvorado for OT security telemetry.', 'zonesConfigured' => $zones !== [], 'zones' => $zones];
+        }
+
+        $detailed = $raw['detailed'] !== null ? FlowFormatter::detailedFlows($raw['detailed'], 50) : [];
+        $otFlows = $raw['ot_flows'] !== null ? FlowFormatter::detailedFlows($raw['ot_flows'], 30) : [];
+        $prevOtConvs = $raw['prev_ot_flows'] !== null ? FlowFormatter::conversations($raw['prev_ot_flows'], 40) : [];
+
+        // Combine general + OT flows for zone matrix & policy evaluation.
+        $allFlows = array_merge($detailed, $otFlows);
+        $matrix = self::evaluateFlows($allFlows, $zones, $approvedMatrix);
+
+        // Summarize observed OT protocols (port-based estimate).
+        $protoTotals = [];
+        $otAssets = [];
+        foreach ($otFlows as $f) {
+            $port = (string) ($f['port'] ?? '');
+            $bps = (float) ($f['bps'] ?? 0.0);
+            if (isset(self::OT_PORTS[$port])) {
+                $protoTotals[$port] = ($protoTotals[$port] ?? 0.0) + $bps;
+            }
+            foreach (['source', 'destination'] as $side) {
+                $ip = IpEnricher::normalizeIp($f[$side] ?? null);
+                if ($ip !== null) {
+                    $otAssets[$ip] = ($otAssets[$ip] ?? 0.0) + $bps;
+                }
+            }
+        }
+        // Also include any asset in the configured 'OT' zone seen in general flows.
+        if (isset($zones['OT'])) {
+            foreach ($detailed as $f) {
+                foreach (['source', 'destination'] as $side) {
+                    $ip = IpEnricher::normalizeIp($f[$side] ?? null);
+                    if ($ip !== null && self::classifyIp($ip, $zones) === 'OT') {
+                        $otAssets[$ip] = ($otAssets[$ip] ?? 0.0) + (float) ($f['bps'] ?? 0.0);
+                    }
+                }
+            }
+        }
+        arsort($protoTotals, SORT_NUMERIC);
+        arsort($otAssets, SORT_NUMERIC);
+
+        $otProtocolSummary = [];
+        foreach ($protoTotals as $port => $bps) {
+            $otProtocolSummary[] = [
+                'port' => $port,
+                'protocol' => self::OT_PORTS[$port]['protocol'],
+                'application' => self::OT_PORTS[$port]['application'],
+                'bps' => $bps,
+            ];
+        }
+
+        // New OT communication relationships vs previous period.
+        $prevPairSet = [];
+        foreach ($prevOtConvs as $pc) {
+            $prevPairSet[$pc['source'].'->'.$pc['destination']] = true;
+        }
+        $newOtPairs = [];
+        foreach ($otFlows as $f) {
+            $k = $f['source'].'->'.$f['destination'];
+            if (! isset($prevPairSet[$k])) {
+                $newOtPairs[$k] = $f;
+            }
+        }
+
+        $ipsToEnrich = array_slice(array_keys($otAssets), 0, 40);
+        foreach ($matrix['violations'] as $v) {
+            $ipsToEnrich[] = $v['source'];
+            $ipsToEnrich[] = $v['destination'];
+        }
+        $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer, $locationId);
+
+        return [
+            'ok' => true,
+            'empty' => false,
+            'message' => '',
+            'zonesConfigured' => $zones !== [],
+            'zones' => $zones,
+            'totalMapped' => $totalMapped,
+            'includedCount' => count($selected),
+            'matrix' => $matrix,
+            'otProtocols' => $otProtocolSummary,
+            'otAssets' => array_slice($otAssets, 0, 20, true),
+            'newOtPairs' => array_values(array_slice($newOtPairs, 0, 15)),
+            'ipDevices' => $ipDevices,
+            'generatedAt' => $now->format('Y-m-d H:i').' UTC',
+        ];
+    }
+}
