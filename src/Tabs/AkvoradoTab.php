@@ -19,6 +19,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortTrafficHistory;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortVisibility;
 use LibreNMS\Plugins\AkvoradoFlow\Services\SavedInvestigationViews;
+use LibreNMS\Plugins\AkvoradoFlow\Services\SpikeInvestigationService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficHeatmap;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
 
@@ -120,6 +121,16 @@ final class AkvoradoTab implements DeviceTab
             return [
                 'diagnostics' => app(FlowDiagnostics::class)->forDevice($device, $minutes, $bounds),
                 'exporterReady' => false,
+                'period' => $minutes,
+                'bounds' => $bounds,
+            ];
+        }
+
+        if ($section === 'spike-report' && $port !== null) {
+            return [
+                'spikeReport' => app(SpikeInvestigationService::class)->investigate($device, $port, $minutes, $bounds, $request->user()),
+                'exporterReady' => false,
+                'selectedPort' => $port,
                 'period' => $minutes,
                 'bounds' => $bounds,
             ];

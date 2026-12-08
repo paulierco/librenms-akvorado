@@ -1,0 +1,391 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use App\Models\Device;
+use App\Models\Port;
+use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Automatic Traffic Spike Investigation Dossier for high-utilization port alerts.
+ *
+ * Collects all 7 investigation artifacts in a single parallel batch:
+ * 1. Top sources & destinations
+ * 2. Largest conversation increases & % contribution
+ * 3. Protocol/service distribution changes
+ * 4. New communication pairs
+ * 5. Interface errors & discards (LibreNMS SNMP)
+ * 6. Previous-period utilization comparison
+ * 7. Exporter health & unknown-interface context
+ * Plus a deterministic, evidence-backed summary explanation.
+ */
+final class SpikeInvestigationService
+{
+    public function __construct(
+        private readonly AkvoradoClient $client,
+        private readonly ExporterResolver $resolver,
+        private readonly IpEnricher $enricher,
+    ) {}
+
+    /**
+     * Compute largest conversation increases and new communication pairs between current & previous windows.
+     *
+     * @param list<array{source:string,destination:string,bps:float}> $current
+     * @param list<array{source:string,destination:string,bps:float}> $previous
+     * @return array{
+     *     contributors:list<array{source:string,destination:string,bps:float,prev_bps:float,delta_bps:float,share_pct:float,is_new:bool}>,
+     *     newPairs:list<array{source:string,destination:string,bps:float,share_pct:float}>
+     * }
+     */
+    public static function compareConversations(array $current, array $previous): array
+    {
+        $prevMap = [];
+        foreach ($previous as $row) {
+            $k = ($row['source'] ?? '').'->'.($row['destination'] ?? '');
+            $prevMap[$k] = ($prevMap[$k] ?? 0.0) + max(0.0, (float) ($row['bps'] ?? 0.0));
+        }
+
+        $totalBps = 0.0;
+        foreach ($current as $row) {
+            $totalBps += max(0.0, (float) ($row['bps'] ?? 0.0));
+        }
+
+        $contributors = [];
+        $newPairs = [];
+        foreach ($current as $row) {
+            $src = (string) ($row['source'] ?? '');
+            $dst = (string) ($row['destination'] ?? '');
+            $bps = max(0.0, (float) ($row['bps'] ?? 0.0));
+            if ($src === '' || $dst === '' || $bps <= 0.0) {
+                continue;
+            }
+            $k = $src.'->'.$dst;
+            $prev = $prevMap[$k] ?? 0.0;
+            $isNew = ! array_key_exists($k, $prevMap);
+            $share = $totalBps > 0.0 ? round(100.0 * $bps / $totalBps, 1) : 0.0;
+
+            $entry = [
+                'source' => $src,
+                'destination' => $dst,
+                'bps' => $bps,
+                'prev_bps' => $prev,
+                'delta_bps' => $bps - $prev,
+                'share_pct' => $share,
+                'is_new' => $isNew,
+            ];
+            $contributors[] = $entry;
+            if ($isNew) {
+                $newPairs[] = [
+                    'source' => $src,
+                    'destination' => $dst,
+                    'bps' => $bps,
+                    'share_pct' => $share,
+                ];
+            }
+        }
+
+        usort($contributors, static fn (array $a, array $b): int => ($b['delta_bps'] <=> $a['delta_bps']) ?: ($b['bps'] <=> $a['bps']));
+
+        return [
+            'contributors' => array_slice($contributors, 0, 10),
+            'newPairs' => array_slice($newPairs, 0, 10),
+        ];
+    }
+
+    /**
+     * Compare protocol/service distribution between current and previous windows.
+     *
+     * @param list<array{label:string,value:float,service:?string,proto:?string,port:string}> $current
+     * @param list<array{label:string,value:float,service:?string,proto:?string,port:string}> $previous
+     * @return list<array{label:string,service:?string,bps:float,prev_bps:float,delta_bps:float,share_pct:float}>
+     */
+    public static function compareProtocols(array $current, array $previous): array
+    {
+        $prevMap = [];
+        foreach ($previous as $row) {
+            $prevMap[$row['label']] = (float) ($row['value'] ?? 0.0);
+        }
+        $total = 0.0;
+        foreach ($current as $row) {
+            $total += max(0.0, (float) ($row['value'] ?? 0.0));
+        }
+        $out = [];
+        foreach ($current as $row) {
+            $bps = max(0.0, (float) ($row['value'] ?? 0.0));
+            $prev = $prevMap[$row['label']] ?? 0.0;
+            $out[] = [
+                'label' => $row['label'],
+                'service' => $row['service'] ?? null,
+                'bps' => $bps,
+                'prev_bps' => $prev,
+                'delta_bps' => $bps - $prev,
+                'share_pct' => $total > 0.0 ? round(100.0 * $bps / $total, 1) : 0.0,
+            ];
+        }
+        usort($out, static fn (array $a, array $b): int => ($b['delta_bps'] <=> $a['delta_bps']) ?: ($b['bps'] <=> $a['bps']));
+
+        return array_slice($out, 0, 8);
+    }
+
+    /**
+     * Build a deterministic, evidence-backed operational summary from the collected spike dossier.
+     *
+     * @param array<string,mixed> $dossier
+     */
+    public static function buildExplanation(array $dossier): string
+    {
+        $parts = [];
+        $curAvg = (float) ($dossier['currentAvgBps'] ?? 0.0);
+        $prevAvg = (float) ($dossier['previousAvgBps'] ?? 0.0);
+        $deltaPct = SiteRegionalOverviewService::percentDelta($curAvg, $prevAvg);
+
+        if ($deltaPct !== null && $deltaPct > 20.0) {
+            $parts[] = sprintf(
+                'Observed traffic rose by +%.1f%% compared to the previous period (%s vs %s).',
+                $deltaPct,
+                FlowFormatter::bitrate($curAvg),
+                FlowFormatter::bitrate($prevAvg)
+            );
+        } elseif ($curAvg > 0.0) {
+            $parts[] = sprintf('Average observed L3 traffic on this interface is %s.', FlowFormatter::bitrate($curAvg));
+        } else {
+            $parts[] = 'No sampled flow traffic was observed for this interface in the selected window.';
+        }
+
+        $topConv = $dossier['contributors'][0] ?? null;
+        if (is_array($topConv)) {
+            $srcName = $dossier['ipDevices'][$topConv['source']]['name'] ?? $topConv['source'];
+            $dstName = $dossier['ipDevices'][$topConv['destination']]['name'] ?? $topConv['destination'];
+            $topProto = $dossier['protocolChanges'][0] ?? null;
+            $svcHint = '';
+            if (is_array($topProto) && ($topProto['delta_bps'] ?? 0) > 0) {
+                $svcLabel = ! empty($topProto['service']) ? $topProto['service'].' ('.$topProto['label'].')' : $topProto['label'];
+                $svcHint = ', led by '.$svcLabel;
+            }
+            $parts[] = sprintf(
+                'The largest contributing conversation is %s → %s (%.1f%% of top-flow traffic%s%s).',
+                $srcName,
+                $dstName,
+                (float) $topConv['share_pct'],
+                ! empty($topConv['is_new']) ? ', new vs previous period' : '',
+                $svcHint
+            );
+        }
+
+        $errRate = (float) ($dossier['portHealth']['inErrors'] ?? 0) + (float) ($dossier['portHealth']['outErrors'] ?? 0);
+        $discRate = (float) ($dossier['portHealth']['inDiscards'] ?? 0) + (float) ($dossier['portHealth']['outDiscards'] ?? 0);
+        if ($errRate > 0.0 || $discRate > 0.0) {
+            $parts[] = sprintf(
+                'SNMP counters show active interface errors (%.2f/s) or discards (%.2f/s) — check for link congestion or physical layer issues.',
+                $errRate,
+                $discRate
+            );
+        } else {
+            $parts[] = 'No corresponding increase in SNMP interface errors or discards was observed.';
+        }
+
+        $unkPct = $dossier['exporterHealth']['unknownIngressPct'] ?? null;
+        if (is_float($unkPct) && $unkPct > 20.0) {
+            $parts[] = sprintf('Note: %.1f%% of exporter ingress traffic has an unknown interface name, so port-level flow attribution may be incomplete.', $unkPct);
+        }
+
+        return implode(' ', $parts);
+    }
+
+    /**
+     * Collect the full 7-point spike investigation dossier for a LibreNMS device port.
+     *
+     * @param array{start:\DateTimeImmutable,end:\DateTimeImmutable}|null $bounds
+     * @return array<string,mixed>
+     */
+    public function investigate(Device $device, Port $port, int $minutes = 60, ?array $bounds = null, ?User $viewer = null): array
+    {
+        $minutes = FlowQuery::window($minutes);
+        $resolved = $this->resolver->resolve($device);
+        if ($resolved === null || empty($resolved['ip'])) {
+            return ['ok' => false, 'message' => 'No Akvorado exporter IP mapping found for this device.'];
+        }
+        $exporterIp = (string) $resolved['ip'];
+        $ifName = trim((string) ($port->ifName ?: ($port->ifDescr ?? '')));
+        if ($ifName === '') {
+            return ['ok' => false, 'message' => 'Selected port has no interface name to query in Akvorado.'];
+        }
+
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        if ($bounds !== null) {
+            $startDt = $bounds['start'];
+            $endDt = $bounds['end'];
+            $durSec = max(300, $endDt->getTimestamp() - $startDt->getTimestamp());
+        } else {
+            $endDt = $now;
+            $durSec = $minutes * 60;
+            $startDt = $now->sub(new \DateInterval('PT'.$durSec.'S'));
+        }
+        $prevEndDt = $startDt;
+        $prevStartDt = $startDt->sub(new \DateInterval('PT'.$durSec.'S'));
+
+        $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
+        $endIso = $endDt->format('Y-m-d\TH:i:s\Z');
+        $prevStartIso = $prevStartDt->format('Y-m-d\TH:i:s\Z');
+        $prevEndIso = $prevEndDt->format('Y-m-d\TH:i:s\Z');
+
+        $portFilter = FlowQuery::filter($exporterIp, $ifName, []);
+        $exporterFilter = FlowQuery::filter($exporterIp, null, []);
+        $unkFilter = $exporterFilter.' AND InIfName = ""';
+
+        $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
+        $cacheKey = 'akvorado-flow-v0180-spike:'.hash('sha256', json_encode([
+            'url' => (string) config('akvorado-flow.url', ''),
+            'filter' => $portFilter,
+            'start' => $bounds !== null ? $startIso : (string) $durSec,
+            'end' => $bounds !== null ? $endIso : 'live',
+        ]));
+
+        try {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use (
+                $startIso,
+                $endIso,
+                $prevStartIso,
+                $prevEndIso,
+                $portFilter,
+                $exporterFilter,
+                $unkFilter
+            ): array {
+                $requests = [
+                    'cur_line' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
+                    ],
+                    'prev_line' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
+                    ],
+                    'cur_conv' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => ['SrcAddr', 'DstAddr'], 'limit' => 20, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                    ],
+                    'prev_conv' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => ['SrcAddr', 'DstAddr'], 'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                    ],
+                    'cur_proto' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => ['Proto', 'DstPort'], 'limit' => 15, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                    ],
+                    'prev_proto' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => ['Proto', 'DstPort'], 'limit' => 20, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                    ],
+                    'exp_total' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $exporterFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 30],
+                    ],
+                    'exp_unk' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $unkFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 30],
+                    ],
+                ];
+                $responses = $this->client->postPool($requests);
+                $out = [];
+                foreach ($responses as $k => $res) {
+                    $out[$k] = $res['ok'] ? $res['data'] : null;
+                }
+
+                return $out;
+            });
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: spike investigation query failed', ['exception_type' => get_class($e)]);
+
+            return ['ok' => false, 'message' => 'Could not reach Akvorado for automatic spike investigation.'];
+        }
+
+        if ($raw['cur_line'] === null && $raw['cur_conv'] === null) {
+            return ['ok' => false, 'message' => 'Akvorado did not return data for this interface window.'];
+        }
+
+        $isHistorical = $bounds !== null;
+        $curLine = $raw['cur_line'] !== null ? FlowFormatter::line($raw['cur_line'], 'l3bps', (int) round($durSec / 60), $isHistorical) : null;
+        $prevLine = $raw['prev_line'] !== null ? FlowFormatter::line($raw['prev_line'], 'l3bps', (int) round($durSec / 60), true) : null;
+
+        $curAvg = (float) ($curLine['avg'] ?? 0.0);
+        $curPeak = (float) ($curLine['max'] ?? 0.0);
+        $prevAvg = (float) ($prevLine['avg'] ?? 0.0);
+
+        $ifSpeed = (float) ($port->ifSpeed ?? 0);
+        $curUtilPct = ($ifSpeed > 0.0 && $curPeak > 0.0) ? min(100.0, round(100.0 * $curPeak / $ifSpeed, 1)) : null;
+        $prevUtilPct = ($ifSpeed > 0.0 && $prevAvg > 0.0) ? min(100.0, round(100.0 * $prevAvg / $ifSpeed, 1)) : null;
+
+        $curConvs = $raw['cur_conv'] !== null ? FlowFormatter::conversations($raw['cur_conv'], 20) : [];
+        $prevConvs = $raw['prev_conv'] !== null ? FlowFormatter::conversations($raw['prev_conv'], 30) : [];
+        $convComparison = self::compareConversations($curConvs, $prevConvs);
+
+        $topSources = FlowFormatter::topTalkers($curConvs, 'source', 6);
+        $topDestinations = FlowFormatter::topTalkers($curConvs, 'destination', 6);
+
+        $curProto = $raw['cur_proto'] !== null ? FlowFormatter::portBreakdown(FlowFormatter::protocolPorts($raw['cur_proto'], 15), 10) : [];
+        $prevProto = $raw['prev_proto'] !== null ? FlowFormatter::portBreakdown(FlowFormatter::protocolPorts($raw['prev_proto'], 20), 15) : [];
+        $protocolChanges = self::compareProtocols($curProto, $prevProto);
+
+        // Exporter health context
+        $expTotalAvg = $raw['exp_total'] !== null ? (float) (FlowFormatter::line($raw['exp_total'], 'l3bps', 60, $isHistorical)['avg'] ?? 0.0) : 0.0;
+        $expUnkAvg = $raw['exp_unk'] !== null ? (float) (FlowFormatter::line($raw['exp_unk'], 'l3bps', 60, $isHistorical)['avg'] ?? 0.0) : 0.0;
+        $unknownIngressPct = $expTotalAvg > 0.0 ? min(100.0, round(100.0 * $expUnkAvg / $expTotalAvg, 1)) : null;
+
+        // Interface errors & discards from LibreNMS Port model
+        $portHealth = [
+            'ifSpeed' => $ifSpeed,
+            'ifOperStatus' => (string) ($port->ifOperStatus ?? 'unknown'),
+            'snmpInBps' => max(0.0, (float) ($port->ifInOctets_rate ?? 0)) * 8.0,
+            'snmpOutBps' => max(0.0, (float) ($port->ifOutOctets_rate ?? 0)) * 8.0,
+            'inErrors' => max(0.0, (float) ($port->ifInErrors_rate ?? 0)),
+            'outErrors' => max(0.0, (float) ($port->ifOutErrors_rate ?? 0)),
+            'inDiscards' => max(0.0, (float) ($port->ifInDiscards_rate ?? 0)),
+            'outDiscards' => max(0.0, (float) ($port->ifOutDiscards_rate ?? 0)),
+        ];
+
+        $ips = [];
+        foreach ($convComparison['contributors'] as $c) {
+            $ips[] = $c['source'];
+            $ips[] = $c['destination'];
+        }
+        $ipDevices = $viewer !== null
+            ? $this->enricher->resolve($ips, $viewer, isset($device->location_id) ? (int) $device->location_id : null)
+            : [];
+
+        $dossier = [
+            'ok' => true,
+            'deviceId' => (int) $device->device_id,
+            'deviceName' => trim((string) ($device->display ?: $device->hostname ?: 'Device #'.$device->device_id)),
+            'portId' => (int) $port->port_id,
+            'ifName' => $ifName,
+            'ifAlias' => trim((string) ($port->ifAlias ?? '')),
+            'windowStart' => $startDt->format('Y-m-d H:i').' UTC',
+            'windowEnd' => $endDt->format('Y-m-d H:i').' UTC',
+            'currentAvgBps' => $curAvg,
+            'currentPeakBps' => $curPeak,
+            'previousAvgBps' => $prevAvg,
+            'deltaPercent' => SiteRegionalOverviewService::percentDelta($curAvg, $prevAvg),
+            'currentUtilPct' => $curUtilPct,
+            'previousUtilPct' => $prevUtilPct,
+            'contributors' => $convComparison['contributors'],
+            'newPairs' => $convComparison['newPairs'],
+            'topSources' => $topSources,
+            'topDestinations' => $topDestinations,
+            'protocolChanges' => $protocolChanges,
+            'portHealth' => $portHealth,
+            'exporterHealth' => [
+                'exporterIp' => $exporterIp,
+                'unknownIngressPct' => $unknownIngressPct,
+            ],
+            'ipDevices' => $ipDevices,
+            'generatedAt' => $now->format('Y-m-d H:i').' UTC',
+        ];
+        $dossier['explanation'] = self::buildExplanation($dossier);
+
+        return $dossier;
+    }
+}

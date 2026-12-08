@@ -55,6 +55,17 @@ final class PortAlertInvestigation
         ], false);
     }
 
+    /** Direct link to the automatic 7-point Traffic Spike Investigation Dossier for a port alert. */
+    public static function spikeLink(object $alert, array $fault): ?string
+    {
+        $baseLink = self::link($alert, $fault);
+        if ($baseLink === null) {
+            return null;
+        }
+
+        return $baseLink.(str_contains($baseLink, '?') ? '&' : '?').'section=spike-report';
+    }
+
     /** Fit the window around the alert using the data that can exist when the link is opened. */
     public static function bounds(mixed $anchor, int $now = 0): array
     {

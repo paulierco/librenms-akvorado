@@ -67,3 +67,7 @@ Route::middleware(['api'])
 Route::middleware(['api'])
     ->get('/plugin/akvorado/api/health', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterHealthController::class, 'api'])
     ->name('akvorado.api.health');
+Route::middleware(['api'])
+    ->get('/plugin/akvorado/api/device/{device}/port/{portId}/spike-report', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\SpikeInvestigationApiController::class)
+    ->whereNumber(['device', 'portId'])
+    ->name('akvorado.api.spike');
