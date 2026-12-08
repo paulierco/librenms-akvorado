@@ -230,6 +230,35 @@
         </div>
 
         <div class="panel panel-default">
+            <div class="panel-heading"><strong>Retention &amp; Historical Time Limits</strong></div>
+            <div class="panel-body">
+                <div class="row">
+                    <div class="col-sm-4">
+                        <div class="form-group">
+                            <label for="akv-set-ret-days">Historical Lookback Retention (days, 1–365) <small class="text-muted"><code>AKVORADO_FLOW_RETENTION_DAYS</code></small></label>
+                            <input id="akv-set-ret-days" type="number" min="1" max="365" class="form-control" name="settings[retention_days]" value="{{ $val('retention_days', 8) }}" />
+                            <p class="help-block">Match your Akvorado ClickHouse retention (e.g. <code>90</code> days) to allow investigating older fixed windows.</p>
+                        </div>
+                    </div>
+                    <div class="col-sm-4">
+                        <div class="form-group">
+                            <label for="akv-set-max-range">Max Custom Range Span (days, 1–90) <small class="text-muted"><code>AKVORADO_FLOW_MAX_RANGE_DAYS</code></small></label>
+                            <input id="akv-set-max-range" type="number" min="1" max="90" class="form-control" name="settings[max_range_days]" value="{{ $val('max_range_days', 7) }}" />
+                            <p class="help-block">Maximum duration of a single custom time-range query.</p>
+                        </div>
+                    </div>
+                    <div class="col-sm-4">
+                        <div class="form-group">
+                            <label for="akv-set-hm-days">Max Traffic Heatmap Window (days, 7–180) <small class="text-muted"><code>AKVORADO_FLOW_HEATMAP_MAX_DAYS</code></small></label>
+                            <input id="akv-set-hm-days" type="number" min="7" max="180" class="form-control" name="settings[heatmap_max_days]" value="{{ $val('heatmap_max_days', 28) }}" />
+                            <p class="help-block">Unlocks 60d, 90d, and 180d heatmap lookback options when increased.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel panel-default">
             <div class="panel-heading"><strong>OT Security Zones &amp; Approved Communication Matrix</strong></div>
             <div class="panel-body">
                 <div class="form-group">

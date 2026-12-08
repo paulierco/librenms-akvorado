@@ -42,6 +42,9 @@ final class PluginSettings
         'ptr_cache_seconds' => ['type' => 'int', 'min' => 60, 'max' => 86400],
         'ptr_max_per_request' => ['type' => 'int', 'min' => 1, 'max' => 50],
         'advanced_filter' => ['type' => 'bool'],
+        'retention_days' => ['type' => 'int', 'min' => 1, 'max' => 365],
+        'max_range_days' => ['type' => 'int', 'min' => 1, 'max' => 90],
+        'heatmap_max_days' => ['type' => 'int', 'min' => 7, 'max' => 180],
         'ot_zones' => ['type' => 'json_object'],
         'ot_approved_matrix' => ['type' => 'json_object'],
     ];

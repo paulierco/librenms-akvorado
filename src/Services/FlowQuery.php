@@ -280,8 +280,48 @@ final class FlowQuery
         return $parts;
     }
 
+    /** Configured historical lookback retention in days (default 8, up to 365). */
+    public static function retentionDays(): int
+    {
+        $raw = 8;
+        if (function_exists('config')) {
+            try {
+                $raw = (int) config('akvorado-flow.retention_days', 8);
+            } catch (\Throwable) {
+                $raw = 8;
+            }
+        }
+
+        return max(1, min(365, $raw));
+    }
+
+    /** Configured maximum custom range span in days (default 7, up to 90 and <= retentionDays). */
+    public static function maxRangeDays(): int
+    {
+        $raw = 7;
+        if (function_exists('config')) {
+            try {
+                $raw = (int) config('akvorado-flow.max_range_days', 7);
+            } catch (\Throwable) {
+                $raw = 7;
+            }
+        }
+
+        return max(1, min(90, $raw, self::retentionDays()));
+    }
+
+    public static function retentionSeconds(): int
+    {
+        return self::retentionDays() * 86400;
+    }
+
+    public static function maxRangeSeconds(): int
+    {
+        return self::maxRangeDays() * 86400;
+    }
+
     /** Optional fixed zoom bounds; reject oversize, future or too-short windows. */
-    public static function bounds(mixed $start, mixed $end, int $now = 0): ?array
+    public static function bounds(mixed $start, mixed $end, int $now = 0, ?int $maxRangeDays = null, ?int $retentionDays = null): ?array
     {
         if (($start === null || $start === '') && ($end === null || $end === '')) { return null; }
         if (! is_string($start) || ! is_string($end)
@@ -290,10 +330,15 @@ final class FlowQuery
             throw new InvalidArgumentException('Invalid zoom timestamps');
         }
         $now = $now ?: time();
+        $retDays = $retentionDays !== null ? max(1, min(365, $retentionDays)) : self::retentionDays();
+        $spanDays = $maxRangeDays !== null ? max(1, min(90, $maxRangeDays, $retDays)) : min(self::maxRangeDays(), $retDays);
+        $maxSpanSec = $spanDays * 86400;
+        $retentionSec = $retDays * 86400;
+
         $first = (int) $start; $last = (int) $end;
-        if ($last <= $first || $last - $first < 300 || $last - $first > 604800
-            || $first < $now - 691200 || $last > $now + 60) {
-            throw new InvalidArgumentException('Zoom interval must be 5 minutes–7 days and within recent history');
+        if ($last <= $first || $last - $first < 300 || $last - $first > $maxSpanSec
+            || $first < $now - $retentionSec || $last > $now + 60) {
+            throw new InvalidArgumentException(sprintf('Zoom interval must be 5 minutes–%d days and within the last %d days', $spanDays, $retDays));
         }
         return [
             'start' => (new \DateTimeImmutable('@'.$first))->setTimezone(new \DateTimeZone('UTC')),

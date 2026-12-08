@@ -243,8 +243,10 @@
             const current=Math.floor(Date.now()/1000);
             if(end>current)end=current;
             if(end-start<300)start=end-300;
-            if(end-start>604800)start=end-604800;
-            if(start<current-691200)start=current-691200;
+            var maxSpan=Number(root.dataset.akvMaxSpan)||604800;
+            var maxRet=Number(root.dataset.akvMaxRet)||691200;
+            if(end-start>maxSpan)start=end-maxSpan;
+            if(start<current-maxRet)start=current-maxRet;
             if(end-start<300 || end<=start)return;
             const url=new URL(root.dataset.akvBaseUrl,window.location.href);
             url.searchParams.set('start',String(Math.round(start)));

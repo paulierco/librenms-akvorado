@@ -92,10 +92,11 @@
             return null;
         }
         $nowTs = time();
-        $start = max($ts - 300, $nowTs - 691200);
+        $retSec = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionSeconds();
+        $start = max($ts - 300, $nowTs - $retSec);
         $end = min($ts + 300, $nowTs);
         if ($end - $start < 300) {
-            $start = max($end - 300, $nowTs - 691200);
+            $start = max($end - 300, $nowTs - $retSec);
         }
         if ($end - $start < 300 || $end <= $start) {
             return null;
@@ -125,7 +126,7 @@
     ];
 
 @endphp
-<div class="akv-viz" data-akv-initialized="false" data-akv-initial-section="{{ $selectedSection }}" data-akv-sankey-loaded="{{ !empty($panel['sankeyView']) ? 'true' : 'false' }}" data-akv-sankey-view="{{ $sankeyView }}" data-akv-base-url="{{ $canDrill ? route('device.akvorado', ['device'=>$panel['deviceId']] + $baseParams) : '' }}">
+<div class="akv-viz" data-akv-initialized="false" data-akv-initial-section="{{ $selectedSection }}" data-akv-sankey-loaded="{{ !empty($panel['sankeyView']) ? 'true' : 'false' }}" data-akv-sankey-view="{{ $sankeyView }}" data-akv-max-span="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::maxRangeSeconds() }}" data-akv-max-ret="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionSeconds() }}" data-akv-base-url="{{ $canDrill ? route('device.akvorado', ['device'=>$panel['deviceId']] + $baseParams) : '' }}">
     <style>
         /* Palette is driven by variables so LibreNMS dark mode can override it wholesale.
            LibreNMS sets class "dark" on <html> (applySiteStyle in librenms.js); its tw_dark.css

@@ -76,7 +76,7 @@
                         };
                         $periodPresets = [15 => '15m', 60 => '1h', 360 => '6h', 1440 => '24h', 10080 => '7d'];
                         $nowTs = time();
-                        $minHistoryTs = $nowTs - 691200;
+                        $minHistoryTs = $nowTs - \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionSeconds();
                         $prevStepUrl = null;
                         $nextStepUrl = null;
                         if ($data['bounds']) {
@@ -489,7 +489,7 @@
                     </div>
                     <div class="panel-body">
                         <p style="margin:0 0 12px">
-                            The saved investigation <strong>“{{ $exp['name'] }}”</strong> refers to a fixed UTC time window that is no longer available within the 8-day retention limit.
+                            The saved investigation <strong>“{{ $exp['name'] }}”</strong> refers to a fixed UTC time window that is no longer available within the {{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionDays() }}-day retention limit.
                             No live rolling traffic was loaded automatically so this incident view cannot be confused with current traffic.
                         </p>
                         @if($expWindowLabel !== null)

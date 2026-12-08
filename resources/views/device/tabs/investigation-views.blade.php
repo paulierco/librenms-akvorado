@@ -3,8 +3,11 @@
     $fixed = isset($settings['start'], $settings['end']);
     $heatmap = $data['trafficHeatmap']['history'] ?? [];
     $end = $settings['end'] ?? $data['panel']['windowEnd'] ?? $heatmap['end'] ?? intdiv(time(), 60) * 60;
+    $retDays = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionDays();
+    $maxRangeDays = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::maxRangeDays();
+    $maxRangeSec = $maxRangeDays * 86400;
     $start = $settings['start'] ?? $data['panel']['windowStart']
-        ?? (isset($heatmap['start']) && $heatmap['start'] < $end ? max($heatmap['start'], $end - 604800) : $end - $settings['period'] * 60);
+        ?? (isset($heatmap['start']) && $heatmap['start'] < $end ? max($heatmap['start'], $end - $maxRangeSec) : $end - $settings['period'] * 60);
     $messages = $errors->getBag('akvoradoSavedView');
 @endphp
 <div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:flex-start;margin-bottom:10px">
@@ -24,7 +27,7 @@
         </div>
         <button type="submit" class="btn btn-default">Apply time range</button>
     </form>
-    <p class="text-muted" style="margin:6px 0;font-size:12px">Choose a range from 5 minutes to 7 days within the last 8 days. <span data-akv-local-preview></span></p>
+    <p class="text-muted" style="margin:6px 0;font-size:12px">Choose a range from 5 minutes to {{ $maxRangeDays }} days within the last {{ $retDays }} days. <span data-akv-local-preview></span></p>
 </details>
 <details @if(session()->has('akvoradoSavedStatus') || $messages->any()) open @endif>
     <summary style="cursor:pointer;font-size:12px;font-weight:600">Saved views @if($data['savedViews'] !== [])<span class="text-muted">({{ count($data['savedViews']) }})</span>@endif</summary>

@@ -13,15 +13,50 @@ use Illuminate\Support\Facades\Log;
 final class TrafficHeatmap
 {
     public const LOOKBACKS = [1 => 'Last 24 hours', 7 => 'Last 7 days', 14 => 'Last 14 days', 28 => 'Last 28 days'];
+    public const EXTENDED_LOOKBACKS = [
+        1 => 'Last 24 hours',
+        7 => 'Last 7 days',
+        14 => 'Last 14 days',
+        28 => 'Last 28 days',
+        60 => 'Last 60 days',
+        90 => 'Last 90 days',
+        180 => 'Last 180 days',
+    ];
     public const DIRECTIONS = ['both' => 'Ingress or egress', 'in' => 'Ingress', 'out' => 'Egress'];
 
     private const HOUR = 3600;
 
     public function __construct(private readonly ExporterResolver $resolver, private readonly AkvoradoClient $client) {}
 
-    public static function lookback(mixed $value): int
+    /** @return array<int,string> */
+    public static function lookbackOptions(?int $maxDays = null): array
     {
-        return (is_string($value) || is_int($value)) && isset(self::LOOKBACKS[$value]) ? (int)$value : 7;
+        if ($maxDays === null) {
+            $maxDays = 28;
+            if (function_exists('config')) {
+                try {
+                    $maxDays = (int) config('akvorado-flow.heatmap_max_days', 28);
+                } catch (\Throwable) {
+                    $maxDays = 28;
+                }
+            }
+        }
+        $cap = max(7, min(180, $maxDays));
+        $out = [];
+        foreach (self::EXTENDED_LOOKBACKS as $days => $label) {
+            if ($days <= $cap) {
+                $out[$days] = $label;
+            }
+        }
+
+        return $out;
+    }
+
+    public static function lookback(mixed $value, ?int $maxDays = null): int
+    {
+        $options = self::lookbackOptions($maxDays);
+
+        return (is_string($value) || is_int($value)) && isset($options[$value]) ? (int)$value : 7;
     }
 
     public static function direction(mixed $value): string

@@ -43,6 +43,9 @@ return [
     // user expressions are validated via Akvorado's /filter/validate endpoint and always
     // parenthesized inside the authorized ExporterAddress (and selected port) scope.
     'advanced_filter' => (bool) env('AKVORADO_FLOW_ADVANCED_FILTER', false),
+    'retention_days' => max(1, min(365, (int) env('AKVORADO_FLOW_RETENTION_DAYS', 8))),
+    'max_range_days' => max(1, min(90, (int) env('AKVORADO_FLOW_MAX_RANGE_DAYS', 7))),
+    'heatmap_max_days' => max(7, min(180, (int) env('AKVORADO_FLOW_HEATMAP_MAX_DAYS', 28))),
     'ot_zones' => (string) env('AKVORADO_FLOW_OT_ZONES', '{}'),
     'ot_approved_matrix' => (string) env('AKVORADO_FLOW_OT_APPROVED_MATRIX', '{}'),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection

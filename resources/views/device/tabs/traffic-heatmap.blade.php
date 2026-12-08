@@ -2,9 +2,10 @@
     $history = $trafficHeatmap['history'];
     $heatmapClass = \LibreNMS\Plugins\AkvoradoFlow\Services\TrafficHeatmap::class;
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
-    $lookbacks = $heatmapClass::LOOKBACKS;
+    $lookbacks = $heatmapClass::lookbackOptions();
     $directions = $heatmapClass::DIRECTIONS;
-    $oldestDrill = time() - 691200;
+    $retentionDays = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionDays();
+    $oldestDrill = time() - ($retentionDays * 86400);
 @endphp
 <div class="panel panel-default akv-heatmap">
     <style>
@@ -76,7 +77,7 @@
                 · {{ $selectedPort ? $selectedPort->ifName.' · '.$directions[$trafficHeatmap['direction']] : 'All observed device traffic' }}
                 · {{ $history['observed'] }} of {{ $history['hours'] }} hours with sampled traffic
             </p>
-            <p class="text-muted">Color shows average sampled L3 bitrate per complete UTC hour. Hover for the hourly average and peak collector bucket. Select an active cell within the last eight days to open that hour.</p>
+            <p class="text-muted">Color shows average sampled L3 bitrate per complete UTC hour. Hover for the hourly average and peak collector bucket. Select an active cell within the last {{ $retentionDays }} days to open that hour.</p>
             <div class="table-responsive">
                 <table class="akv-hm-table" aria-label="Hourly traffic by date and UTC hour">
                     <thead><tr>

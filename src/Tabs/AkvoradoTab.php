@@ -68,7 +68,8 @@ final class AkvoradoTab implements DeviceTab
         $lookback = $request->query('comparison_lookback');
         $rollingComparison = $section === 'port-comparison' && is_string($lookback) && ctype_digit($lookback);
         $heatmapLookback = $request->query('heatmap_lookback');
-        $rollingHeatmap = $section === 'traffic-heatmap' && is_string($heatmapLookback) && isset(TrafficHeatmap::LOOKBACKS[$heatmapLookback]);
+        $heatmapOptions = TrafficHeatmap::lookbackOptions();
+        $rollingHeatmap = $section === 'traffic-heatmap' && is_string($heatmapLookback) && isset($heatmapOptions[$heatmapLookback]);
         $rolling = $rollingComparison || $rollingHeatmap;
         $period = $rollingComparison ? $lookback : $request->query('period', (string) config('akvorado-flow.window_minutes', 60));
         $minutes = FlowQuery::window(is_scalar($period) ? (int) $period : 60);
