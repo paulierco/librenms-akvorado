@@ -61,15 +61,37 @@
                     <p class="help-block">Server-side base URL of the Akvorado Console API (no trailing slash). Must use HTTPS unless plain HTTP is enabled below.</p>
                 </div>
 
+                @php
+                    $currentTokenMode = (string) old('settings.bearer_token_mode', $tokenMode ?? 'inherit');
+                    $sourceBadge = match ($effectiveTokenSource ?? 'none') {
+                        'stored' => ['label-success', 'Active: stored UI token (encrypted)'],
+                        'env' => ['label-info', 'Active: inherited from .env'],
+                        'disabled' => ['label-warning', 'Disabled (ignoring .env)'],
+                        default => ['label-default', 'No token configured'],
+                    };
+                @endphp
                 <div class="form-group">
-                    <label for="akv-set-token">Bearer Token (optional) <small class="text-muted"><code>AKVORADO_FLOW_TOKEN</code></small></label>
+                    <label for="akv-set-token">
+                        Bearer Token (optional) <small class="text-muted"><code>AKVORADO_FLOW_TOKEN</code></small>
+                        <span class="label {{ $sourceBadge[0] }}" style="margin-left:6px">{{ $sourceBadge[1] }}</span>
+                    </label>
+                    <div style="display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 8px">
+                        <label class="radio-inline">
+                            <input type="radio" name="settings[bearer_token_mode]" value="inherit" @checked($currentTokenMode === 'inherit')>
+                            Inherit from <code>.env</code>
+                        </label>
+                        <label class="radio-inline">
+                            <input type="radio" name="settings[bearer_token_mode]" value="stored" @checked($currentTokenMode === 'stored')>
+                            Use stored UI token
+                        </label>
+                        <label class="radio-inline">
+                            <input type="radio" name="settings[bearer_token_mode]" value="disabled" @checked($currentTokenMode === 'disabled')>
+                            Disable bearer token
+                        </label>
+                    </div>
                     <input id="akv-set-token" type="password" class="form-control" name="settings[bearer_token]" autocomplete="new-password"
-                           placeholder="{{ !empty($hasStoredToken) ? 'Saved token present — leave blank to keep' : (!empty($hasEnvToken) ? 'Inherited from .env — enter a value to override' : 'Leave empty if Console needs no bearer token') }}" />
-                    @if(!empty($hasStoredToken))
-                        <div class="checkbox" style="margin-top:6px">
-                            <label><input type="checkbox" name="settings[clear_bearer_token]" value="1"> Clear saved UI token</label>
-                        </div>
-                    @endif
+                           placeholder="{{ !empty($hasStoredToken) ? 'Saved encrypted token present — enter a new value only to rotate it' : (!empty($hasEnvToken) ? 'Inherited from .env — enter a value to store an encrypted UI override' : 'Enter a bearer token to store encrypted in the database') }}" />
+                    <p class="help-block">Stored tokens are encrypted at rest with LibreNMS's application key. Choosing <strong>Disable bearer token</strong> prevents fallback to any <code>AKVORADO_FLOW_TOKEN</code> in <code>.env</code>.</p>
                 </div>
 
                 <div class="row">

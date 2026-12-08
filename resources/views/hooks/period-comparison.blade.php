@@ -30,8 +30,8 @@
                             $dstDev = isset($deviceForIp) ? $deviceForIp($row['destination']) : null;
                         @endphp
                         <tr>
-                            <td><code>{{ $row['source'] }}</code>@if($srcDev && ($srcDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@elseif($srcDev)<span class="akv-ptr-badge" title="PTR: {{ $srcDev['name'] }}">{{ $srcDev['name'] }}</span>@endif</td>
-                            <td><code>{{ $row['destination'] }}</code>@if($dstDev && ($dstDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@elseif($dstDev)<span class="akv-ptr-badge" title="PTR: {{ $dstDev['name'] }}">{{ $dstDev['name'] }}</span>@endif</td>
+                            <td><code>{{ $row['source'] }}</code>@include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'showIfName' => true])</td>
+                            <td><code>{{ $row['destination'] }}</code>@include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'showIfName' => true])</td>
                             <td>{{ $fmt::bitrate($row['previousBps']) }}</td>
                             <td>{{ $fmt::bitrate($row['bps']) }}</td>
                             <td>+{{ $fmt::bitrate($row['increaseBps']) }}</td>
@@ -57,8 +57,8 @@
                                 $dstDev = isset($deviceForIp) ? $deviceForIp($row['destination']) : null;
                             @endphp
                             <tr>
-                                <td><code>{{ $row['source'] }}</code>@if($srcDev)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@endif</td>
-                                <td><code>{{ $row['destination'] }}</code>@if($dstDev)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@endif</td>
+                                <td><code>{{ $row['source'] }}</code>@include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'showIfName' => true])</td>
+                                <td><code>{{ $row['destination'] }}</code>@include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'showIfName' => true])</td>
                                 <td>{{ $row['window'] === 'current' ? 'Current' : 'Previous' }}</td>
                                 <td>{{ $fmt::bitrate($row['bps']) }}</td>
                                 <td>{{ match ($row['otherObserved']) {

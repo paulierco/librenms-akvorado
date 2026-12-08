@@ -62,23 +62,57 @@ ok($saved['url'] === 'https://akvorado.example.net'
     && $saved['advanced_filter'] === true,
     'PluginSettings::sanitizeInput validates fields and preserves existing token when blank');
 
-// 3. Explicit token clear removes stored bearer_token.
-$cleared = PluginSettings::sanitizeInput([
+// 3. Explicit token disable (and legacy clear_bearer_token) prevents fallback to .env token.
+$disabled = PluginSettings::sanitizeInput([
+    'url' => 'https://akvorado.example.net',
+    'bearer_token_mode' => 'disabled',
+    'exporter_map' => '{}',
+], ['bearer_token' => 'existing-secret']);
+ok(! isset($disabled['bearer_token']) && ($disabled['bearer_token_mode'] ?? null) === 'disabled',
+    'bearer_token_mode=disabled clears stored token and records disabled state');
+$mergedDisabled = PluginSettings::merge($envBase, $disabled);
+ok(($mergedDisabled['bearer_token'] ?? null) === '',
+    'disabled bearer token does NOT fall back to .env AKVORADO_FLOW_TOKEN');
+
+$clearedLegacy = PluginSettings::sanitizeInput([
     'url' => 'https://akvorado.example.net',
     'clear_bearer_token' => '1',
     'exporter_map' => '{}',
 ], ['bearer_token' => 'existing-secret']);
-ok(! isset($cleared['bearer_token']), 'clear_bearer_token removes stored token');
+ok(! isset($clearedLegacy['bearer_token']) && ($clearedLegacy['bearer_token_mode'] ?? null) === 'disabled',
+    'legacy clear_bearer_token=1 maps to disabled mode');
 
-// 4. Reject invalid URLs, plain HTTP without opt-in, embedded creds, bad JSON, bad IPs.
+$inherited = PluginSettings::sanitizeInput([
+    'url' => 'https://akvorado.example.net',
+    'bearer_token_mode' => 'inherit',
+    'exporter_map' => '{}',
+], ['bearer_token' => 'existing-secret']);
+$mergedInherit = PluginSettings::merge($envBase, $inherited);
+ok(! isset($inherited['bearer_token']) && ($mergedInherit['bearer_token'] ?? null) === 'env-secret',
+    'bearer_token_mode=inherit falls back to .env token');
+
+// 3b. Exporter map trims IP whitespace on serialization and rejects empty JSON array [].
+$trimmedMap = PluginSettings::sanitizeInput([
+    'exporter_map' => '{"42": "  192.0.2.42  ", "sw1": " 2001:db8::1 "}',
+]);
+ok($trimmedMap['exporter_map'] === '{"42":"192.0.2.42","sw1":"2001:db8::1"}',
+    'exporter_map normalizes trimmed IP values before serialization');
+
+// 4. Reject invalid URLs, plain HTTP without opt-in, embedded creds, bad JSON, [], bad IPs, non-ints, out-of-range ints.
 foreach ([
     ['url' => 'http://akvorado.example.net', 'allow_http' => '0'],
     ['url' => 'https://user:pass@akvorado.example.net'],
     ['url' => 'ftp://akvorado.example.net'],
     ['exporter_map' => '{not-json'],
+    ['exporter_map' => '[]'],
     ['exporter_map' => '["192.0.2.1"]'],
     ['exporter_map' => '{"1":"not-an-ip"}'],
     ['timeout_seconds' => 'abc'],
+    ['timeout_seconds' => '7.9'],
+    ['timeout_seconds' => '1e1'],
+    ['timeout_seconds' => '999'],
+    ['timeout_seconds' => '0'],
+    ['bearer_token_mode' => 'stored', 'bearer_token' => ''],
 ] as $idx => $bad) {
     try {
         PluginSettings::sanitizeInput($bad);
@@ -113,8 +147,8 @@ ok(str_contains($routes, 'akvorado.settings.update') && str_contains($routes, 'a
     'settings update, reset, and test routes registered');
 ok(substr_count($ctrl, "Gate::authorize('plugin.admin')") === 3,
     'AkvoradoSettingsController enforces plugin.admin authorization on update, reset, and test');
-ok(str_contains($view, 'akv-test-conn') && str_contains($view, 'clear_bearer_token')
+ok(str_contains($view, 'akv-test-conn') && str_contains($view, 'bearer_token_mode')
     && str_contains($menuView, "route('plugin.settings'"),
-    'settings view includes live connection test, secret-safe token handling, and menu entry');
+    'settings view includes live connection test, 3-state token mode, and menu entry');
 
 echo "All PluginSettings tests passed.\n";

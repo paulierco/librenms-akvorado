@@ -49,9 +49,24 @@ final class AkvoradoTab implements DeviceTab
             'limit_type' => $data['limitType'] ?? null,
         ] + ($data['focus'] ?? []);
 
+        $expiredSavedView = null;
+        if ($data['bounds'] === null && is_string($request->query('expired_view')) && trim($request->query('expired_view')) !== '') {
+            $expName = mb_substr(trim($request->query('expired_view')), 0, 60);
+            $expStartRaw = $request->query('expired_start');
+            $expEndRaw = $request->query('expired_end');
+            $expStart = is_scalar($expStartRaw) && preg_match('/\A[0-9]+\z/', (string) $expStartRaw) === 1 ? (int) $expStartRaw : null;
+            $expEnd = is_scalar($expEndRaw) && preg_match('/\A[0-9]+\z/', (string) $expEndRaw) === 1 ? (int) $expEndRaw : null;
+            $expiredSavedView = [
+                'name' => $expName,
+                'start' => ($expStart !== null && $expEnd !== null && $expStart > 0 && $expEnd > $expStart) ? $expStart : null,
+                'end' => ($expStart !== null && $expEnd !== null && $expStart > 0 && $expEnd > $expStart) ? $expEnd : null,
+            ];
+        }
+
         return $data + [
             'viewSettings' => InvestigationView::query($settings, $data['bounds']),
             'savedViews' => app(SavedInvestigationViews::class)->forDevice($request->user(), (int)$device->device_id),
+            'expiredSavedView' => $expiredSavedView,
         ];
     }
 
@@ -216,7 +231,8 @@ final class AkvoradoTab implements DeviceTab
         if ($csvReport === null && ! empty($panel['ok'])) {
             $panel['ipDevices'] = app(IpEnricher::class)->resolve(
                 IpEnricher::extractFromPanel($panel),
-                $request->user()
+                $request->user(),
+                isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : null
             );
         }
         return [

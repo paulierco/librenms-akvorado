@@ -170,6 +170,7 @@
         .akv-viz .akv-dev-badge { display:inline-block;margin-left:5px;padding:1px 6px;border-radius:4px;background:var(--akv-chip-bg);color:var(--akv-chip-ink);font-size:10px;font-weight:600;text-decoration:none!important;vertical-align:middle;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
         .akv-viz .akv-dev-badge:hover { opacity:.85;text-decoration:underline!important }
         .akv-viz .akv-ptr-badge { display:inline-block;margin-left:5px;padding:1px 6px;border-radius:4px;border:1px solid var(--akv-border);color:var(--akv-muted);font-size:10px;vertical-align:middle;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
+        .akv-viz .akv-ambig-badge { display:inline-block;margin-left:5px;padding:1px 6px;border-radius:4px;background:rgba(217,119,6,.14);border:1px solid rgba(217,119,6,.45);color:#b45309;font-size:10px;font-weight:600;vertical-align:middle;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:help }
         .akv-viz .akv-exclude-btn { display:inline-block;margin-left:4px;padding:0 5px;border-radius:3px;border:1px solid var(--akv-border);color:var(--akv-muted);font-size:10px;font-weight:700;text-decoration:none!important;line-height:15px;vertical-align:middle }
         .akv-viz .akv-exclude-btn:hover { color:#c9302c;border-color:#c9302c }
         .akv-viz .akv-svc-tag { color:var(--akv-muted);font-size:11px;margin-left:3px }
@@ -663,13 +664,7 @@
                                     @else
                                         <span>{{ $entry['label'] }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }}</span>
                                     @endif
-                                    @if($rankDev)
-                                        @if(($rankDev['device_id'] ?? null) !== null)
-                                            <a class="akv-dev-badge" href="{{ url('/device/'.$rankDev['device_id']) }}" title="Open {{ $rankDev['name'] }} in LibreNMS">{{ $rankDev['name'] }}@if($rankDev['ifName']) · {{ $rankDev['ifName'] }}@endif</a>
-                                        @else
-                                            <span class="akv-ptr-badge" title="PTR: {{ $rankDev['name'] }}">{{ $rankDev['name'] }}</span>
-                                        @endif
-                                    @endif
+                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $rankDev, 'showIfName' => true])
                                     @if($rankExclude !== null)
                                         <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl($rankExclude) }}" title="Exclude {{ $entry['label'] }}">−</a>
                                     @endif
@@ -699,10 +694,10 @@
                                 @endphp
                                 <tr>
                                     <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['source']]) }}" title="Exclude {{ $flow['source'] }}">−</a>@else <code>{{ $flow['source'] }}</code>@if($canDrill && $flow['source'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif @endif
-                                        @if($srcDev && ($srcDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@elseif($srcDev)<span class="akv-ptr-badge" title="PTR: {{ $srcDev['name'] }}">{{ $srcDev['name'] }}</span>@endif
+                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'showIfName' => true])
                                     </td>
                                     <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['destination']]) }}" title="Exclude {{ $flow['destination'] }}">−</a>@else <code>{{ $flow['destination'] }}</code> @endif
-                                        @if($dstDev && ($dstDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@elseif($dstDev)<span class="akv-ptr-badge" title="PTR: {{ $dstDev['name'] }}">{{ $dstDev['name'] }}</span>@endif
+                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'showIfName' => true])
                                     </td>
                                     <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                                 </tr>
@@ -738,7 +733,7 @@
                                                 <span>{{ $talker['address'] }}</span>
                                                 @if($canDrill && $talker['address'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif
                                             @endif
-                                            @if($talkerDev && ($talkerDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$talkerDev['device_id']) }}" title="Open {{ $talkerDev['name'] }} in LibreNMS">{{ $talkerDev['name'] }}@if($talkerDev['ifName']) · {{ $talkerDev['ifName'] }}@endif</a>@elseif($talkerDev)<span class="akv-ptr-badge" title="PTR: {{ $talkerDev['name'] }}">{{ $talkerDev['name'] }}</span>@endif
+                                            @include('akvorado-flow::hooks.ip-badge', ['dev' => $talkerDev, 'showIfName' => true])
                                         </span><strong>{{ $fmt::bitrate((float)$talker['bps']) }}</strong></div>
                                     @endforeach
                                 </div>
@@ -771,10 +766,10 @@
                             @endphp
                             <tr>
                                 <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['source']]) }}" title="Exclude {{ $flow['source'] }}">−</a>@else {{ $flow['source'] }}@if($canDrill && $flow['source'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif @endif
-                                    @if($srcDev && ($srcDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$srcDev['device_id']) }}" title="Open {{ $srcDev['name'] }} in LibreNMS">{{ $srcDev['name'] }}@if($srcDev['ifName']) · {{ $srcDev['ifName'] }}@endif</a>@elseif($srcDev)<span class="akv-ptr-badge" title="PTR: {{ $srcDev['name'] }}">{{ $srcDev['name'] }}</span>@endif
+                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'showIfName' => true])
                                 </td>
                                 <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['destination']]) }}" title="Exclude {{ $flow['destination'] }}">−</a>@else {{ $flow['destination'] }} @endif
-                                    @if($dstDev && ($dstDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$dstDev['device_id']) }}" title="Open {{ $dstDev['name'] }} in LibreNMS">{{ $dstDev['name'] }}@if($dstDev['ifName']) · {{ $dstDev['ifName'] }}@endif</a>@elseif($dstDev)<span class="akv-ptr-badge" title="PTR: {{ $dstDev['name'] }}">{{ $dstDev['name'] }}</span>@endif
+                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'showIfName' => true])
                                 </td>
                                 <td>{{ ['6'=>'TCP','17'=>'UDP','1'=>'ICMP','58'=>'ICMPv6'][$flow['protocol']] ?? $flow['protocol'] }}</td>
                                 <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $flow['port'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}">−</a>@else {{ $flow['port'] }} @endif @if($svc)<span class="akv-svc-tag">({{ $svc }})</span>@endif</td>
@@ -865,7 +860,7 @@
                                             $colDev = in_array($colDim, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($value) : null;
                                         @endphp
                                         <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$value,'section'=>'sankey']) }}">{{ $value }}</a>@else {{ $value }} @endif
-                                            @if($colDev && ($colDev['device_id'] ?? null) !== null)<a class="akv-dev-badge" href="{{ url('/device/'.$colDev['device_id']) }}" title="Open {{ $colDev['name'] }} in LibreNMS">{{ $colDev['name'] }}@if($colDev['ifName']) · {{ $colDev['ifName'] }}@endif</a>@elseif($colDev)<span class="akv-ptr-badge" title="PTR: {{ $colDev['name'] }}">{{ $colDev['name'] }}</span>@endif
+                                            @include('akvorado-flow::hooks.ip-badge', ['dev' => $colDev, 'showIfName' => true])
                                         </td>
                                     @endforeach
                                     <td>{{ $fmt::bitrate((float)$path['bps']) }}</td>

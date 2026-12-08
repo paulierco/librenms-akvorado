@@ -57,6 +57,7 @@
         .akv-global-table tbody tr td:first-child { border-radius:5px 0 0 5px; }
         .akv-global-table tbody tr td:last-child { border-radius:0 5px 5px 0; }
         .akv-global-table th:last-child, .akv-global-table td:last-child { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+        .akv-global-ambig { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:rgba(217,119,6,.14); border:1px solid rgba(217,119,6,.45); color:#b45309; font-size:10px; font-weight:600; vertical-align:middle; cursor:help; }
         @media (max-width:990px) { .akv-global-card { grid-column:span 12; } }
     </style>
 
@@ -213,13 +214,7 @@
                                     @else
                                         {{ $row['label'] }}{{ !empty($row['isOther']) ? ' (remainder)' : '' }}
                                     @endif
-                                    @if($rankDev)
-                                        @if(($rankDev['device_id'] ?? null) !== null)
-                                            <a class="akv-global-badge" href="{{ url('/device/'.$rankDev['device_id']) }}" title="Open {{ $rankDev['name'] }} in LibreNMS">{{ $rankDev['name'] }}</a>
-                                        @else
-                                            <span class="akv-global-ptr" title="PTR: {{ $rankDev['name'] }}">{{ $rankDev['name'] }}</span>
-                                        @endif
-                                    @endif
+                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $rankDev, 'deviceClass' => 'akv-global-badge', 'ptrClass' => 'akv-global-ptr', 'ambigClass' => 'akv-global-ambig'])
                                     @if($excludeChange !== null)
                                         <a class="akv-global-exclude" href="{{ $globalUrl($excludeChange) }}" title="Exclude {{ $row['label'] }}">−</a>
                                     @endif
@@ -284,13 +279,7 @@
                                                         <code>{{ $flow['source'] }}</code>
                                                         @if($flow['source'] === '::')<a class="akv-global-exclude" href="{{ $globalUrl(['hide_non_ip' => '1']) }}" title="Hide non-IP (::)">−</a>@endif
                                                     @endif
-                                                    @if($srcDev)
-                                                        @if(($srcDev['device_id'] ?? null) !== null)
-                                                            <a class="akv-global-badge" href="{{ url('/device/'.$srcDev['device_id']) }}">{{ $srcDev['name'] }}</a>
-                                                        @else
-                                                            <span class="akv-global-ptr" title="PTR: {{ $srcDev['name'] }}">{{ $srcDev['name'] }}</span>
-                                                        @endif
-                                                    @endif
+                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'deviceClass' => 'akv-global-badge', 'ptrClass' => 'akv-global-ptr', 'ambigClass' => 'akv-global-ambig'])
                                                 </td>
                                                 <td>
                                                     @if($validIp($flow['destination']))
@@ -299,13 +288,7 @@
                                                     @else
                                                         <code>{{ $flow['destination'] }}</code>
                                                     @endif
-                                                    @if($dstDev)
-                                                        @if(($dstDev['device_id'] ?? null) !== null)
-                                                            <a class="akv-global-badge" href="{{ url('/device/'.$dstDev['device_id']) }}">{{ $dstDev['name'] }}</a>
-                                                        @else
-                                                            <span class="akv-global-ptr" title="PTR: {{ $dstDev['name'] }}">{{ $dstDev['name'] }}</span>
-                                                        @endif
-                                                    @endif
+                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'deviceClass' => 'akv-global-badge', 'ptrClass' => 'akv-global-ptr', 'ambigClass' => 'akv-global-ambig'])
                                                 </td>
                                                 <td>{{ $fmt::bitrate((float) $flow['bps']) }}</td>
                                             </tr>

@@ -20,6 +20,10 @@ final class IpEnricher
 {
     public const MAX_IPS = 120;
     public const PTR_BUDGET_SECONDS = 1.5;
+    public const PTR_QUERY_TIMEOUT_SECONDS = 0.35;
+
+    /** @var list<string>|null */
+    private static ?array $nameservers = null;
 
     /** @var null|callable(string): (string|false) */
     private $ptrResolver;
@@ -144,10 +148,14 @@ final class IpEnricher
     /**
      * Resolve normalized IPs to authorized LibreNMS devices/ports.
      *
+     * When multiple authorized devices share an IP (overlapping RFC1918 / VRF / OT networks),
+     * prefers a unique match in $preferredLocationId if provided, otherwise returns an
+     * 'ambiguous' entry instead of silently picking an arbitrary device.
+     *
      * @param list<string> $ips
-     * @return array<string,array{device_id:int,name:string,ifName:?string,port_id:?int}>
+     * @return array<string,array{type:string,device_id:?int,name:string,ifName:?string,port_id:?int,matches?:list<string>,match_count?:int}>
      */
-    public function resolve(array $ips, ?User $viewer): array
+    public function resolve(array $ips, ?User $viewer, ?int $preferredLocationId = null): array
     {
         if ($viewer === null || $ips === []) {
             return [];
@@ -172,7 +180,8 @@ final class IpEnricher
             return [];
         }
 
-        $resolved = [];
+        /** @var array<string,array<int,array{type:string,device_id:int,name:string,ifName:?string,port_id:?int,location_id:?int}>> $candidates */
+        $candidates = [];
         try {
             if ($v4List !== [] && class_exists(Ipv4Address::class)) {
                 $rows = Ipv4Address::query()
@@ -180,20 +189,24 @@ final class IpEnricher
                     ->whereIn('ipv4_address', $v4List)
                     ->with([
                         'port' => static fn ($q) => $q->where('deleted', 0)->select(['port_id', 'device_id', 'ifName', 'ifDescr']),
-                        'port.device' => static fn ($q) => $q->select(['device_id', 'hostname', 'sysName', 'display']),
+                        'port.device' => static fn ($q) => $q->select(['device_id', 'hostname', 'sysName', 'display', 'location_id']),
                     ])
                     ->get(['ipv4_address', 'port_id']);
                 foreach ($rows as $row) {
                     $ip = self::normalizeIp($row->ipv4_address ?? null);
                     $port = $row->port ?? null;
                     $device = $port?->device ?? null;
-                    if ($ip === null || $device === null || isset($resolved[$ip])) {
+                    if ($ip === null || $device === null) {
+                        continue;
+                    }
+                    $devId = (int) ($device->device_id ?? 0);
+                    if ($devId <= 0 || isset($candidates[$ip][$devId])) {
                         continue;
                     }
                     if (! Gate::forUser($viewer)->allows('view', $device)) {
                         continue;
                     }
-                    $resolved[$ip] = self::entry($device, $port);
+                    $candidates[$ip][$devId] = self::entry($device, $port);
                 }
             }
 
@@ -203,25 +216,29 @@ final class IpEnricher
                     ->whereIn('ipv6_compressed', $v6List)
                     ->with([
                         'port' => static fn ($q) => $q->where('deleted', 0)->select(['port_id', 'device_id', 'ifName', 'ifDescr']),
-                        'port.device' => static fn ($q) => $q->select(['device_id', 'hostname', 'sysName', 'display']),
+                        'port.device' => static fn ($q) => $q->select(['device_id', 'hostname', 'sysName', 'display', 'location_id']),
                     ])
                     ->get(['ipv6_compressed', 'port_id']);
                 foreach ($rows as $row) {
                     $ip = self::normalizeIp($row->ipv6_compressed ?? null);
                     $port = $row->port ?? null;
                     $device = $port?->device ?? null;
-                    if ($ip === null || $device === null || isset($resolved[$ip])) {
+                    if ($ip === null || $device === null) {
+                        continue;
+                    }
+                    $devId = (int) ($device->device_id ?? 0);
+                    if ($devId <= 0 || isset($candidates[$ip][$devId])) {
                         continue;
                     }
                     if (! Gate::forUser($viewer)->allows('view', $device)) {
                         continue;
                     }
-                    $resolved[$ip] = self::entry($device, $port);
+                    $candidates[$ip][$devId] = self::entry($device, $port);
                 }
             }
 
             // Fallback: match remaining IPs against LibreNMS device management IPs (`devices.ip` is binary inet_pton).
-            $remaining = array_diff(array_merge($v4List, $v6List), array_keys($resolved));
+            $remaining = array_diff(array_merge($v4List, $v6List), array_keys($candidates));
             if ($remaining !== [] && class_exists(Device::class)) {
                 $packed = [];
                 foreach ($remaining as $ip) {
@@ -234,21 +251,30 @@ final class IpEnricher
                     $devices = Device::query()
                         ->hasAccess($viewer)
                         ->whereIn('ip', $packed)
-                        ->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
+                        ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id']);
                     foreach ($devices as $device) {
                         $ip = self::normalizeIp($device->ip ?? null);
-                        if ($ip === null || isset($resolved[$ip])) {
+                        if ($ip === null) {
+                            continue;
+                        }
+                        $devId = (int) ($device->device_id ?? 0);
+                        if ($devId <= 0 || isset($candidates[$ip][$devId])) {
                             continue;
                         }
                         if (! Gate::forUser($viewer)->allows('view', $device)) {
                             continue;
                         }
-                        $resolved[$ip] = self::entry($device, null);
+                        $candidates[$ip][$devId] = self::entry($device, null);
                     }
                 }
             }
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: IP device enrichment unavailable', ['exception_type' => get_class($e)]);
+        }
+
+        $resolved = [];
+        foreach ($candidates as $ip => $deviceMap) {
+            $resolved[$ip] = self::disambiguateCandidates(array_values($deviceMap), $preferredLocationId);
         }
 
         if (config('akvorado-flow.ptr_lookup', false)) {
@@ -270,7 +296,51 @@ final class IpEnricher
     }
 
     /**
+     * Disambiguate one or more authorized LibreNMS device candidates for a single IP.
+     *
+     * @param list<array{type:string,device_id:int,name:string,ifName:?string,port_id:?int,location_id?:?int}> $candidates
+     * @return array{type:string,device_id:?int,name:string,ifName:?string,port_id:?int,matches?:list<string>,match_count?:int}
+     */
+    public static function disambiguateCandidates(array $candidates, ?int $preferredLocationId = null): array
+    {
+        if (count($candidates) === 1) {
+            $only = $candidates[0];
+            unset($only['location_id']);
+
+            return $only;
+        }
+
+        if ($preferredLocationId !== null && $preferredLocationId > 0) {
+            $sameSite = array_values(array_filter(
+                $candidates,
+                static fn (array $c): bool => isset($c['location_id']) && (int) $c['location_id'] === $preferredLocationId
+            ));
+            if (count($sameSite) === 1) {
+                $picked = $sameSite[0];
+                unset($picked['location_id']);
+
+                return $picked;
+            }
+        }
+
+        $names = array_values(array_unique(array_map(static fn (array $c): string => $c['name'], $candidates)));
+        sort($names, SORT_NATURAL | SORT_FLAG_CASE);
+
+        return [
+            'type' => 'ambiguous',
+            'device_id' => null,
+            'name' => sprintf('Ambiguous (%d devices)', count($candidates)),
+            'ifName' => null,
+            'port_id' => null,
+            'matches' => array_slice($names, 0, 5),
+            'match_count' => count($candidates),
+        ];
+    }
+
+    /**
      * Opt-in bounded & cached reverse DNS (PTR) lookup for non-LibreNMS IPs.
+     * Uses non-blocking UDP DNS queries bounded by the remaining wall-clock budget
+     * so slow or unreachable resolvers cannot stall PHP-FPM workers.
      *
      * @param list<string> $ips
      * @return array<string,string>
@@ -283,7 +353,6 @@ final class IpEnricher
         $ttl = max(60, min(86400, (int) config('akvorado-flow.ptr_cache_seconds', 3600)));
         $negativeTtl = min(300, $ttl);
         $maxLookups = max(1, min(50, (int) config('akvorado-flow.ptr_max_per_request', 20)));
-        $resolver = $this->ptrResolver ?? static fn (string $ip): string|false => @gethostbyaddr($ip);
 
         $hosts = [];
         $uncachedCount = 0;
@@ -313,13 +382,17 @@ final class IpEnricher
                 continue;
             }
 
-            if ($uncachedCount >= $maxLookups || microtime(true) >= $deadline) {
+            $remaining = $deadline - microtime(true);
+            if ($uncachedCount >= $maxLookups || $remaining < 0.05) {
                 continue;
             }
             $uncachedCount++;
             $host = null;
             try {
-                $host = self::sanitizeHostname($resolver($ip), $ip);
+                $result = $this->ptrResolver !== null
+                    ? ($this->ptrResolver)($ip)
+                    : self::udpPtrLookup($ip, min(self::PTR_QUERY_TIMEOUT_SECONDS, $remaining));
+                $host = self::sanitizeHostname($result, $ip);
             } catch (\Throwable) {
                 $host = null;
             }
@@ -340,7 +413,235 @@ final class IpEnricher
         return $hosts;
     }
 
-    /** @return array{type:string,device_id:int,name:string,ifName:?string,port_id:?int} */
+    /**
+     * Perform a strictly bounded non-blocking UDP DNS PTR query against system resolvers.
+     */
+    public static function udpPtrLookup(string $ip, float $timeoutSeconds, ?array $nameservers = null): string|false
+    {
+        if ($timeoutSeconds <= 0.0) {
+            return false;
+        }
+        $servers = $nameservers ?? self::systemNameservers();
+        if ($servers === []) {
+            return false;
+        }
+        try {
+            $txId = random_int(1, 65535);
+        } catch (\Throwable) {
+            $txId = mt_rand(1, 65535);
+        }
+        $packet = self::buildPtrQuery($ip, $txId);
+        if ($packet === null) {
+            return false;
+        }
+
+        $deadline = microtime(true) + $timeoutSeconds;
+        foreach (array_slice($servers, 0, 2) as $server) {
+            $left = $deadline - microtime(true);
+            if ($left < 0.02) {
+                break;
+            }
+            $target = str_contains($server, ':') ? sprintf('udp://[%s]:53', $server) : sprintf('udp://%s:53', $server);
+            $errno = 0;
+            $errstr = '';
+            $sock = @stream_socket_client($target, $errno, $errstr, $left, STREAM_CLIENT_CONNECT);
+            if (! is_resource($sock)) {
+                continue;
+            }
+            try {
+                stream_set_blocking($sock, false);
+                if (@fwrite($sock, $packet) !== strlen($packet)) {
+                    continue;
+                }
+                $read = [$sock];
+                $write = null;
+                $except = null;
+                $sec = (int) floor($left);
+                $usec = (int) (($left - $sec) * 1_000_000);
+                if (@stream_select($read, $write, $except, $sec, $usec) !== 1) {
+                    continue;
+                }
+                $resp = @fread($sock, 1024);
+                if (is_string($resp) && $resp !== '') {
+                    $ptr = self::parsePtrResponse($resp, $txId);
+                    if ($ptr !== null) {
+                        return $ptr;
+                    }
+
+                    // Server answered authoritatively (e.g. NXDOMAIN/NOERROR without PTR); do not retry next server.
+                    return false;
+                }
+            } finally {
+                @fclose($sock);
+            }
+        }
+
+        return false;
+    }
+
+    /** Build an RFC 1035 DNS PTR query packet for an IPv4 or IPv6 address. */
+    public static function buildPtrQuery(string $ip, ?int $txId = null): ?string
+    {
+        $packed = @inet_pton($ip);
+        if ($packed === false) {
+            return null;
+        }
+        if (strlen($packed) === 4) {
+            $bytes = array_values(unpack('C4', $packed));
+            $labels = [
+                (string) $bytes[3],
+                (string) $bytes[2],
+                (string) $bytes[1],
+                (string) $bytes[0],
+                'in-addr',
+                'arpa',
+            ];
+        } elseif (strlen($packed) === 16) {
+            $hex = bin2hex($packed);
+            $labels = array_reverse(str_split($hex));
+            $labels[] = 'ip6';
+            $labels[] = 'arpa';
+        } else {
+            return null;
+        }
+
+        $qname = '';
+        foreach ($labels as $label) {
+            $qname .= chr(strlen($label)).$label;
+        }
+        $qname .= "\0";
+
+        $id = ($txId ?? 1) & 0xFFFF;
+
+        // Header: ID, RD=1 (0x0100), QDCOUNT=1, ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
+        return pack('nnnnnn', $id, 0x0100, 1, 0, 0, 0).$qname.pack('nn', 12, 1);
+    }
+
+    /** Parse the first PTR record from an RFC 1035 DNS response packet. */
+    public static function parsePtrResponse(string $packet, int $expectedTxId): ?string
+    {
+        $len = strlen($packet);
+        if ($len < 12) {
+            return null;
+        }
+        $hdr = unpack('nid/nflags/nqd/nan/nns/nar', substr($packet, 0, 12));
+        if (! is_array($hdr) || $hdr['id'] !== ($expectedTxId & 0xFFFF)) {
+            return null;
+        }
+        // QR must be 1 (response) and RCODE must be 0 (NOERROR).
+        if (($hdr['flags'] & 0x8000) === 0 || ($hdr['flags'] & 0x000F) !== 0 || $hdr['an'] < 1) {
+            return null;
+        }
+
+        $offset = 12;
+        for ($i = 0; $i < $hdr['qd']; $i++) {
+            if (self::readDnsName($packet, $offset) === null || $offset + 4 > $len) {
+                return null;
+            }
+            $offset += 4; // QTYPE + QCLASS
+        }
+
+        for ($i = 0; $i < $hdr['an']; $i++) {
+            if (self::readDnsName($packet, $offset) === null || $offset + 10 > $len) {
+                return null;
+            }
+            $rr = unpack('ntype/nclass/Nttl/nrdlen', substr($packet, $offset, 10));
+            $offset += 10;
+            if (! is_array($rr) || $offset + $rr['rdlen'] > $len) {
+                return null;
+            }
+            $rdataOffset = $offset;
+            $offset += $rr['rdlen'];
+            if ($rr['type'] === 12 && $rr['class'] === 1) {
+                $targetOffset = $rdataOffset;
+                $name = self::readDnsName($packet, $targetOffset);
+                if ($name !== null && $name !== '') {
+                    return $name;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /** Decode a DNS domain name with compression pointer support and loop guard. */
+    private static function readDnsName(string $packet, int &$offset): ?string
+    {
+        $len = strlen($packet);
+        $labels = [];
+        $jumped = false;
+        $origNext = $offset;
+        $cursor = $offset;
+        $jumps = 0;
+
+        while ($cursor < $len) {
+            $b = ord($packet[$cursor]);
+            if ($b === 0) {
+                $cursor++;
+                if (! $jumped) {
+                    $origNext = $cursor;
+                }
+                $offset = $origNext;
+
+                return implode('.', $labels);
+            }
+            if (($b & 0xC0) === 0xC0) {
+                if ($cursor + 1 >= $len || ++$jumps > 16) {
+                    return null;
+                }
+                $ptr = (($b & 0x3F) << 8) | ord($packet[$cursor + 1]);
+                if ($ptr >= $len) {
+                    return null;
+                }
+                if (! $jumped) {
+                    $origNext = $cursor + 2;
+                    $jumped = true;
+                }
+                $cursor = $ptr;
+                continue;
+            }
+            if (($b & 0xC0) !== 0) {
+                return null;
+            }
+            $cursor++;
+            if ($cursor + $b > $len) {
+                return null;
+            }
+            $labels[] = substr($packet, $cursor, $b);
+            $cursor += $b;
+        }
+
+        return null;
+    }
+
+    /** @return list<string> */
+    private static function systemNameservers(): array
+    {
+        if (self::$nameservers !== null) {
+            return self::$nameservers;
+        }
+        $servers = [];
+        $lines = @file('/etc/resolv.conf', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if (is_array($lines)) {
+            foreach ($lines as $line) {
+                $trimmed = trim($line);
+                if ($trimmed === '' || str_starts_with($trimmed, '#') || str_starts_with($trimmed, ';')) {
+                    continue;
+                }
+                if (preg_match('/\Anameserver\s+(\S+)/i', $trimmed, $m) === 1) {
+                    $ip = $m[1];
+                    if (filter_var($ip, FILTER_VALIDATE_IP) !== false) {
+                        $servers[] = $ip;
+                    }
+                }
+            }
+        }
+        self::$nameservers = array_values(array_unique($servers));
+
+        return self::$nameservers;
+    }
+
+    /** @return array{type:string,device_id:int,name:string,ifName:?string,port_id:?int,location_id:?int} */
     private static function entry(object $device, ?object $port): array
     {
         $name = trim((string) ($device->display ?? ''));
@@ -348,6 +649,9 @@ final class IpEnricher
             $name = trim((string) ($device->hostname ?? $device->sysName ?? ''));
         }
         $ifName = $port !== null ? trim((string) ($port->ifName ?: ($port->ifDescr ?? ''))) : '';
+        $locationId = isset($device->location_id) && is_numeric($device->location_id) && (int) $device->location_id > 0
+            ? (int) $device->location_id
+            : null;
 
         return [
             'type' => 'device',
@@ -355,6 +659,7 @@ final class IpEnricher
             'name' => $name !== '' ? $name : 'Device #'.(int) ($device->device_id ?? 0),
             'ifName' => $ifName !== '' ? $ifName : null,
             'port_id' => $port !== null ? (int) ($port->port_id ?? 0) : null,
+            'location_id' => $locationId,
         ];
     }
 }

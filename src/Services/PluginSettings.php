@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
+use Illuminate\Support\Facades\Crypt;
 use InvalidArgumentException;
 
 /**
@@ -14,10 +15,17 @@ use InvalidArgumentException;
  */
 final class PluginSettings
 {
-    /** @var array<string,array{type:string,min?:int,max?:int}> */
+    public const TOKEN_MODE_INHERIT = 'inherit';
+    public const TOKEN_MODE_STORED = 'stored';
+    public const TOKEN_MODE_DISABLED = 'disabled';
+
+    private const ENCRYPTED_PREFIX = 'enc:';
+
+    /** @var array<string,array{type:string,min?:int,max?:int,values?:list<string>}> */
     public const SCHEMA = [
         'url' => ['type' => 'url'],
         'bearer_token' => ['type' => 'secret'],
+        'bearer_token_mode' => ['type' => 'enum', 'values' => [self::TOKEN_MODE_INHERIT, self::TOKEN_MODE_STORED, self::TOKEN_MODE_DISABLED]],
         'allow_http' => ['type' => 'bool'],
         'timeout_seconds' => ['type' => 'int', 'min' => 1, 'max' => 60],
         'cache_seconds' => ['type' => 'int', 'min' => 0, 'max' => 3600],
@@ -47,6 +55,9 @@ final class PluginSettings
     {
         $merged = $baseConfig;
         foreach (self::SCHEMA as $key => $spec) {
+            if ($key === 'bearer_token' || $key === 'bearer_token_mode') {
+                continue;
+            }
             if (! array_key_exists($key, $stored)) {
                 continue;
             }
@@ -61,18 +72,13 @@ final class PluginSettings
                         $merged[$key] = $val;
                     }
                     break;
-                case 'secret':
-                    $val = (string) $raw;
-                    if ($val !== '') {
-                        $merged[$key] = $val;
-                    }
-                    break;
                 case 'bool':
                     $merged[$key] = self::toBool($raw);
                     break;
                 case 'int':
-                    if (is_numeric($raw)) {
-                        $merged[$key] = max($spec['min'], min($spec['max'], (int) $raw));
+                    $parsed = self::parseStrictInt($raw);
+                    if ($parsed !== null) {
+                        $merged[$key] = max($spec['min'], min($spec['max'], $parsed));
                     }
                     break;
                 case 'json_object':
@@ -84,13 +90,41 @@ final class PluginSettings
             }
         }
 
+        // Resolve 3-state bearer token precedence: disabled > stored > inherit (.env).
+        $mode = self::storedTokenMode($stored);
+        if ($mode === self::TOKEN_MODE_DISABLED) {
+            $merged['bearer_token'] = '';
+        } elseif ($mode === self::TOKEN_MODE_STORED) {
+            $secret = is_string($stored['bearer_token'] ?? null) ? self::decryptSecret($stored['bearer_token']) : '';
+            if ($secret !== '') {
+                $merged['bearer_token'] = $secret;
+            }
+        }
+
         return $merged;
     }
 
     /**
+     * Determine the effective token mode stored in settings (backwards-compatible with legacy records).
+     *
+     * @param array<string,mixed> $stored
+     */
+    public static function storedTokenMode(array $stored): string
+    {
+        $rawMode = is_string($stored['bearer_token_mode'] ?? null) ? strtolower(trim($stored['bearer_token_mode'])) : '';
+        if (in_array($rawMode, [self::TOKEN_MODE_INHERIT, self::TOKEN_MODE_STORED, self::TOKEN_MODE_DISABLED], true)) {
+            return $rawMode;
+        }
+        if (isset($stored['bearer_token']) && is_string($stored['bearer_token']) && $stored['bearer_token'] !== '') {
+            return self::TOKEN_MODE_STORED;
+        }
+
+        return self::TOKEN_MODE_INHERIT;
+    }
+
+    /**
      * Validate and normalize submitted form input into a clean storable settings array.
-     * Preserves an existing saved bearer_token when the form leaves it blank unless
-     * clear_bearer_token is explicitly checked.
+     * Supports 3 explicit bearer token states (inherit / stored / disabled) and encrypts stored tokens at rest.
      *
      * @param array<string,mixed> $input
      * @param array<string,mixed> $existing
@@ -119,57 +153,162 @@ final class PluginSettings
         }
 
         $clearToken = self::toBool($input['clear_bearer_token'] ?? false);
+        $requestedMode = is_string($input['bearer_token_mode'] ?? null)
+            ? strtolower(trim($input['bearer_token_mode']))
+            : '';
+        if ($requestedMode !== '' && ! in_array($requestedMode, [self::TOKEN_MODE_INHERIT, self::TOKEN_MODE_STORED, self::TOKEN_MODE_DISABLED], true)) {
+            throw new InvalidArgumentException('Invalid bearer token mode.');
+        }
+
         $newToken = trim((string) ($input['bearer_token'] ?? ''));
-        if ($clearToken) {
-            // Omit bearer_token from stored settings so it is cleared.
+        $existingToken = isset($existing['bearer_token']) && is_string($existing['bearer_token']) && $existing['bearer_token'] !== ''
+            ? $existing['bearer_token']
+            : null;
+
+        if ($clearToken && $requestedMode === '') {
+            $requestedMode = self::TOKEN_MODE_DISABLED;
+        }
+
+        if ($requestedMode === self::TOKEN_MODE_DISABLED) {
+            $out['bearer_token_mode'] = self::TOKEN_MODE_DISABLED;
+        } elseif ($requestedMode === self::TOKEN_MODE_INHERIT) {
+            $out['bearer_token_mode'] = self::TOKEN_MODE_INHERIT;
         } elseif ($newToken !== '') {
             if (strlen($newToken) > 1024 || preg_match('/[\x00-\x1F\x7F]/', $newToken)) {
                 throw new InvalidArgumentException('Bearer token contains invalid characters or exceeds 1024 bytes.');
             }
-            $out['bearer_token'] = $newToken;
-        } elseif (isset($existing['bearer_token']) && is_string($existing['bearer_token']) && $existing['bearer_token'] !== '') {
-            $out['bearer_token'] = $existing['bearer_token'];
+            $out['bearer_token_mode'] = self::TOKEN_MODE_STORED;
+            $out['bearer_token'] = self::encryptSecret($newToken);
+        } elseif ($requestedMode === self::TOKEN_MODE_STORED) {
+            if ($existingToken === null) {
+                throw new InvalidArgumentException('Enter a bearer token when "Use stored UI token" is selected.');
+            }
+            $out['bearer_token_mode'] = self::TOKEN_MODE_STORED;
+            $out['bearer_token'] = str_starts_with($existingToken, self::ENCRYPTED_PREFIX)
+                ? $existingToken
+                : self::encryptSecret($existingToken);
+        } elseif ($existingToken !== null) {
+            $out['bearer_token_mode'] = self::TOKEN_MODE_STORED;
+            $out['bearer_token'] = str_starts_with($existingToken, self::ENCRYPTED_PREFIX)
+                ? $existingToken
+                : self::encryptSecret($existingToken);
+        } else {
+            $out['bearer_token_mode'] = self::storedTokenMode($existing) === self::TOKEN_MODE_DISABLED
+                ? self::TOKEN_MODE_DISABLED
+                : self::TOKEN_MODE_INHERIT;
         }
 
         $mapRaw = trim((string) ($input['exporter_map'] ?? ''));
         if ($mapRaw !== '') {
             try {
-                $decoded = json_decode($mapRaw, true, 16, JSON_THROW_ON_ERROR);
+                $decoded = json_decode($mapRaw, false, 16, JSON_THROW_ON_ERROR);
             } catch (\JsonException) {
                 throw new InvalidArgumentException('Exporter map must be valid JSON (for example: {"123":"192.0.2.10"}).');
             }
-            if (! is_array($decoded) || ($decoded !== [] && array_is_list($decoded))) {
+            if (! ($decoded instanceof \stdClass)) {
                 throw new InvalidArgumentException('Exporter map must be a JSON object mapping device IDs or hostnames to exporter IPs.');
             }
-            foreach ($decoded as $k => $v) {
-                if (! is_string($v) || ! filter_var(trim($v), FILTER_VALIDATE_IP)) {
+            $normalized = [];
+            foreach (get_object_vars($decoded) as $k => $v) {
+                if (! is_string($v)) {
                     throw new InvalidArgumentException('Exporter map entry "'.$k.'" must be a valid IPv4 or IPv6 address.');
                 }
+                $trimmedIp = trim($v);
+                if (! filter_var($trimmedIp, FILTER_VALIDATE_IP)) {
+                    throw new InvalidArgumentException('Exporter map entry "'.$k.'" must be a valid IPv4 or IPv6 address.');
+                }
+                $normalized[(string) $k] = $trimmedIp;
             }
-            $out['exporter_map'] = json_encode($decoded, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            $out['exporter_map'] = $normalized === []
+                ? '{}'
+                : json_encode($normalized, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         } else {
             $out['exporter_map'] = '{}';
         }
 
         foreach (self::SCHEMA as $key => $spec) {
-            if (in_array($key, ['url', 'bearer_token', 'allow_http', 'exporter_map'], true)) {
+            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map'], true)) {
                 continue;
             }
             if ($spec['type'] === 'bool') {
                 $out[$key] = self::toBool($input[$key] ?? false);
             } elseif ($spec['type'] === 'int') {
                 $val = $input[$key] ?? null;
-                if ($val === null || $val === '') {
+                if ($val === null || (is_string($val) && trim($val) === '')) {
                     continue;
                 }
-                if (! is_numeric($val)) {
-                    throw new InvalidArgumentException('Setting "'.$key.'" must be an integer.');
+                $parsed = self::parseStrictInt($val);
+                if ($parsed === null) {
+                    throw new InvalidArgumentException('Setting "'.$key.'" must be a whole integer.');
                 }
-                $out[$key] = max($spec['min'], min($spec['max'], (int) $val));
+                if ($parsed < $spec['min'] || $parsed > $spec['max']) {
+                    throw new InvalidArgumentException(sprintf(
+                        'Setting "%s" must be between %d and %d.',
+                        $key,
+                        $spec['min'],
+                        $spec['max']
+                    ));
+                }
+                $out[$key] = $parsed;
             }
         }
 
         return $out;
+    }
+
+    /** Encrypt a secret at rest using Laravel's Crypt facade when available. */
+    public static function encryptSecret(string $plaintext): string
+    {
+        if ($plaintext === '' || str_starts_with($plaintext, self::ENCRYPTED_PREFIX)) {
+            return $plaintext;
+        }
+        try {
+            if (class_exists(Crypt::class)) {
+                return self::ENCRYPTED_PREFIX.Crypt::encryptString($plaintext);
+            }
+        } catch (\Throwable) {
+            // Fallback when running standalone outside a booted Laravel container.
+        }
+
+        return $plaintext;
+    }
+
+    /** Decrypt an encrypted secret (or pass through a legacy plaintext secret). */
+    public static function decryptSecret(string $stored): string
+    {
+        if ($stored === '') {
+            return '';
+        }
+        if (! str_starts_with($stored, self::ENCRYPTED_PREFIX)) {
+            return $stored;
+        }
+        try {
+            if (class_exists(Crypt::class)) {
+                return Crypt::decryptString(substr($stored, strlen(self::ENCRYPTED_PREFIX)));
+            }
+        } catch (\Throwable) {
+            // Fail closed if APP_KEY changed or ciphertext is corrupt.
+            return '';
+        }
+
+        return '';
+    }
+
+    private static function parseStrictInt(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed !== '' && preg_match('/\A-?[0-9]+\z/', $trimmed) === 1) {
+                $int = filter_var($trimmed, FILTER_VALIDATE_INT);
+
+                return is_int($int) ? $int : null;
+            }
+        }
+
+        return null;
     }
 
     private static function toBool(mixed $value): bool

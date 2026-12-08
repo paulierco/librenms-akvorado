@@ -23,6 +23,8 @@ final class SavedInvestigationViews
             }
             $bounds = null;
             $expired = false;
+            $expiredStart = null;
+            $expiredEnd = null;
             $query = $view['query'];
             try {
                 $start = $query['start'] ?? null;
@@ -30,9 +32,21 @@ final class SavedInvestigationViews
                 $bounds = FlowQuery::bounds(is_int($start) ? (string)$start : $start, is_int($end) ? (string)$end : $end);
             } catch (InvalidArgumentException) {
                 $expired = true;
+                $s = is_scalar($query['start'] ?? null) && preg_match('/\A[0-9]+\z/', (string) $query['start']) === 1 ? (int) $query['start'] : null;
+                $e = is_scalar($query['end'] ?? null) && preg_match('/\A[0-9]+\z/', (string) $query['end']) === 1 ? (int) $query['end'] : null;
+                if ($s !== null && $e !== null && $s > 0 && $e > $s) {
+                    $expiredStart = $s;
+                    $expiredEnd = $e;
+                }
             }
             try {
-                $result[$id] = ['name' => $view['name'], 'query' => InvestigationView::query($query, $bounds), 'expired' => $expired];
+                $result[$id] = [
+                    'name' => $view['name'],
+                    'query' => InvestigationView::query($query, $bounds),
+                    'expired' => $expired,
+                    'expired_start' => $expiredStart,
+                    'expired_end' => $expiredEnd,
+                ];
             } catch (InvalidArgumentException) {
                 continue;
             }

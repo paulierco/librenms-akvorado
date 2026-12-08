@@ -25,8 +25,17 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
     public function data(array $settings = []): array
     {
         $effective = (array) config('akvorado-flow', []);
+        $tokenMode = PluginSettings::storedTokenMode($settings);
         $hasStoredToken = isset($settings['bearer_token']) && is_string($settings['bearer_token']) && $settings['bearer_token'] !== '';
-        $hasEnvToken = ! $hasStoredToken && is_string($effective['bearer_token'] ?? null) && $effective['bearer_token'] !== '';
+        $hasEffectiveToken = is_string($effective['bearer_token'] ?? null) && $effective['bearer_token'] !== '';
+        $hasEnvToken = $tokenMode === PluginSettings::TOKEN_MODE_INHERIT && $hasEffectiveToken;
+
+        $effectiveTokenSource = match (true) {
+            $tokenMode === PluginSettings::TOKEN_MODE_DISABLED => 'disabled',
+            $tokenMode === PluginSettings::TOKEN_MODE_STORED && $hasStoredToken => 'stored',
+            $hasEnvToken => 'env',
+            default => 'none',
+        };
 
         // Never expose secret bearer tokens into HTML input values.
         unset($effective['bearer_token']);
@@ -35,8 +44,10 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
             'settings' => $settings,
             'effective' => $effective,
             'hasStoredOverrides' => count($settings) > 0,
+            'tokenMode' => $tokenMode,
             'hasStoredToken' => $hasStoredToken,
             'hasEnvToken' => $hasEnvToken,
+            'effectiveTokenSource' => $effectiveTokenSource,
             'schemaKeys' => array_keys(PluginSettings::SCHEMA),
         ];
     }

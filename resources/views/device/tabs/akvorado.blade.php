@@ -47,6 +47,19 @@
                         @endif
                     </div>
                     @include('akvorado-flow::device.tabs.investigation-views')
+                    @if(!empty($data['expiredSavedView']))
+                        <div class="alert alert-warning" role="alert" style="margin:0 0 12px">
+                            <strong>Saved fixed time window expired:</strong>
+                            “{{ $data['expiredSavedView']['name'] }}”
+                            @if(!empty($data['expiredSavedView']['start']) && !empty($data['expiredSavedView']['end']))
+                                originally targeted <strong>{{ gmdate('Y-m-d H:i', $data['expiredSavedView']['start']) }}–{{ gmdate('Y-m-d H:i', $data['expiredSavedView']['end']) }} UTC</strong>,
+                                which is outside the 8-day fixed-window retention limit.
+                            @else
+                                targeted a fixed UTC window that is no longer within the 8-day retention limit.
+                            @endif
+                            Showing the saved rolling lookback instead — verify the active time range before drawing incident conclusions.
+                        </div>
+                    @endif
                     @if($data['exporterReady'])
                     @php
                         $activeFilterCount = count($data['focus'] ?? [])

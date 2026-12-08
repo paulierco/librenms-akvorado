@@ -51,8 +51,18 @@
     @if($data['savedViews'] !== [])
         <ul class="list-unstyled">
             @foreach($data['savedViews'] as $id => $saved)
+                @php
+                    $savedLinkQuery = $saved['query'];
+                    if (!empty($saved['expired'])) {
+                        $savedLinkQuery['expired_view'] = $saved['name'];
+                        if (!empty($saved['expired_start']) && !empty($saved['expired_end'])) {
+                            $savedLinkQuery['expired_start'] = $saved['expired_start'];
+                            $savedLinkQuery['expired_end'] = $saved['expired_end'];
+                        }
+                    }
+                @endphp
                 <li style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:5px">
-                    <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $saved['query']) }}">{{ $saved['name'] }}</a>
+                    <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $savedLinkQuery) }}">{{ $saved['name'] }}</a>
                     @if($saved['expired'])
                         <small class="text-muted">Fixed window expired. Opens with the saved lookback.</small>
                     @endif
