@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Gate;
 use LibreNMS\Interfaces\UI\DeviceTab;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
+use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowDiagnostics;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
 use LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationView;
@@ -121,6 +122,20 @@ final class AkvoradoTab implements DeviceTab
                 'exporterReady' => false,
                 'period' => $minutes,
                 'bounds' => $bounds,
+            ];
+        }
+
+        if ($section === 'anomalies') {
+            $learningDays = is_scalar($request->query('learning_days')) ? (int) $request->query('learning_days') : AnomalyDetectionService::DEFAULT_LEARNING_DAYS;
+            $minMbps = is_scalar($request->query('min_mbps')) ? (float) $request->query('min_mbps') : 1.0;
+            $zThreshold = is_scalar($request->query('z_threshold')) ? (float) $request->query('z_threshold') : AnomalyDetectionService::DEFAULT_Z_THRESHOLD;
+
+            return [
+                'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold),
+                'exporterReady' => false,
+                'selectedPort' => $port,
+                'period' => $minutes,
+                'bounds' => null,
             ];
         }
 

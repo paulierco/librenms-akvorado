@@ -8,6 +8,7 @@
                 <div class="panel-body">
                     @php
                         $diagnostics = $data['diagnostics'] ?? null;
+                        $anomalies = $data['anomalies'] ?? null;
                         $visibility = $data['visibility'] ?? null;
                         $historicalOverlay = $data['historicalOverlay'] ?? null;
                         $portComparison = $data['portComparison'] ?? null;
@@ -21,9 +22,9 @@
                     <div class="text-right" style="margin:-3px 0 12px">
                         @if($historicalOverlay !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'start' => $historicalOverlay['start'], 'end' => $historicalOverlay['end']] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif(($portComparison !== null || $trafficHeatmap !== null) && $selectedPort !== null)
+                        @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null) && $selectedPort !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif($diagnostics !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
+                        @elseif($diagnostics !== null || $anomalies !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to traffic</a>
                         @endif
                         @if($historicalOverlay === null && $selectedPort !== null)
@@ -37,6 +38,9 @@
                         @endif
                         @if($trafficHeatmap === null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'traffic-heatmap']) }}" class="btn btn-default btn-sm">Traffic heatmap</a>
+                        @endif
+                        @if($anomalies === null)
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'anomalies']) }}" class="btn btn-default btn-sm"><i class="fa fa-bolt"></i> Anomalies</a>
                         @endif
                         @if($diagnostics === null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics'] + $windowParams) }}" class="btn btn-default btn-sm">Flow diagnostics</a>
@@ -501,6 +505,8 @@
                 @include('akvorado-flow::device.tabs.traffic-heatmap', ['bounds' => $data['bounds']])
             @elseif($visibility !== null)
                 @include('akvorado-flow::device.tabs.port-visibility', ['period' => $data['period']])
+            @elseif($anomalies !== null)
+                @include('akvorado-flow::device.tabs.anomalies', ['anomalies' => $anomalies])
             @elseif($diagnostics !== null)
                 @include('akvorado-flow::device.tabs.flow-diagnostics', ['period' => $data['period']])
             @else
