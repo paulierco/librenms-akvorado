@@ -3,6 +3,7 @@
 @section('content')
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
+    $invSvc = \LibreNMS\Plugins\AkvoradoFlow\Services\IpInvestigatorService::class;
     $baseParams = array_filter([
         'target' => $rawTarget !== '' ? $rawTarget : null,
         'period' => $period,
@@ -29,22 +30,28 @@
     };
     $validIp = static fn ($value): bool => is_string($value) && $value !== '::' && (bool) filter_var($value, FILTER_VALIDATE_IP);
     $periodPresets = [15 => '15m', 60 => '1h', 360 => '6h', 1440 => '24h', 10080 => '7d'];
+    $newPeers = is_array($result['newPeers'] ?? null) ? $result['newPeers'] : [];
 @endphp
 <div class="container-fluid akv-inv" style="max-width:1380px;margin:18px auto">
     <style>
-        .akv-inv { --akv-i-border:rgba(128,128,128,.25); --akv-i-muted:#6c757d; --akv-i-bar:#2b7de9; --akv-i-bar-bg:rgba(43,125,233,.12); --akv-i-chip-bg:rgba(43,125,233,.10); --akv-i-chip-ink:#1a5fb4; --akv-i-stripe:rgba(128,128,128,.045); --akv-i-hover:rgba(43,125,233,.075); --akv-i-rule:rgba(128,128,128,.16); }
-        html.dark .akv-inv, body.dark .akv-inv, [data-bs-theme="dark"] .akv-inv { --akv-i-border:rgba(255,255,255,.14); --akv-i-muted:#9ca3af; --akv-i-bar:#60a5fa; --akv-i-bar-bg:rgba(96,165,250,.18); --akv-i-chip-bg:rgba(96,165,250,.18); --akv-i-chip-ink:#bfdbfe; --akv-i-stripe:rgba(255,255,255,.035); --akv-i-hover:rgba(96,165,250,.12); --akv-i-rule:rgba(255,255,255,.12); }
-        .akv-inv-kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:14px; }
+        .akv-inv { --akv-i-border:rgba(128,128,128,.25); --akv-i-muted:#6c757d; --akv-i-bar:#2b7de9; --akv-i-bar-bg:rgba(43,125,233,.12); --akv-i-chip-bg:rgba(43,125,233,.10); --akv-i-chip-ink:#1a5fb4; --akv-i-stripe:rgba(128,128,128,.045); --akv-i-hover:rgba(43,125,233,.075); --akv-i-rule:rgba(128,128,128,.16); --akv-i-hero:rgba(43,125,233,.055); --akv-i-node:#f3f4f6; --akv-i-node-stroke:rgba(128,128,128,.35); --akv-i-target-fill:rgba(16,128,100,.10); --akv-i-target-stroke:#108064; --akv-i-ink:#1f2937; }
+        html.dark .akv-inv, body.dark .akv-inv, [data-bs-theme="dark"] .akv-inv { --akv-i-border:rgba(255,255,255,.14); --akv-i-muted:#9ca3af; --akv-i-bar:#60a5fa; --akv-i-bar-bg:rgba(96,165,250,.18); --akv-i-chip-bg:rgba(96,165,250,.18); --akv-i-chip-ink:#bfdbfe; --akv-i-stripe:rgba(255,255,255,.035); --akv-i-hover:rgba(96,165,250,.12); --akv-i-rule:rgba(255,255,255,.12); --akv-i-hero:rgba(96,165,250,.08); --akv-i-node:#23272f; --akv-i-node-stroke:rgba(255,255,255,.16); --akv-i-target-fill:rgba(20,184,166,.16); --akv-i-target-stroke:#2dd4bf; --akv-i-ink:#f3f4f6; }
+        .akv-inv-hero { border:1px solid var(--akv-i-border); background:var(--akv-i-hero); border-radius:8px; padding:14px 16px; margin-top:14px; }
+        .akv-inv-hero-top { display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; }
+        .akv-inv-hero-kicker { font-size:11px; color:var(--akv-i-muted); text-transform:uppercase; letter-spacing:.03em; }
+        .akv-inv-hero-name { font-size:18px; font-weight:700; margin:2px 0; }
+        .akv-inv-hero-meta { font-size:12px; color:var(--akv-i-muted); }
+        .akv-inv-kpis { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; margin-top:14px; }
         .akv-inv-kpi { border:1px solid var(--akv-i-border); border-radius:8px; padding:12px 14px; }
         .akv-inv-kpi-label { font-size:11px; color:var(--akv-i-muted); text-transform:uppercase; letter-spacing:.03em; }
-        .akv-inv-kpi-val { font-size:20px; font-weight:700; margin-top:3px; font-variant-numeric:tabular-nums; }
+        .akv-inv-kpi-val { font-size:19px; font-weight:700; margin-top:3px; font-variant-numeric:tabular-nums; }
         .akv-inv-kpi-sub { font-size:11px; color:var(--akv-i-muted); margin-top:2px; }
         .akv-inv-grid { display:grid; grid-template-columns:repeat(12,1fr); gap:14px; margin-top:14px; }
         .akv-inv-card { grid-column:span 6; border:1px solid var(--akv-i-border); border-radius:8px; padding:14px 16px; }
         .akv-inv-card.akv-inv-full { grid-column:span 12; }
         .akv-inv-card h4 { margin:0 0 2px; font-size:14px; font-weight:600; }
         .akv-inv-sub { font-size:11px; color:var(--akv-i-muted); margin-bottom:10px; }
-        .akv-inv-row { display:grid; grid-template-columns:minmax(0,1fr) 110px 90px; align-items:center; gap:10px; padding:7px 10px; border-radius:5px; font-size:12px; transition:background-color .12s ease; }
+        .akv-inv-row { display:grid; grid-template-columns:minmax(0,1fr) 110px 96px; align-items:center; gap:10px; padding:7px 10px; border-radius:5px; font-size:12px; transition:background-color .12s ease; }
         .akv-inv-row:nth-child(even) { background:var(--akv-i-stripe); }
         .akv-inv-row:hover { background:var(--akv-i-hover); }
         .akv-inv-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -52,6 +59,7 @@
         .akv-inv-bar > span { display:block; height:100%; background:var(--akv-i-bar); border-radius:3px; }
         .akv-inv-val { text-align:right; font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums; }
         .akv-inv-badge { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:var(--akv-i-chip-bg); color:var(--akv-i-chip-ink); font-size:10px; font-weight:600; text-decoration:none!important; vertical-align:middle; }
+        .akv-inv-new { display:inline-block; margin-left:5px; padding:1px 5px; border-radius:4px; background:rgba(16,185,129,.16); border:1px solid rgba(16,185,129,.45); color:#059669; font-size:9px; font-weight:700; text-transform:uppercase; vertical-align:middle; }
         .akv-inv-ptr { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; border:1px solid var(--akv-i-border); color:var(--akv-i-muted); font-size:10px; vertical-align:middle; }
         .akv-inv-ambig { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:rgba(217,119,6,.14); border:1px solid rgba(217,119,6,.45); color:#b45309; font-size:10px; font-weight:600; vertical-align:middle; cursor:help; }
         .akv-inv-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
@@ -60,6 +68,8 @@
         .akv-inv-table tbody tr:nth-child(even) td { background:var(--akv-i-stripe); }
         .akv-inv-table tbody tr:hover td { background:var(--akv-i-hover); }
         .akv-inv-pills { display:inline-flex; gap:3px; flex-wrap:wrap; }
+        .akv-inv-svg-wrap { width:100%; overflow-x:auto; margin:8px 0 12px; }
+        @media (max-width:1100px) { .akv-inv-kpis { grid-template-columns:repeat(3,1fr); } }
         @media (max-width:990px) { .akv-inv-kpis { grid-template-columns:repeat(2,1fr); } .akv-inv-card { grid-column:span 12; } }
     </style>
 
@@ -136,7 +146,7 @@
                 <div class="alert alert-danger" style="margin-top:14px">{{ $targetError }}</div>
             @elseif($result === null)
                 <div class="alert alert-info" style="margin-top:14px;margin-bottom:0">
-                    Enter any <strong>IPv4/IPv6 address</strong>, <strong>CIDR subnet</strong>, or <strong>MAC address</strong> to see every authorized exporter observing it, inbound vs. outbound traffic, services/ports (including OT/ICS protocols), peer conversations, and LibreNMS device / ARP / FDB context.
+                    Enter any <strong>IPv4/IPv6 address</strong>, <strong>CIDR subnet</strong>, or <strong>MAC address</strong> to inspect where it communicates across all authorized exporters — including inbound/outbound volume, first &amp; latest seen timestamps, new communication partners, OT/ICS &amp; IT services, and LibreNMS device / site / VLAN / ARP / FDB context.
                 </div>
             @else
                 @if(!empty($result['resolvedViaArp']))
@@ -145,22 +155,65 @@
                     </div>
                 @endif
 
-                @php $ctx = $result['context'] ?? ['endpoint' => null, 'arp' => [], 'fdb' => []]; @endphp
-                @if(!empty($ctx['endpoint']) || !empty($ctx['arp']) || !empty($ctx['fdb']))
-                    <div class="akv-inv-card akv-inv-full" style="margin-top:14px">
-                        <h4>LibreNMS Endpoint Context</h4>
-                        <div class="akv-inv-sub">Authorized LibreNMS device, ARP, and switch FDB sightings for <code>{{ $result['target']['display'] }}</code></div>
-                        @if(!empty($ctx['endpoint']))
-                            <p style="margin:0 0 8px;font-size:13px">
-                                <strong>Identified endpoint:</strong>
-                                @include('akvorado-flow::hooks.ip-badge', ['dev' => $ctx['endpoint'], 'showIfName' => true, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
-                            </p>
-                        @endif
-                        @if(!empty($ctx['arp']))
-                            <div style="margin-top:6px">
-                                <strong style="font-size:12px">ARP sightings:</strong>
-                                <div class="table-responsive"><table class="akv-inv-table" style="margin-top:4px">
-                                    <thead><tr><th>Device</th><th>Interface</th><th>IP</th><th>MAC</th></tr></thead>
+                @php
+                    $ctx = $result['context'] ?? ['endpoint' => null, 'site' => null, 'vlans' => [], 'pluginLinks' => [], 'arp' => [], 'fdb' => []];
+                    $ep = $ctx['endpoint'] ?? null;
+                    $epTitle = $ep ? ($ep['name'] ?? $result['target']['display']) : $result['target']['display'];
+                    $metaParts = [];
+                    if (!empty($ctx['site'])) { $metaParts[] = $ctx['site']; }
+                    if (!empty($ep['ifName'])) { $metaParts[] = $ep['ifName']; }
+                    if (!empty($ctx['vlans'])) { $metaParts[] = implode(', ', array_slice($ctx['vlans'], 0, 4)); }
+                    if ($ep && ($ep['type'] ?? '') === 'ptr') { $metaParts[] = 'Reverse DNS (PTR)'; }
+                @endphp
+
+                <div class="akv-inv-hero">
+                    <div class="akv-inv-hero-top">
+                        <div>
+                            <div class="akv-inv-hero-kicker">Identified endpoint</div>
+                            <div class="akv-inv-hero-name">
+                                @if($ep && ($ep['device_id'] ?? null) !== null)
+                                    <a href="{{ url('/device/'.$ep['device_id']) }}">{{ $ep['name'] }}</a>
+                                    <small class="text-muted" style="font-size:13px;font-weight:400;margin-left:6px"><code>{{ $result['target']['display'] }}</code></small>
+                                @elseif($ep && ($ep['type'] ?? '') === 'ambiguous')
+                                    <code>{{ $result['target']['display'] }}</code>
+                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $ep, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                @else
+                                    {{ $epTitle }}
+                                    @if($epTitle !== $result['target']['display'])
+                                        <small class="text-muted" style="font-size:13px;font-weight:400;margin-left:6px"><code>{{ $result['target']['display'] }}</code></small>
+                                    @endif
+                                @endif
+                            </div>
+                            <div class="akv-inv-hero-meta">
+                                @if($metaParts !== [])
+                                    {{ implode(' · ', $metaParts) }}
+                                @else
+                                    No matching LibreNMS device record in current scope
+                                @endif
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            @if($ep && ($ep['device_id'] ?? null) !== null)
+                                <a href="{{ url('/device/'.$ep['device_id']) }}" class="btn btn-default btn-xs"><i class="fa fa-server"></i> LibreNMS device</a>
+                            @endif
+                            @if(!empty($ctx['pluginLinks']['graylog']))
+                                <a href="{{ $ctx['pluginLinks']['graylog'] }}" class="btn btn-default btn-xs"><i class="fa fa-file-text-o"></i> Graylog</a>
+                            @endif
+                            @if(!empty($ctx['pluginLinks']['nautobot']))
+                                <a href="{{ $ctx['pluginLinks']['nautobot'] }}" class="btn btn-default btn-xs"><i class="fa fa-sitemap"></i> Nautobot</a>
+                            @endif
+                        </div>
+                    </div>
+
+                    @if(!empty($ctx['arp']) || !empty($ctx['fdb']))
+                        <details style="margin-top:10px">
+                            <summary style="cursor:pointer;font-size:12px;font-weight:600">
+                                LibreNMS L2 / ARP &amp; FDB sightings
+                                <span class="text-muted">({{ count($ctx['arp']) }} ARP · {{ count($ctx['fdb']) }} FDB)</span>
+                            </summary>
+                            @if(!empty($ctx['arp']))
+                                <div class="table-responsive" style="margin-top:6px"><table class="akv-inv-table">
+                                    <thead><tr><th>ARP Device</th><th>Interface</th><th>IP</th><th>MAC</th></tr></thead>
                                     <tbody>
                                         @foreach($ctx['arp'] as $row)
                                             <tr>
@@ -172,13 +225,10 @@
                                         @endforeach
                                     </tbody>
                                 </table></div>
-                            </div>
-                        @endif
-                        @if(!empty($ctx['fdb']))
-                            <div style="margin-top:8px">
-                                <strong style="font-size:12px">Switch FDB sightings:</strong>
-                                <div class="table-responsive"><table class="akv-inv-table" style="margin-top:4px">
-                                    <thead><tr><th>Switch</th><th>Port</th><th>VLAN</th><th>MAC</th></tr></thead>
+                            @endif
+                            @if(!empty($ctx['fdb']))
+                                <div class="table-responsive" style="margin-top:6px"><table class="akv-inv-table">
+                                    <thead><tr><th>FDB Switch</th><th>Port</th><th>VLAN</th><th>MAC</th></tr></thead>
                                     <tbody>
                                         @foreach($ctx['fdb'] as $row)
                                             <tr>
@@ -190,10 +240,10 @@
                                         @endforeach
                                     </tbody>
                                 </table></div>
-                            </div>
-                        @endif
-                    </div>
-                @endif
+                            @endif
+                        </details>
+                    @endif
+                </div>
 
                 @if(!$result['ok'])
                     <div class="alert alert-danger" style="margin-top:14px">{{ $result['message'] }}</div>
@@ -208,14 +258,38 @@
 
                     <div class="akv-inv-kpis">
                         <div class="akv-inv-kpi">
-                            <div class="akv-inv-kpi-label">Outbound avg</div>
-                            <div class="akv-inv-kpi-val">{{ $fmt::readable((float) $result['outboundAvg'], $metric) }}</div>
-                            <div class="akv-inv-kpi-sub">Peak: {{ $fmt::readable((float) $result['outboundPeak'], $metric) }}</div>
+                            <div class="akv-inv-kpi-label">Est. traffic volume</div>
+                            <div class="akv-inv-kpi-val">
+                                @if($result['totalBytes'] !== null)
+                                    {{ $fmt::bytes((float) $result['totalBytes']) }}
+                                @else
+                                    {{ $fmt::readable((float) $result['outboundAvg'] + (float) $result['inboundAvg'], $metric) }}
+                                @endif
+                            </div>
+                            <div class="akv-inv-kpi-sub">Combined in + out over {{ $periodPresets[$period] ?? ($period.'m') }}</div>
                         </div>
                         <div class="akv-inv-kpi">
-                            <div class="akv-inv-kpi-label">Inbound avg</div>
-                            <div class="akv-inv-kpi-val">{{ $fmt::readable((float) $result['inboundAvg'], $metric) }}</div>
-                            <div class="akv-inv-kpi-sub">Peak: {{ $fmt::readable((float) $result['inboundPeak'], $metric) }}</div>
+                            <div class="akv-inv-kpi-label">Inbound vs. outbound</div>
+                            <div class="akv-inv-kpi-val" style="font-size:15px">
+                                ↓ {{ $fmt::readable((float) $result['inboundAvg'], $metric) }} · ↑ {{ $fmt::readable((float) $result['outboundAvg'], $metric) }}
+                            </div>
+                            <div class="akv-inv-kpi-sub">Peak ↓ {{ $fmt::readable((float) $result['inboundPeak'], $metric) }} · ↑ {{ $fmt::readable((float) $result['outboundPeak'], $metric) }}</div>
+                        </div>
+                        <div class="akv-inv-kpi">
+                            <div class="akv-inv-kpi-label">Unique peers</div>
+                            <div class="akv-inv-kpi-val">
+                                {{ $result['uniquePeers'] }}
+                                @if(!empty($result['hasPrevWindow']) && ($result['newPeersCount'] ?? 0) > 0)
+                                    <span class="akv-inv-new">+{{ $result['newPeersCount'] }} new</span>
+                                @endif
+                            </div>
+                            <div class="akv-inv-kpi-sub">
+                                @if(!empty($result['hasPrevWindow']))
+                                    vs. previous {{ $periodPresets[$period] ?? ($period.'m') }} window
+                                @else
+                                    in top returned conversations
+                                @endif
+                            </div>
                         </div>
                         <div class="akv-inv-kpi">
                             <div class="akv-inv-kpi-label">Observing exporters</div>
@@ -223,13 +297,155 @@
                             <div class="akv-inv-kpi-sub">of {{ $result['includedCount'] }} scoped exporters</div>
                         </div>
                         <div class="akv-inv-kpi">
-                            <div class="akv-inv-kpi-label">Observed peers</div>
-                            <div class="akv-inv-kpi-val">{{ $result['uniquePeers'] }}</div>
-                            <div class="akv-inv-kpi-sub">distinct IPs in top conversations</div>
+                            <div class="akv-inv-kpi-label">First &amp; latest seen</div>
+                            <div class="akv-inv-kpi-val" style="font-size:13px;line-height:1.35">
+                                @if(!empty($result['firstSeen']) && !empty($result['lastSeen']))
+                                    {{ gmdate('m-d H:i', $result['firstSeen']) }} → {{ gmdate('m-d H:i', $result['lastSeen']) }} UTC
+                                @else
+                                    No activity
+                                @endif
+                            </div>
+                            <div class="akv-inv-kpi-sub">Within selected window</div>
                         </div>
                     </div>
 
+                    @php
+                        // Build top peer nodes for the visual hub-and-spoke communication diagram.
+                        $normTarget = ($result['queryTarget']['type'] ?? '') === 'ip'
+                            ? \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($result['queryTarget']['value'])
+                            : null;
+                        $peerTotals = [];
+                        foreach (($result['conversations'] ?? []) as $cRow) {
+                            $src = (string) ($cRow['source'] ?? '');
+                            $dst = (string) ($cRow['destination'] ?? '');
+                            $bps = (float) ($cRow['bps'] ?? 0);
+                            $srcNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($src);
+                            $dstNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($dst);
+                            $peer = ($normTarget !== null && $srcNorm === $normTarget) ? $dst : $src;
+                            if ($peer === '' || ($normTarget !== null && \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($peer) === $normTarget)) {
+                                continue;
+                            }
+                            $peerTotals[$peer] = ($peerTotals[$peer] ?? 0.0) + $bps;
+                        }
+                        arsort($peerTotals, SORT_NUMERIC);
+                        $diagramPeers = array_slice($peerTotals, 0, 5, true);
+                        $svgHeight = max(180, count($diagramPeers) * 52 + 28);
+                        $targetY = (int) round($svgHeight / 2);
+                    @endphp
+
                     <div class="akv-inv-grid">
+                        <div class="akv-inv-card akv-inv-full">
+                            <h4>Observed Communications</h4>
+                            <div class="akv-inv-sub">Top peers and protocols communicating with <code>{{ $result['queryTarget']['display'] }}</code> — click any peer IP to pivot</div>
+
+                            @if(count($diagramPeers) > 0)
+                                <div class="akv-inv-svg-wrap">
+                                    <svg viewBox="0 0 760 {{ $svgHeight }}" width="100%" height="{{ $svgHeight }}" style="max-width:760px;display:block;margin:0 auto" role="img" aria-label="Observed communications flow diagram">
+                                        @php
+                                            $maxPeerBps = max(1.0, (float) reset($diagramPeers));
+                                            $pIdx = 0;
+                                            $pCount = count($diagramPeers);
+                                        @endphp
+                                        @foreach($diagramPeers as $peerIp => $peerBps)
+                                            @php
+                                                $py = (int) round(36 + ($pCount > 1 ? ($pIdx * (($svgHeight - 72) / ($pCount - 1))) : (($svgHeight - 72) / 2)));
+                                                $strokeW = round(1.8 + 4.2 * ($peerBps / $maxPeerBps), 1);
+                                                $pDev = $deviceForIp($peerIp);
+                                                $pLabel = ($pDev && ($pDev['device_id'] ?? null) !== null) ? $pDev['name'] : $peerIp;
+                                                $pLabel = strlen($pLabel) > 26 ? substr($pLabel, 0, 23).'...' : $pLabel;
+                                                $pIdx++;
+                                            @endphp
+                                            <path d="M 248 {{ $py }} C 350 {{ $py }}, 370 {{ $targetY }}, 468 {{ $targetY }}"
+                                                  fill="none" stroke="var(--akv-i-target-stroke)" stroke-width="{{ $strokeW }}" stroke-opacity="0.72" />
+                                            <rect x="14" y="{{ $py - 19 }}" width="234" height="38" rx="8"
+                                                  fill="var(--akv-i-node)" stroke="var(--akv-i-node-stroke)" stroke-width="1" />
+                                            <text x="131" y="{{ $py + 4 }}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--akv-i-ink)">{{ $pLabel }}</text>
+                                        @endforeach
+                                        <rect x="468" y="{{ $targetY - 30 }}" width="278" height="60" rx="10"
+                                              fill="var(--akv-i-target-fill)" stroke="var(--akv-i-target-stroke)" stroke-width="1.6" />
+                                        <text x="607" y="{{ $targetY - 5 }}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--akv-i-ink)">{{ strlen($epTitle) > 28 ? substr($epTitle, 0, 25).'...' : $epTitle }}</text>
+                                        <text x="607" y="{{ $targetY + 15 }}" text-anchor="middle" font-size="11" fill="var(--akv-i-muted)">{{ $result['queryTarget']['display'] }}</text>
+                                    </svg>
+                                </div>
+                            @endif
+
+                            @if(count($result['detailedFlows'] ?? []) > 0)
+                                <div class="table-responsive"><table class="akv-inv-table">
+                                    <thead><tr><th>Peer</th><th>Direction</th><th>Protocol / Service</th><th style="text-align:right">Avg rate</th><th style="text-align:right">Est. traffic</th></tr></thead>
+                                    <tbody>
+                                        @foreach($result['detailedFlows'] as $flow)
+                                            @php
+                                                $srcNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($flow['source']);
+                                                $isOutbound = $normTarget !== null && $srcNorm === $normTarget;
+                                                $peerAddr = $isOutbound ? $flow['destination'] : $flow['source'];
+                                                $peerNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($peerAddr);
+                                                $peerDev = $deviceForIp($peerAddr);
+                                                $isNewPeer = $peerNorm !== null && isset($newPeers[$peerNorm]);
+                                                $svcName = $fmt::serviceName((string) $flow['protocol'], (string) $flow['port']);
+                                                $protoLabel = strtoupper((string) $flow['protocol']).'/'.$flow['port'];
+                                            @endphp
+                                            <tr>
+                                                <td>
+                                                    @if($validIp($peerAddr))
+                                                        <a href="{{ $invUrl(['target' => $peerAddr]) }}"><code>{{ $peerAddr }}</code></a>
+                                                    @else
+                                                        <code>{{ $peerAddr }}</code>
+                                                    @endif
+                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $peerDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                    @if($isNewPeer)
+                                                        <span class="akv-inv-new" title="Not observed in the preceding window">NEW</span>
+                                                    @endif
+                                                </td>
+                                                <td>{{ $isOutbound ? 'Outbound →' : '← Inbound' }}</td>
+                                                <td>
+                                                    <code>{{ $protoLabel }}</code>
+                                                    @if($svcName !== null)
+                                                        <span class="akv-inv-badge">{{ $svcName }}</span>
+                                                    @endif
+                                                </td>
+                                                <td style="text-align:right;font-variant-numeric:tabular-nums">{{ $fmt::bitrate((float) $flow['bps']) }}</td>
+                                                <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">{{ $fmt::bytes($invSvc::estimatedBytes((float) $flow['bps'], $period)) }}</td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table></div>
+                            @elseif(count($result['conversations']) > 0)
+                                <div class="table-responsive"><table class="akv-inv-table">
+                                    <thead><tr><th>Source</th><th>Destination</th><th style="text-align:right">Avg L3 bitrate</th><th style="text-align:right">Est. traffic</th></tr></thead>
+                                    <tbody>
+                                        @foreach($result['conversations'] as $flow)
+                                            @php
+                                                $srcDev = $deviceForIp($flow['source']);
+                                                $dstDev = $deviceForIp($flow['destination']);
+                                            @endphp
+                                            <tr>
+                                                <td>
+                                                    @if($validIp($flow['source']))
+                                                        <a href="{{ $invUrl(['target' => $flow['source']]) }}"><code>{{ $flow['source'] }}</code></a>
+                                                    @else
+                                                        <code>{{ $flow['source'] }}</code>
+                                                    @endif
+                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                </td>
+                                                <td>
+                                                    @if($validIp($flow['destination']))
+                                                        <a href="{{ $invUrl(['target' => $flow['destination']]) }}"><code>{{ $flow['destination'] }}</code></a>
+                                                    @else
+                                                        <code>{{ $flow['destination'] }}</code>
+                                                    @endif
+                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                </td>
+                                                <td style="text-align:right;font-variant-numeric:tabular-nums">{{ $fmt::bitrate((float) $flow['bps']) }}</td>
+                                                <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">{{ $fmt::bytes($invSvc::estimatedBytes((float) $flow['bps'], $period)) }}</td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table></div>
+                            @else
+                                <p class="text-muted" style="font-size:12px">No conversations returned in this window.</p>
+                            @endif
+                        </div>
+
                         <div class="akv-inv-card">
                             <h4>Observing Exporters</h4>
                             <div class="akv-inv-sub">Authorized switches reporting flows for <code>{{ $result['queryTarget']['display'] }}</code></div>
@@ -255,7 +471,7 @@
                         </div>
 
                         <div class="akv-inv-card">
-                            <h4>Observed Services &amp; Destination Ports</h4>
+                            <h4>Observed TCP &amp; UDP Services</h4>
                             <div class="akv-inv-sub">Top protocol/port pairs (includes IT &amp; OT/ICS labels)</div>
                             @php $maxSvc = max(1.0, (float) ($result['services'][0]['value'] ?? 1)); @endphp
                             @forelse($result['services'] as $svc)
@@ -275,42 +491,31 @@
                         </div>
 
                         <div class="akv-inv-card akv-inv-full">
-                            <h4>Observed Conversations</h4>
-                            <div class="akv-inv-sub">Top source → destination pairs involving <code>{{ $result['queryTarget']['display'] }}</code> — click any IP to pivot</div>
-                            @if(count($result['conversations']) > 0)
-                                <div class="table-responsive"><table class="akv-inv-table">
-                                    <thead><tr><th>Source</th><th>Destination</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
-                                    <tbody>
-                                        @foreach($result['conversations'] as $flow)
-                                            @php
-                                                $srcDev = $deviceForIp($flow['source']);
-                                                $dstDev = $deviceForIp($flow['destination']);
-                                            @endphp
-                                            <tr>
-                                                <td>
-                                                    @if($validIp($flow['source']))
-                                                        <a href="{{ $invUrl(['target' => $flow['source']]) }}"><code>{{ $flow['source'] }}</code></a>
-                                                    @else
-                                                        <code>{{ $flow['source'] }}</code>
-                                                    @endif
-                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
-                                                </td>
-                                                <td>
-                                                    @if($validIp($flow['destination']))
-                                                        <a href="{{ $invUrl(['target' => $flow['destination']]) }}"><code>{{ $flow['destination'] }}</code></a>
-                                                    @else
-                                                        <code>{{ $flow['destination'] }}</code>
-                                                    @endif
-                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
-                                                </td>
-                                                <td style="text-align:right;font-variant-numeric:tabular-nums">{{ $fmt::bitrate((float) $flow['bps']) }}</td>
-                                            </tr>
-                                        @endforeach
-                                    </tbody>
-                                </table></div>
-                            @else
-                                <p class="text-muted" style="font-size:12px">No conversations returned in this window.</p>
-                            @endif
+                            <h4>Traffic by Destination</h4>
+                            <div class="akv-inv-sub">Top destinations contacted outbound by <code>{{ $result['queryTarget']['display'] }}</code></div>
+                            @php $maxDest = max(1.0, (float) ($result['destinations'][0]['bps'] ?? 1)); @endphp
+                            @forelse($result['destinations'] as $dest)
+                                @php
+                                    $dDev = $deviceForIp($dest['address']);
+                                    $dNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($dest['address']);
+                                    $dNew = $dNorm !== null && isset($newPeers[$dNorm]);
+                                @endphp
+                                <div class="akv-inv-row">
+                                    <span class="akv-inv-label">
+                                        @if($validIp($dest['address']))
+                                            <a href="{{ $invUrl(['target' => $dest['address']]) }}"><code>{{ $dest['address'] }}</code></a>
+                                        @else
+                                            <code>{{ $dest['address'] }}</code>
+                                        @endif
+                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $dDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                        @if($dNew)<span class="akv-inv-new">NEW</span>@endif
+                                    </span>
+                                    <div class="akv-inv-bar"><span style="width:{{ min(100, 100 * ((float) $dest['bps']) / $maxDest) }}%"></span></div>
+                                    <span class="akv-inv-val">{{ $fmt::bytes((float) $dest['bytes']) }}</span>
+                                </div>
+                            @empty
+                                <p class="text-muted" style="font-size:12px">No outbound destination traffic observed in this window.</p>
+                            @endforelse
                         </div>
                     </div>
                 @endif

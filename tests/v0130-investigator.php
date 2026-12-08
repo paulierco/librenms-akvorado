@@ -87,6 +87,26 @@ $peers = IpInvestigatorService::countUniquePeers([
 ], '10.65.20.45');
 passIf($peers === 2, 'countUniquePeers counts distinct peers excluding target IP');
 
+// 5b. First/last seen, estimated bytes, and new communication partner detection.
+$seen = IpInvestigatorService::firstAndLastSeen(
+    ['plot' => [0.0, 120.0, 0.0, 300.0], 'plotTimestamps' => [1000, 1060, 1120, 1180]],
+    ['plot' => [0.0, 0.0, 50.0, 0.0], 'plotTimestamps' => [1000, 1060, 1120, 1180]]
+);
+passIf($seen['first'] === 1060 && $seen['last'] === 1180, 'firstAndLastSeen finds earliest and latest non-zero buckets');
+passIf(abs(IpInvestigatorService::estimatedBytes(8000.0, 60) - 3_600_000.0) < 0.01, 'estimatedBytes converts bps * duration to bytes');
+
+$newPeers = IpInvestigatorService::findNewPeers(
+    [
+        ['source' => '10.65.20.45', 'destination' => '10.65.20.10', 'bps' => 1000.0],
+        ['source' => '10.65.20.45', 'destination' => '10.65.99.99', 'bps' => 400.0],
+    ],
+    [
+        ['source' => '10.65.20.45', 'destination' => '10.65.20.10', 'bps' => 900.0],
+    ],
+    '10.65.20.45'
+);
+passIf($newPeers === ['10.65.99.99'], 'findNewPeers flags peers absent from previous period');
+
 // 6. Structural checks for routes, menu hook, service provider, and views.
 $routes = (string) file_get_contents(__DIR__.'/../routes/web.php');
 $provider = (string) file_get_contents(__DIR__.'/../src/AkvoradoFlowServiceProvider.php');
@@ -99,7 +119,11 @@ passIf(str_contains($routes, 'akvorado.investigator') && str_contains($provider,
 passIf(str_contains($globalView, 'location_id') && str_contains($globalView, 'group_id')
     && str_contains($invView, 'location_id') && str_contains($invView, 'group_id'),
     'Top Talkers and Exporter Inventory views include Location and Device Group filters');
-passIf(str_contains($investigatorView, 'Observing Exporters') && str_contains($investigatorView, 'LibreNMS Endpoint Context'),
-    'IP Investigator view renders observing exporters and LibreNMS endpoint context');
+passIf(str_contains($investigatorView, 'Observing Exporters')
+    && str_contains($investigatorView, 'Identified endpoint')
+    && str_contains($investigatorView, 'Observed Communications')
+    && str_contains($investigatorView, 'Traffic by Destination')
+    && str_contains($investigatorView, 'First &amp; latest seen'),
+    'IP Investigator view renders hero endpoint, SVG flow diagram, new peers, destinations, and first/last seen');
 
 echo "All v0.13.0 investigator, scope, and OT label tests passed.\n";

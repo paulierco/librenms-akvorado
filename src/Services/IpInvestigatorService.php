@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
 use App\Models\Device;
 use App\Models\Ipv4Mac;
+use App\Models\Location;
 use App\Models\PortsFdb;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
@@ -106,6 +107,77 @@ final class IpInvestigatorService
         };
 
         return $scope.' AND '.$clause;
+    }
+
+    /**
+     * Find the first and latest non-zero bucket timestamps across outbound and inbound curves.
+     *
+     * @param array<string,mixed>|null $outLine
+     * @param array<string,mixed>|null $inLine
+     * @return array{first:?int,last:?int}
+     */
+    public static function firstAndLastSeen(?array $outLine, ?array $inLine): array
+    {
+        $first = null;
+        $last = null;
+        foreach ([$outLine, $inLine] as $line) {
+            if (! is_array($line)) {
+                continue;
+            }
+            $values = $line['plot'] ?? $line['samples'] ?? [];
+            $stamps = $line['plotTimestamps'] ?? $line['timestamps'] ?? [];
+            foreach ($values as $idx => $val) {
+                $ts = $stamps[$idx] ?? null;
+                if (! is_int($ts) || ! is_numeric($val) || (float) $val <= 0.0) {
+                    continue;
+                }
+                if ($first === null || $ts < $first) {
+                    $first = $ts;
+                }
+                if ($last === null || $ts > $last) {
+                    $last = $ts;
+                }
+            }
+        }
+
+        return ['first' => $first, 'last' => $last];
+    }
+
+    /** Convert average bits/sec over a window of $minutes into estimated bytes transferred. */
+    public static function estimatedBytes(float $avgBps, int $minutes): float
+    {
+        return max(0.0, $avgBps) * max(1, $minutes) * 60.0 / 8.0;
+    }
+
+    /**
+     * Identify peer IPs present in current conversations that were absent from the preceding window.
+     *
+     * @param list<array{source:string,destination:string,bps:float}> $current
+     * @param list<array{source:string,destination:string,bps:float}> $previous
+     * @return list<string>
+     */
+    public static function findNewPeers(array $current, array $previous, ?string $targetIp): array
+    {
+        $normTarget = $targetIp !== null ? IpEnricher::normalizeIp($targetIp) : null;
+        $extract = static function (array $rows) use ($normTarget): array {
+            $set = [];
+            foreach ($rows as $row) {
+                foreach (['source', 'destination'] as $side) {
+                    $ip = IpEnricher::normalizeIp($row[$side] ?? null);
+                    if ($ip === null || ($normTarget !== null && $ip === $normTarget)) {
+                        continue;
+                    }
+                    $set[$ip] = true;
+                }
+            }
+
+            return $set;
+        };
+
+        $curSet = $extract($current);
+        $prevSet = $extract($previous);
+
+        return array_values(array_keys(array_diff_key($curSet, $prevSet)));
     }
 
     /**
@@ -216,7 +288,9 @@ final class IpInvestigatorService
 
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $endIso = $now->format('Y-m-d\TH:i:s\Z');
-        $startIso = $now->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
+        $startDt = $now->sub(new \DateInterval('PT'.$minutes.'M'));
+        $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
+        $prevStartIso = $startDt->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
         $unit = match ($metric) {
             'l2bps' => 'l2bps',
             'pps' => 'pps',
@@ -229,7 +303,7 @@ final class IpInvestigatorService
         $inFilter = self::buildFilter($exporterIps, $queryTarget, 'inbound');
 
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0130-investigate:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0140-investigate:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,
@@ -237,7 +311,7 @@ final class IpInvestigatorService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $unit, $outFilter, $inFilter, $bothFilter): array {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter): array {
                 $requests = [
                     'outbound' => [
                         'endpoint' => 'graph/line',
@@ -263,6 +337,14 @@ final class IpInvestigatorService
                             'limit' => 25, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
                         ],
                     ],
+                    'destinations' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $outFilter, 'dimensions' => ['DstAddr'],
+                            'limit' => 12, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                        ],
+                    ],
                     'ports' => [
                         'endpoint' => 'graph/sankey',
                         'payload' => [
@@ -275,6 +357,22 @@ final class IpInvestigatorService
                         'endpoint' => 'graph/sankey',
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
+                            'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
+                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ],
+                    'detailedFlows' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
+                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ],
+                    'prevConversations' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $prevStartIso, 'end' => $startIso,
                             'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
                             'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
@@ -300,6 +398,7 @@ final class IpInvestigatorService
 
         $outLine = $raw['outbound'] !== null ? FlowFormatter::line($raw['outbound'], $metric, $minutes) : null;
         $inLine = $raw['inbound'] !== null ? FlowFormatter::line($raw['inbound'], $metric, $minutes) : null;
+        $seen = self::firstAndLastSeen($outLine, $inLine);
 
         $rawExporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], $metric, 25, 'ExporterAddress') : [];
         $observingExporters = [];
@@ -317,17 +416,52 @@ final class IpInvestigatorService
             ];
         }
 
+        $destinations = [];
+        if ($raw['destinations'] !== null) {
+            foreach (FlowFormatter::rankings($raw['destinations'], 'l3bps', 12, 'DstAddr') as $row) {
+                if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
+                    continue;
+                }
+                $destinations[] = [
+                    'address' => (string) $row['label'],
+                    'bps' => (float) $row['value'],
+                    'bytes' => self::estimatedBytes((float) $row['value'], $minutes),
+                ];
+            }
+        }
+
         $protoPorts = $raw['ports'] !== null ? FlowFormatter::protocolPorts($raw['ports'], 15) : [];
         $services = FlowFormatter::portBreakdown($protoPorts, 12);
         $conversations = $raw['conversations'] !== null ? FlowFormatter::conversations($raw['conversations'], 25) : [];
+        $prevConversations = $raw['prevConversations'] !== null ? FlowFormatter::conversations($raw['prevConversations'], 25) : [];
+        $detailedFlows = $raw['detailedFlows'] !== null ? FlowFormatter::detailedFlows($raw['detailedFlows'], 25) : [];
+
+        $targetIp = $queryTarget['type'] === 'ip' ? $queryTarget['value'] : null;
+        $newPeersList = $raw['prevConversations'] !== null
+            ? self::findNewPeers($conversations, $prevConversations, $targetIp)
+            : [];
+        $newPeersSet = array_fill_keys($newPeersList, true);
 
         $ipsToEnrich = [];
         foreach ($conversations as $flow) {
             $ipsToEnrich[] = $flow['source'] ?? '';
             $ipsToEnrich[] = $flow['destination'] ?? '';
         }
+        foreach ($detailedFlows as $flow) {
+            $ipsToEnrich[] = $flow['source'] ?? '';
+            $ipsToEnrich[] = $flow['destination'] ?? '';
+        }
+        foreach ($destinations as $dest) {
+            $ipsToEnrich[] = $dest['address'];
+        }
         $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer, $locationId);
-        $uniquePeers = self::countUniquePeers($conversations, $queryTarget['type'] === 'ip' ? $queryTarget['value'] : null);
+        $uniquePeers = self::countUniquePeers($conversations, $targetIp);
+
+        $outAvg = $outLine['avg'] ?? 0.0;
+        $inAvg = $inLine['avg'] ?? 0.0;
+        $totalBytes = in_array($metric, ['l3bps', 'l2bps'], true)
+            ? self::estimatedBytes($outAvg + $inAvg, $minutes)
+            : null;
 
         return [
             'ok' => true,
@@ -339,13 +473,21 @@ final class IpInvestigatorService
             'context' => $context,
             'totalMapped' => $totalMapped,
             'includedCount' => count($selected),
-            'outboundAvg' => $outLine['avg'] ?? 0.0,
+            'outboundAvg' => $outAvg,
             'outboundPeak' => $outLine['max'] ?? 0.0,
-            'inboundAvg' => $inLine['avg'] ?? 0.0,
+            'inboundAvg' => $inAvg,
             'inboundPeak' => $inLine['max'] ?? 0.0,
+            'totalBytes' => $totalBytes,
+            'firstSeen' => $seen['first'],
+            'lastSeen' => $seen['last'],
             'observingExporters' => $observingExporters,
+            'destinations' => $destinations,
             'services' => $services,
             'conversations' => $conversations,
+            'detailedFlows' => $detailedFlows,
+            'newPeers' => $newPeersSet,
+            'newPeersCount' => count($newPeersList),
+            'hasPrevWindow' => $raw['prevConversations'] !== null,
             'uniquePeers' => $uniquePeers,
             'ipDevices' => $ipDevices,
             'filterExpression' => $bothFilter,
@@ -462,8 +604,59 @@ final class IpInvestigatorService
             // FDB table optional / schema-dependent.
         }
 
+        $site = null;
+        $vlans = [];
+        $candidateLocIds = [];
+        $endpointDeviceId = is_array($endpoint) && isset($endpoint['device_id']) && is_int($endpoint['device_id']) ? $endpoint['device_id'] : null;
+
+        try {
+            if ($endpointDeviceId !== null && class_exists(Device::class)) {
+                $epDev = Device::query()->select(['device_id', 'location_id'])->find($endpointDeviceId);
+                if ($epDev !== null && ! empty($epDev->location_id)) {
+                    $candidateLocIds[] = (int) $epDev->location_id;
+                }
+            }
+            foreach ($fdb as $row) {
+                if (isset($row['vlan']) && $row['vlan'] !== null && $row['vlan'] !== '') {
+                    $vlans[(string) $row['vlan']] = 'VLAN '.$row['vlan'];
+                }
+            }
+            if ($candidateLocIds === [] && ($fdb !== [] || $arp !== []) && class_exists(Device::class)) {
+                $firstDevId = $fdb[0]['device_id'] ?? ($arp[0]['device_id'] ?? null);
+                if ($firstDevId !== null) {
+                    $seenDev = Device::query()->select(['device_id', 'location_id'])->find($firstDevId);
+                    if ($seenDev !== null && ! empty($seenDev->location_id)) {
+                        $candidateLocIds[] = (int) $seenDev->location_id;
+                    }
+                }
+            }
+            if ($candidateLocIds !== [] && class_exists(Location::class)) {
+                $loc = Location::query()->select(['id', 'location'])->find($candidateLocIds[0]);
+                if ($loc !== null && trim((string) ($loc->location ?? '')) !== '') {
+                    $site = trim((string) $loc->location);
+                }
+            }
+        } catch (\Throwable) {
+            // Optional site/VLAN enrichment.
+        }
+
+        // Optional contextual links to LibreNMS Graylog / Nautobot device tabs when those plugins are installed.
+        $pluginLinks = [];
+        if ($endpointDeviceId !== null && class_exists(\App\View\Components\Device\PageTabs::class)) {
+            $tabs = \App\View\Components\Device\PageTabs::$tabsClasses ?? [];
+            if (isset($tabs['graylog'])) {
+                $pluginLinks['graylog'] = url('/device/'.$endpointDeviceId.'/tab=graylog/');
+            }
+            if (isset($tabs['nautobot'])) {
+                $pluginLinks['nautobot'] = url('/device/'.$endpointDeviceId.'/tab=nautobot/');
+            }
+        }
+
         return [
             'endpoint' => $endpoint,
+            'site' => $site,
+            'vlans' => array_values($vlans),
+            'pluginLinks' => $pluginLinks,
             'arp' => array_slice($arp, 0, 10),
             'fdb' => array_slice($fdb, 0, 10),
             'arpIps' => $arpIps,
@@ -493,9 +686,17 @@ final class IpInvestigatorService
             'outboundPeak' => 0.0,
             'inboundAvg' => 0.0,
             'inboundPeak' => 0.0,
+            'totalBytes' => null,
+            'firstSeen' => null,
+            'lastSeen' => null,
             'observingExporters' => [],
+            'destinations' => [],
             'services' => [],
             'conversations' => [],
+            'detailedFlows' => [],
+            'newPeers' => [],
+            'newPeersCount' => 0,
+            'hasPrevWindow' => false,
             'uniquePeers' => 0,
             'ipDevices' => [],
             'filterExpression' => '',
