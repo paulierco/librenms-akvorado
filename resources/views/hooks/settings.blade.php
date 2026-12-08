@@ -156,7 +156,7 @@
                             <label>
                                 <input type="hidden" name="settings[overview_panel]" value="0">
                                 <input type="checkbox" name="settings[overview_panel]" value="1" @checked($checked('overview_panel', false))>
-                                Show inline Device Overview panel <small class="text-muted"><code>AKVORADO_FLOW_OVERVIEW_PANEL</code></small>
+                                Show “Akvorado — Switch Traffic” panel on Device / Switch Overview <small class="text-muted"><code>AKVORADO_FLOW_OVERVIEW_PANEL</code></small>
                             </label>
                         </div>
                         <div class="checkbox">
