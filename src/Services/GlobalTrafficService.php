@@ -66,17 +66,26 @@ final class GlobalTrafficService
      * @param array<string,string> $focus
      * @return array<string,mixed>
      */
-    public function summary(User $viewer, int $minutes, string $metric, string $dimension, array $focus, string $limitType = 'avg'): array
-    {
+    public function summary(
+        User $viewer,
+        int $minutes,
+        string $metric,
+        string $dimension,
+        array $focus,
+        string $limitType = 'avg',
+        ?int $locationId = null,
+        ?int $groupId = null
+    ): array {
         $minutes = FlowQuery::window($minutes);
         $metric = in_array($metric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $metric : 'l3bps';
         $limitType = FlowQuery::limitType($limitType);
 
         $mapped = [];
-        $devices = Device::query()
-            ->hasAccess($viewer)
+        $deviceQuery = Device::query()->hasAccess($viewer);
+        DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId);
+        $devices = $deviceQuery
             ->orderBy('hostname')
-            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
+            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id']);
 
         foreach ($devices as $device) {
             if (! Gate::forUser($viewer)->allows('view', $device)) {
@@ -214,7 +223,7 @@ final class GlobalTrafficService
             $ipsToEnrich[] = $flow['source'] ?? '';
             $ipsToEnrich[] = $flow['destination'] ?? '';
         }
-        $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer);
+        $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer, $locationId);
 
         return [
             'ok' => true,

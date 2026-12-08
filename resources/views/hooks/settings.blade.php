@@ -26,6 +26,7 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap">
             @if(!empty($effective['url']))
                 <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-sm"><i class="fa fa-area-chart"></i> Top Talkers</a>
+                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-sm"><i class="fa fa-search"></i> IP Investigator</a>
                 <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-sm"><i class="fa fa-list-alt"></i> Exporter Inventory</a>
             @endif
         </div>

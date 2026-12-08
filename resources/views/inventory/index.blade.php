@@ -5,7 +5,10 @@
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong>Akvorado — Exporter inventory</strong>
-            <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Network top talkers</a>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
+                <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Network top talkers</a>
+            </div>
         </div>
         <div class="panel-body">
             <p class="text-muted">Showing authorized LibreNMS devices only (40 per page). Two independent facts are reported per device: <strong>known to Akvorado</strong> (its exporter widget lists identities, including historical names and addresses) and <strong>Sending flows now</strong> (the exporter address observed in the last {{ $observedMinutes }} minutes of flow data). Neither fact alone proves the other; absence from both does not prove export is disabled.</p>
@@ -19,6 +22,24 @@
                     <option value="hostname" @selected(($sort ?? 'hostname') === 'hostname')>Sort: Hostname</option>
                     <option value="traffic" @selected(($sort ?? 'hostname') === 'traffic')>Sort: Busiest exporters</option>
                 </select>
+                @if(!empty($locations))
+                    <label class="sr-only" for="akv-inv-loc">Location</label>
+                    <select id="akv-inv-loc" class="form-control" name="location_id" style="max-width:200px">
+                        <option value="">All locations</option>
+                        @foreach($locations as $locId => $locName)
+                            <option value="{{ $locId }}" @selected((int) ($locationId ?? 0) === (int) $locId)>{{ $locName }}</option>
+                        @endforeach
+                    </select>
+                @endif
+                @if(!empty($groups))
+                    <label class="sr-only" for="akv-inv-grp">Device group</label>
+                    <select id="akv-inv-grp" class="form-control" name="group_id" style="max-width:200px">
+                        <option value="">All groups</option>
+                        @foreach($groups as $grpId => $grpName)
+                            <option value="{{ $grpId }}" @selected((int) ($groupId ?? 0) === (int) $grpId)>{{ $grpName }}</option>
+                        @endforeach
+                    </select>
+                @endif
                 <div class="checkbox">
                     <label><input type="checkbox" name="observed" value="1" @checked(!empty($observedOnly))> Observed sending only</label>
                 </div>
@@ -75,7 +96,7 @@
                     @endforelse
                 </tbody>
             </table></div>
-            <div>{{ $devices->appends(array_filter(['q' => $search, 'sort' => $sort ?? 'hostname', 'observed' => !empty($observedOnly) ? '1' : null]))->links() }}</div>
+            <div>{{ $devices->appends(array_filter(['q' => $search, 'sort' => $sort ?? 'hostname', 'observed' => !empty($observedOnly) ? '1' : null, 'location_id' => $locationId ?? null, 'group_id' => $groupId ?? null]))->links() }}</div>
             <div class="alert alert-info" style="margin-top:14px">
                 "Sending flows now" comes from a single cached address probe over the last {{ $observedMinutes }} minutes, not from per-device traffic queries, so it answers <em>is this exporter address being received</em> rather than <em>how much traffic it sent</em>. For volumes, filters and conversations, open a device's Akvorado tab.
                 For setup guidance, see <a target="_blank" rel="noopener noreferrer" href="https://demo.akvorado.net/docs/exporters">Akvorado exporter documentation</a>

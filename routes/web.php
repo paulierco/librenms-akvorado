@@ -35,6 +35,9 @@ Route::middleware(['web', 'auth'])
 Route::middleware(['web', 'auth'])
     ->get('/plugin/akvorado/top-talkers', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\GlobalTopTalkersController::class)
     ->name('akvorado.global');
+Route::middleware(['web', 'auth'])
+    ->get('/plugin/akvorado/ip-investigator', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\IpInvestigatorController::class)
+    ->name('akvorado.investigator');
 // Opt-in advanced filter syntax validation & autocomplete (off unless AKVORADO_FLOW_ADVANCED_FILTER=true).
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/akvorado/filter/validate', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoFilterAssistController::class, 'validateFilter'])

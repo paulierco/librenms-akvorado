@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Http\Controllers;
 use Illuminate\Http\Request;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
+use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
 use LibreNMS\Plugins\AkvoradoFlow\Services\GlobalTrafficService;
 
@@ -47,7 +48,18 @@ final class GlobalTopTalkersController
         $allowedFocus = FlowQuery::filterLabels($dimensions);
         abort_unless(array_diff_key($focus, $allowedFocus) === [], 422, 'Filter is not advertised by this Akvorado schema.');
 
-        $summary = $service->summary($request->user(), $minutes, $metric, $dimension, $focus, $limitType);
+        $locationId = DeviceScope::parseId($request->query('location_id'));
+        $groupId = DeviceScope::parseId($request->query('group_id'));
+        $locations = DeviceScope::locationsForUser($request->user());
+        $groups = DeviceScope::groupsForUser($request->user());
+        if ($locationId !== null && ! isset($locations[$locationId])) {
+            $locationId = null;
+        }
+        if ($groupId !== null && ! isset($groups[$groupId])) {
+            $groupId = null;
+        }
+
+        $summary = $service->summary($request->user(), $minutes, $metric, $dimension, $focus, $limitType, $locationId, $groupId);
 
         return view('akvorado-flow::global.index', [
             'summary' => $summary,
@@ -58,6 +70,10 @@ final class GlobalTopTalkersController
             'dimensionOptions' => $dimensions,
             'focus' => $focus,
             'filterLabels' => $allowedFocus,
+            'locationId' => $locationId,
+            'groupId' => $groupId,
+            'locations' => $locations,
+            'groups' => $groups,
         ]);
     }
 }

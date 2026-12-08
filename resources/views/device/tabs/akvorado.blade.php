@@ -43,6 +43,7 @@
                         @endif
                         @if(config('akvorado-flow.inventory_enabled', true))
                             <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-sm"><i class="fa fa-area-chart"></i> Top talkers</a>
+                            <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-sm"><i class="fa fa-search"></i> IP investigator</a>
                             <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-sm"><i class="fa fa-list-alt"></i> Exporter inventory</a>
                         @endif
                     </div>

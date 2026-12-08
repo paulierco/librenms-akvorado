@@ -4,7 +4,11 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
     $queryBuilder = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::class;
-    $baseParams = ['period' => $period, 'metric' => $metric, 'dimension' => $dimension] + (($limitType ?? 'avg') !== 'avg' ? ['limit_type' => $limitType] : []) + $focus;
+    $baseParams = ['period' => $period, 'metric' => $metric, 'dimension' => $dimension]
+        + (($limitType ?? 'avg') !== 'avg' ? ['limit_type' => $limitType] : [])
+        + (!empty($locationId) ? ['location_id' => $locationId] : [])
+        + (!empty($groupId) ? ['group_id' => $groupId] : [])
+        + $focus;
     $globalUrl = static function (array $change) use ($baseParams): string {
         $q = array_merge($baseParams, $change);
         foreach ($q as $k => $v) {
@@ -72,7 +76,10 @@
                     </small>
                 @endif
             </div>
-            <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
+                <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
+            </div>
         </div>
         <div class="panel-body">
             <form method="GET" action="{{ route('akvorado.global') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
@@ -109,6 +116,28 @@
                         @endforeach
                     </select>
                 </div>
+                @if(!empty($locations))
+                    <div class="form-group">
+                        <label for="akv-g-loc" style="display:block;font-size:11px">Location</label>
+                        <select id="akv-g-loc" name="location_id" class="form-control input-sm" style="max-width:190px">
+                            <option value="">All locations</option>
+                            @foreach($locations as $locId => $locName)
+                                <option value="{{ $locId }}" @selected((int) ($locationId ?? 0) === (int) $locId)>{{ $locName }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
+                @if(!empty($groups))
+                    <div class="form-group">
+                        <label for="akv-g-grp" style="display:block;font-size:11px">Device group</label>
+                        <select id="akv-g-grp" name="group_id" class="form-control input-sm" style="max-width:190px">
+                            <option value="">All groups</option>
+                            @foreach($groups as $grpId => $grpName)
+                                <option value="{{ $grpId }}" @selected((int) ($groupId ?? 0) === (int) $grpId)>{{ $grpName }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
                 <div class="form-group">
                     <label for="akv-g-host" style="display:block;font-size:11px">Host / CIDR</label>
                     <input id="akv-g-host" name="host" maxlength="49" value="{{ $focus['host'] ?? '' }}" placeholder="Any host" class="form-control input-sm" style="width:150px">
@@ -128,7 +157,7 @@
                     </label>
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">Apply</button>
-                @if(count($focus) > 0)
+                @if(count($focus) > 0 || !empty($locationId) || !empty($groupId))
                     <a href="{{ route('akvorado.global', ['period' => $period, 'metric' => $metric, 'dimension' => $dimension]) }}" class="btn btn-default btn-sm">Reset filters</a>
                 @endif
             </form>

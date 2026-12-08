@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
+use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
 use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterInventory;
 
 final class ExporterInventoryController
@@ -31,8 +32,19 @@ final class ExporterInventoryController
         $search = trim($search);
         $sort = $request->query('sort') === 'traffic' ? 'traffic' : 'hostname';
         $observedOnly = $request->query('observed') === '1';
+        $locationId = DeviceScope::parseId($request->query('location_id'));
+        $groupId = DeviceScope::parseId($request->query('group_id'));
+        $locations = DeviceScope::locationsForUser($request->user());
+        $groups = DeviceScope::groupsForUser($request->user());
+        if ($locationId !== null && ! isset($locations[$locationId])) {
+            $locationId = null;
+        }
+        if ($groupId !== null && ! isset($groups[$groupId])) {
+            $groupId = null;
+        }
 
         $query = Device::query()->hasAccess($request->user());
+        DeviceScope::applyToDeviceQuery($query, $locationId, $groupId);
         if ($search !== '') {
             // Literal substring matching across hostname, display, and sysName (never user LIKE wildcards).
             $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
@@ -91,6 +103,10 @@ final class ExporterInventoryController
             'search' => $search,
             'sort' => $sort,
             'observedOnly' => $observedOnly,
+            'locationId' => $locationId,
+            'groupId' => $groupId,
+            'locations' => $locations,
+            'groups' => $groups,
             'truncated' => $truncated,
             'available' => $known['ok'],
             'notice' => $known['message'],

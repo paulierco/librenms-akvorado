@@ -14,6 +14,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoGlobalMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoInventoryMenu;
+use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoInvestigatorMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoSettingsMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\DeviceOverview;
@@ -77,6 +78,7 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
         // Top-bar Plugins menu entries for network-wide views and admin settings.
         if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInvestigatorMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInventoryMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoSettingsMenu::class);
         }
