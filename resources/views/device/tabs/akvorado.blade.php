@@ -11,6 +11,8 @@
                         $anomalies = $data['anomalies'] ?? null;
                         $spikeReport = $data['spikeReport'] ?? null;
                         $lanPort = $data['lanPort'] ?? null;
+                        $bum = $data['bum'] ?? null;
+                        $qos = $data['qos'] ?? null;
                         $lagAnalysis = $data['lagAnalysis'] ?? null;
                         $visibility = $data['visibility'] ?? null;
                         $historicalOverlay = $data['historicalOverlay'] ?? null;
@@ -25,14 +27,36 @@
                     <div class="text-right" style="margin:-3px 0 12px">
                         @if($historicalOverlay !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'start' => $historicalOverlay['start'], 'end' => $historicalOverlay['end']] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $lagAnalysis !== null) && $selectedPort !== null)
+                        @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $bum !== null || $qos !== null || $lagAnalysis !== null) && $selectedPort !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif($diagnostics !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $lagAnalysis !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
+                        @elseif($diagnostics !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $bum !== null || $qos !== null || $lagAnalysis !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to traffic</a>
                         @endif
                         @if($lanPort === null && $selectedPort !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'lan-port'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-stethoscope"></i> LAN port view</a>
                         @endif
+                        @if($bum === null)
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'bum'] + $windowParams) }}" class="btn btn-default btn-sm">BUM / Multicast</a>
+                        @endif
+                        @if($qos === null)
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'qos'] + $windowParams) }}" class="btn btn-default btn-sm">QoS / DSCP</a>
+                        @endif
+                        @php
+                            $invCtx = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::build(
+                                (int) $device->device_id,
+                                $selectedPort ? (int) $selectedPort->port_id : null,
+                                is_string(request()->query('src')) ? request()->query('src') : null,
+                                is_string(request()->query('dst')) ? request()->query('dst') : null,
+                                !empty($data['bounds']['start']) ? $data['bounds']['start']->getTimestamp() : null,
+                                !empty($data['bounds']['end']) ? $data['bounds']['end']->getTimestamp() : null,
+                                (int) ($data['period'] ?? 60)
+                            );
+                            $crossLinks = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::crossPluginLinks($invCtx);
+                        @endphp
+                        @foreach($crossLinks as $cl)
+                            <a href="{{ $cl['url'] }}" class="btn btn-default btn-sm" title="Open {{ $cl['label'] }} with current investigation context"><i class="fa {{ $cl['icon'] }}"></i> {{ $cl['label'] }}</a>
+                        @endforeach
+                        <button type="button" class="btn btn-default btn-sm" data-akv-ctx-json="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::toJson($invCtx) }}" onclick="if(navigator.clipboard){navigator.clipboard.writeText(this.dataset.akvCtxJson);this.textContent='Copied JSON';setTimeout(()=>this.textContent='Context JSON',1500);}" title="Copy shared cross-plugin / AI investigation context JSON">Context JSON</button>
                         @if($spikeReport === null && $selectedPort !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'spike-report'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-flash"></i> Spike dossier</a>
                         @endif
@@ -564,6 +588,10 @@
                 @include('akvorado-flow::device.tabs.port-visibility', ['period' => $data['period']])
             @elseif($lagAnalysis !== null)
                 @include('akvorado-flow::device.tabs.lag-analysis', ['lag' => $lagAnalysis])
+            @elseif($bum !== null)
+                @include('akvorado-flow::device.tabs.bum', ['bum' => $bum])
+            @elseif($qos !== null)
+                @include('akvorado-flow::device.tabs.qos', ['qos' => $qos])
             @elseif($lanPort !== null)
                 @include('akvorado-flow::device.tabs.lan-port', ['lanPort' => $lanPort])
             @elseif($spikeReport !== null)
