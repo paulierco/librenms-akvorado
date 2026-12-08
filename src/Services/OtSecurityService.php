@@ -336,7 +336,10 @@ final class OtSecurityService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $scopeFilter, $otPortFilter): array {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                $raw = $cached;
+            } else {
                 $requests = [
                     'detailed' => [
                         'endpoint' => 'graph/sankey',
@@ -364,13 +367,15 @@ final class OtSecurityService
                     ],
                 ];
                 $responses = $this->client->postPool($requests);
-                $out = [];
+                $raw = [];
                 foreach ($responses as $k => $res) {
-                    $out[$k] = $res['ok'] ? $res['data'] : null;
+                    $raw[$k] = $res['ok'] ? $res['data'] : null;
                 }
-
-                return $out;
-            });
+                $effectiveTtl = in_array(null, $raw, true) ? AnomalyDetectionService::NEGATIVE_CACHE_TTL : $cacheTtl;
+                if ($effectiveTtl > 0) {
+                    Cache::put($cacheKey, $raw, $effectiveTtl);
+                }
+            }
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: OT security query failed', ['exception_type' => get_class($e)]);
 
@@ -425,18 +430,90 @@ final class OtSecurityService
             ];
         }
 
-        // New OT communication relationships vs previous period.
-        $prevPairSet = [];
-        foreach ($prevOtConvs as $pc) {
-            $prevPairSet[$pc['source'].'->'.$pc['destination']] = true;
-        }
-        $newOtPairs = [];
+        // Verified new OT communication relationships vs previous period:
+        // run bounded targeted historical checks for candidates missing from top-40 previous
+        // rankings so existing low-volume PLC/SCADA flows are never falsely flagged as new.
+        $currentOtList = [];
+        $seenOtKeys = [];
         foreach ($otFlows as $f) {
             $k = $f['source'].'->'.$f['destination'];
-            if (! isset($prevPairSet[$k])) {
-                $newOtPairs[$k] = $f;
+            if (isset($seenOtKeys[$k])) {
+                continue;
+            }
+            $seenOtKeys[$k] = true;
+            $currentOtList[] = [
+                'key' => $k,
+                'label' => $f['source'].' → '.$f['destination'],
+                'bps' => (float) ($f['bps'] ?? 0.0),
+                'source' => $f['source'],
+                'destination' => $f['destination'],
+                'protocol' => $f['protocol'] ?? '',
+                'port' => $f['port'] ?? '',
+            ];
+        }
+        $prevOtBaseline = $raw['prev_ot_flows'] !== null
+            ? array_map(
+                static fn (array $pc): array => [
+                    'key' => $pc['source'].'->'.$pc['destination'],
+                    'label' => $pc['source'].' → '.$pc['destination'],
+                    'bps' => (float) ($pc['bps'] ?? 0.0),
+                ],
+                $prevOtConvs
+            )
+            : null;
+
+        $otTargeted = [];
+        if ($prevOtBaseline !== null && $currentOtList !== []) {
+            $otCandidates = AnomalyDetectionService::detectNovelItems($currentOtList, $prevOtBaseline, 0.0, AnomalyDetectionService::MAX_TARGETED_CONV_CHECKS);
+            $verifyReqs = [];
+            foreach ($otCandidates as $cand) {
+                $src = (string) ($cand['source'] ?? '');
+                $dst = (string) ($cand['destination'] ?? '');
+                if (filter_var($src, FILTER_VALIDATE_IP) === false || filter_var($dst, FILTER_VALIDATE_IP) === false) {
+                    continue;
+                }
+                $verifyReqs[$cand['key']] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $prevStartIso,
+                        'end' => $startIso,
+                        'filter' => '('.$otPortFilter.') AND SrcAddr = '.$src.' AND DstAddr = '.$dst,
+                        'dimensions' => [],
+                        'limit' => 1,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 4,
+                    ],
+                ];
+            }
+            if ($verifyReqs !== []) {
+                try {
+                    $vRes = $this->client->postPool($verifyReqs);
+                    foreach ($verifyReqs as $k => $_) {
+                        $res = $vRes[$k] ?? null;
+                        if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
+                            $otTargeted[$k] = null;
+                            continue;
+                        }
+                        $seen = false;
+                        foreach (AnomalyDetectionService::extractLinePoints($res['data']) as $pt) {
+                            if ($pt['value'] > 0.0) {
+                                $seen = true;
+                                break;
+                            }
+                        }
+                        $otTargeted[$k] = $seen;
+                    }
+                } catch (\Throwable) {
+                    foreach ($verifyReqs as $k => $_) {
+                        $otTargeted[$k] = null;
+                    }
+                }
             }
         }
+
+        $otNovelty = AnomalyDetectionService::classifyConversationNovelty($currentOtList, $prevOtBaseline, $otTargeted, 0.0, 15);
+        $newOtPairs = $otNovelty['confirmedNew'];
 
         $ipsToEnrich = array_slice(array_keys($otAssets), 0, 40);
         foreach ($matrix['violations'] as $v) {
@@ -456,7 +533,9 @@ final class OtSecurityService
             'matrix' => $matrix,
             'otProtocols' => $otProtocolSummary,
             'otAssets' => array_slice($otAssets, 0, 20, true),
-            'newOtPairs' => array_values(array_slice($newOtPairs, 0, 15)),
+            'newOtPairs' => $newOtPairs,
+            'outsideRankingOtPairs' => $otNovelty['outsideRanking'],
+            'unverifiedOtPairs' => $otNovelty['unverified'],
             'ipDevices' => $ipDevices,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
