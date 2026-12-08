@@ -1,0 +1,239 @@
+openapi: 3.1.0
+info:
+  title: LibreNMS Akvorado Flow Plugin REST API
+  version: 1.0.0
+  description: >
+    Read-only, authorization-enforced REST API exposing Akvorado flow telemetry,
+    exporter health, global IP investigation, deterministic anomaly detection,
+    automatic traffic spike dossiers, OT security zone matrices, LAG load
+    distribution, and traffic path reconstruction.
+servers:
+  - url: https://librenms.example.net
+security:
+  - sanctumBearer: []
+components:
+  securitySchemes:
+    sanctumBearer:
+      type: http
+      scheme: bearer
+      description: LibreNMS Sanctum API token (per-device view authorization is enforced on every endpoint).
+  parameters:
+    DeviceId:
+      name: device_id
+      in: query
+      schema: { type: integer, minimum: 1 }
+      description: LibreNMS device_id (alternative to hostname).
+    Hostname:
+      name: hostname
+      in: query
+      schema: { type: string }
+      description: LibreNMS device hostname or sysName (alternative to device_id).
+    PortId:
+      name: port_id
+      in: query
+      schema: { type: integer, minimum: 1 }
+    IfName:
+      name: ifName
+      in: query
+      schema: { type: string }
+    Period:
+      name: period
+      in: query
+      schema: { type: integer, enum: [15, 60, 360, 1440, 10080], default: 60 }
+    LocationId:
+      name: location_id
+      in: query
+      schema: { type: integer, minimum: 1 }
+    GroupId:
+      name: group_id
+      in: query
+      schema: { type: integer, minimum: 1 }
+    Os:
+      name: os
+      in: query
+      schema: { type: string }
+    Role:
+      name: role
+      in: query
+      schema: { type: string }
+paths:
+  /api/v1/akvorado/exporters:
+    get:
+      operationId: get_exporter_health
+      summary: Exporter inventory and proactive health status
+      parameters:
+        - $ref: '#/components/parameters/LocationId'
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/Os'
+        - $ref: '#/components/parameters/Role'
+        - name: silent_minutes
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 60, default: 15 }
+        - name: unknown_pct
+          in: query
+          schema: { type: number, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200': { description: Exporter health summary and per-exporter status rows }
+  /api/v1/akvorado/traffic:
+    get:
+      operationId: get_device_traffic
+      summary: Device or port traffic timeseries, P95, rankings, and optional previous-period comparison
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Hostname'
+        - $ref: '#/components/parameters/PortId'
+        - $ref: '#/components/parameters/IfName'
+        - $ref: '#/components/parameters/Period'
+        - name: metric
+          in: query
+          schema: { type: string, enum: [l3bps, l2bps, pps, fps, bytes], default: l3bps }
+        - name: dimension
+          in: query
+          schema: { type: string, default: SrcAddr }
+        - name: compare
+          in: query
+          schema: { type: string, enum: [previous] }
+        - name: start
+          in: query
+          schema: { type: string, description: Unix timestamp (10 digits) }
+        - name: end
+          in: query
+          schema: { type: string, description: Unix timestamp (10 digits) }
+      responses:
+        '200': { description: Scoped traffic panel summary }
+  /api/v1/akvorado/top-talkers:
+    get:
+      operationId: get_top_talkers
+      summary: Network-wide or scoped top talkers, exporters, ports, and conversations
+      parameters:
+        - $ref: '#/components/parameters/Period'
+        - $ref: '#/components/parameters/LocationId'
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/Os'
+        - $ref: '#/components/parameters/Role'
+        - name: dimension
+          in: query
+          schema: { type: string, default: SrcAddr }
+        - name: metric
+          in: query
+          schema: { type: string, enum: [l3bps, l2bps, pps, fps], default: l3bps }
+      responses:
+        '200': { description: Network-wide top talkers summary }
+  /api/v1/akvorado/conversations:
+    get:
+      operationId: get_conversations
+      summary: Top conversations and detailed flows for a device or port
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Hostname'
+        - $ref: '#/components/parameters/PortId'
+        - $ref: '#/components/parameters/IfName'
+        - $ref: '#/components/parameters/Period'
+      responses:
+        '200': { description: Scoped conversations and top sources/destinations }
+  /api/v1/akvorado/ip-investigation:
+    get:
+      operationId: investigate_ip
+      summary: Global IP / CIDR / MAC investigation across all authorized exporters
+      parameters:
+        - name: target
+          in: query
+          required: true
+          schema: { type: string }
+          description: IPv4, IPv6, CIDR prefix, or MAC address
+        - $ref: '#/components/parameters/Period'
+        - $ref: '#/components/parameters/LocationId'
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200': { description: Endpoint context (ARP/FDB/Site/VLAN), observing exporters, peers, new partners, and services }
+  /api/v1/akvorado/anomalies:
+    get:
+      operationId: get_traffic_anomalies
+      summary: Deterministic Median+MAD+P95 anomaly detection and novelty signals
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Hostname'
+        - $ref: '#/components/parameters/PortId'
+        - $ref: '#/components/parameters/IfName'
+        - name: learning_days
+          in: query
+          schema: { type: integer, enum: [3, 5, 7], default: 7 }
+        - name: min_mbps
+          in: query
+          schema: { type: number, default: 1.0 }
+        - name: z_threshold
+          in: query
+          schema: { type: number, default: 3.5 }
+      responses:
+        '200': { description: Baseline vs observed series, spike anomalies, off-hours tags, and novel flows/ports/countries/ASNs }
+  /api/v1/akvorado/port-coverage:
+    get:
+      operationId: get_port_coverage
+      summary: Flow vs. SNMP port visibility matrix for a device
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Hostname'
+        - $ref: '#/components/parameters/Period'
+      responses:
+        '200': { description: Per-port SNMP vs. Akvorado flow coverage }
+  /api/v1/akvorado/lag-analysis:
+    get:
+      operationId: analyze_lag_distribution
+      summary: LAG load distribution, imbalance score, N-1 failover capacity, and elephant flows
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Hostname'
+        - $ref: '#/components/parameters/PortId'
+        - $ref: '#/components/parameters/IfName'
+        - $ref: '#/components/parameters/Period'
+      responses:
+        '200': { description: Per-member LAG load analysis }
+  /api/v1/akvorado/incident:
+    get:
+      operationId: get_incident_evidence
+      summary: Structured 7-point automatic traffic spike & incident evidence dossier
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Hostname'
+        - $ref: '#/components/parameters/PortId'
+        - $ref: '#/components/parameters/IfName'
+        - $ref: '#/components/parameters/Period'
+        - name: alert_at
+          in: query
+          schema: { type: string, description: Alert anchor unix timestamp (10 digits) }
+        - name: start
+          in: query
+          schema: { type: string }
+        - name: end
+          in: query
+          schema: { type: string }
+      responses:
+        '200': { description: Full 7-point incident dossier with deterministic explanation }
+  /api/v1/akvorado/ot-security:
+    get:
+      operationId: get_ot_communications
+      summary: OT/ICS protocol activity, Approved vs Observed zone matrix, and policy violations
+      parameters:
+        - $ref: '#/components/parameters/Period'
+        - $ref: '#/components/parameters/LocationId'
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200': { description: OT security matrix, violations, remote access alerts, and OT assets }
+  /api/v1/akvorado/path:
+    get:
+      operationId: trace_traffic_path
+      summary: Reconstruct observed and LLDP-inferred traffic path between two IPs
+      parameters:
+        - name: src
+          in: query
+          required: true
+          schema: { type: string }
+        - name: dst
+          in: query
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Period'
+        - $ref: '#/components/parameters/LocationId'
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200': { description: Ordered observed/inferred hop chain and asymmetric routing detection }

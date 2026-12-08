@@ -1,0 +1,390 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Http\Controllers;
+
+use App\Models\Device;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use InvalidArgumentException;
+use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
+use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
+use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
+use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterHealthService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
+use LibreNMS\Plugins\AkvoradoFlow\Services\GlobalTrafficService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationView;
+use LibreNMS\Plugins\AkvoradoFlow\Services\IpInvestigatorService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\LagAnalysisService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\OtSecurityService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PathInvestigationService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PortVisibility;
+use LibreNMS\Plugins\AkvoradoFlow\Services\SpikeInvestigationService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
+
+/**
+ * Stable, read-only REST API v1 (`/api/v1/akvorado/*`) for automation,
+ * external dashboards, and MCP / local LLM troubleshooting integrations.
+ *
+ * All endpoints require LibreNMS Sanctum API authentication (`api` middleware)
+ * and enforce strict per-device `view` authorization on every response.
+ */
+final class AkvoradoApiV1Controller
+{
+    public const API_VERSION = 'v1';
+
+    /** GET /api/v1/akvorado/exporters — Exporter inventory and health */
+    public function exporters(Request $request, ExporterHealthService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $scope = $this->parseScope($request);
+        $silentMinutes = max(1, min(60, (int) $request->query('silent_minutes', 15)));
+        $unknownPct = max(1.0, min(100.0, (float) $request->query('unknown_pct', 20.0)));
+
+        $data = $service->evaluate(
+            $request->user(),
+            $scope['location_id'],
+            $scope['group_id'],
+            $scope['os'],
+            $scope['role'],
+            $silentMinutes * 60,
+            $unknownPct
+        );
+
+        return $this->ok($data);
+    }
+
+    /** GET /api/v1/akvorado/traffic — Device or port traffic timeseries & summary */
+    public function traffic(Request $request, TrafficService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $device = $this->resolveAuthorizedDevice($request);
+        $port = $this->resolveOptionalPort($device, $request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+        $metric = FlowQuery::metric(is_string($request->query('metric')) ? $request->query('metric') : 'l3bps');
+        $dimension = FlowQuery::dimension(is_string($request->query('dimension')) ? $request->query('dimension') : 'SrcAddr');
+        $limitType = FlowQuery::limitType(is_string($request->query('limit_type')) ? $request->query('limit_type') : 'avg');
+
+        try {
+            $focus = FlowQuery::focus($request->query());
+            $bounds = $this->parseBounds($request);
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
+
+        $panel = $service->panel(
+            $device,
+            $port,
+            $minutes,
+            $metric,
+            $dimension,
+            $focus,
+            $bounds,
+            null,
+            $port !== null && $request->query('lag_members') === '1',
+            $request->query('compare') === 'previous',
+            null,
+            $limitType
+        );
+
+        return $this->ok([
+            'device_id' => (int) $device->device_id,
+            'hostname' => (string) $device->hostname,
+            'port_id' => $port?->port_id,
+            'ifName' => $port?->ifName,
+            'metric' => $metric,
+            'dimension' => $dimension,
+            'line' => $panel['line'] ?? null,
+            'packets' => $panel['packets'] ?? null,
+            'rankings' => $panel['rankings'] ?? [],
+            'port_breakdown' => $panel['portBreakdown'] ?? [],
+            'period_comparison' => $panel['periodComparison'] ?? null,
+            'exporter' => $panel['exporter'] ?? null,
+        ], ! empty($panel['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/top-talkers — Network-wide or scoped ranked endpoints */
+    public function topTalkers(Request $request, GlobalTrafficService $service, AkvoradoClient $client): JsonResponse
+    {
+        $this->guardEnabled();
+        $scope = $this->parseScope($request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+        $rawMetric = is_string($request->query('metric')) ? $request->query('metric') : 'l3bps';
+        $metric = in_array($rawMetric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $rawMetric : 'l3bps';
+        $limitType = FlowQuery::limitType(is_string($request->query('limit_type')) ? $request->query('limit_type') : 'avg');
+        $dimensions = FlowQuery::dimensionOptions($client->investigationDimensions()) + ['ExporterAddress' => 'Exporter address'];
+        $rawDim = is_string($request->query('dimension')) ? $request->query('dimension') : 'SrcAddr';
+        $dimension = isset($dimensions[$rawDim]) ? $rawDim : 'SrcAddr';
+
+        try {
+            $focus = FlowQuery::focus($request->query());
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
+
+        $summary = $service->summary(
+            $request->user(),
+            $minutes,
+            $metric,
+            $dimension,
+            $focus,
+            $limitType,
+            $scope['location_id'],
+            $scope['group_id'],
+            $scope['os'],
+            $scope['role']
+        );
+
+        return $this->ok($summary, ! empty($summary['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/conversations — Device or port conversation breakdown */
+    public function conversations(Request $request, TrafficService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $device = $this->resolveAuthorizedDevice($request);
+        $port = $this->resolveOptionalPort($device, $request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+
+        try {
+            $focus = FlowQuery::focus($request->query());
+            $bounds = $this->parseBounds($request);
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
+
+        $panel = $service->panel($device, $port, $minutes, 'l3bps', 'SrcAddr', $focus, $bounds);
+
+        return $this->ok([
+            'device_id' => (int) $device->device_id,
+            'port_id' => $port?->port_id,
+            'conversations' => $panel['conversations'] ?? [],
+            'detailed_flows' => $panel['detailedFlows'] ?? [],
+            'top_sources' => $panel['topSources'] ?? [],
+            'top_destinations' => $panel['topDestinations'] ?? [],
+        ], ! empty($panel['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/ip-investigation — Global IP / CIDR / MAC search */
+    public function ipInvestigation(Request $request, IpInvestigatorService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $rawTarget = is_string($request->query('target')) ? trim($request->query('target')) : '';
+        try {
+            $target = IpInvestigatorService::parseTarget($rawTarget);
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
+
+        $scope = $this->parseScope($request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+        $rawMetric = is_string($request->query('metric')) ? $request->query('metric') : 'l3bps';
+        $metric = in_array($rawMetric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $rawMetric : 'l3bps';
+
+        $data = $service->investigate(
+            $request->user(),
+            $target,
+            $minutes,
+            $metric,
+            $scope['location_id'],
+            $scope['group_id'],
+            $scope['os'],
+            $scope['role']
+        );
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/anomalies — Deterministic Median+MAD+P95 anomaly detection */
+    public function anomalies(Request $request, AnomalyDetectionService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $device = $this->resolveAuthorizedDevice($request);
+        $port = $this->resolveOptionalPort($device, $request);
+        $days = is_scalar($request->query('learning_days')) ? (int) $request->query('learning_days') : 7;
+        $minMbps = is_scalar($request->query('min_mbps')) ? (float) $request->query('min_mbps') : 1.0;
+        $z = is_scalar($request->query('z_threshold')) ? (float) $request->query('z_threshold') : 3.5;
+
+        $data = $service->forDevice($device, $port, $days, $minMbps, $z);
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/port-coverage — Flow vs. SNMP port visibility coverage */
+    public function portCoverage(Request $request, PortVisibility $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $device = $this->resolveAuthorizedDevice($request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+
+        $data = $service->forDevice($device, $minutes, $request->user());
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/lag-analysis — LAG load distribution, imbalance & N-1 capacity */
+    public function lagAnalysis(Request $request, LagAnalysisService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $device = $this->resolveAuthorizedDevice($request);
+        $port = $this->resolveRequiredPort($device, $request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+
+        $data = $service->forPort($device, $port, $minutes, $request->user());
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 422);
+    }
+
+    /** GET /api/v1/akvorado/incident — Structured 7-point spike & incident evidence dossier */
+    public function incident(Request $request, SpikeInvestigationService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $device = $this->resolveAuthorizedDevice($request);
+        $port = $this->resolveRequiredPort($device, $request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+
+        try {
+            $bounds = $this->parseBounds($request);
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
+
+        $data = $service->investigate($device, $port, $minutes, $bounds, $request->user());
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/ot-security — OT protocols, zone matrix & policy violations */
+    public function otSecurity(Request $request, OtSecurityService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $scope = $this->parseScope($request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+
+        $data = $service->dashboard(
+            $request->user(),
+            $minutes,
+            $scope['location_id'],
+            $scope['group_id'],
+            $scope['os'],
+            $scope['role']
+        );
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
+    }
+
+    /** GET /api/v1/akvorado/path — Observed + inferred path between source and destination IP */
+    public function path(Request $request, PathInvestigationService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        try {
+            $src = PathInvestigationService::parseIp((string) $request->query('src', ''), 'Source IP');
+            $dst = PathInvestigationService::parseIp((string) $request->query('dst', ''), 'Destination IP');
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
+
+        $scope = $this->parseScope($request);
+        $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
+
+        $data = $service->investigate($request->user(), $src, $dst, $minutes, $scope['location_id'], $scope['group_id']);
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
+    }
+
+    private function guardEnabled(): void
+    {
+        abort_unless(
+            (! class_exists(AkvoradoFlowServiceProvider::class) || AkvoradoFlowServiceProvider::isEnabled())
+            && config('akvorado-flow.device_tab', true)
+            && (string) config('akvorado-flow.url', '') !== '',
+            404
+        );
+    }
+
+    private function resolveAuthorizedDevice(Request $request): Device
+    {
+        $id = DeviceScope::parseId($request->query('device_id'));
+        $hostname = is_string($request->query('hostname')) ? trim($request->query('hostname')) : '';
+        $device = null;
+
+        if ($id !== null) {
+            $device = Device::query()->find($id);
+        } elseif ($hostname !== '' && strlen($hostname) <= 255) {
+            $device = Device::query()->where('hostname', $hostname)->orWhere('sysName', $hostname)->first();
+        } else {
+            abort(422, 'Specify device_id or hostname.');
+        }
+
+        abort_if($device === null, 404, 'Device not found.');
+        Gate::authorize('view', $device);
+
+        return $device;
+    }
+
+    private function resolveOptionalPort(Device $device, Request $request): ?\App\Models\Port
+    {
+        $portId = DeviceScope::parseId($request->query('port_id'));
+        if ($portId !== null) {
+            return InvestigationView::authorizedPort($device, (string) $portId);
+        }
+        $ifName = is_string($request->query('ifName')) ? trim($request->query('ifName')) : '';
+        if ($ifName !== '' && strlen($ifName) <= 128) {
+            $port = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifName', $ifName)->first();
+            return $port;
+        }
+
+        return null;
+    }
+
+    private function resolveRequiredPort(Device $device, Request $request): \App\Models\Port
+    {
+        $port = $this->resolveOptionalPort($device, $request);
+        abort_if($port === null, 404, 'Specify a valid authorized port_id or ifName on this device.');
+
+        return $port;
+    }
+
+    /** @return array{start:\DateTimeImmutable,end:\DateTimeImmutable}|null */
+    private function parseBounds(Request $request): ?array
+    {
+        if ($request->query('alert_at') !== null) {
+            return PortAlertInvestigation::bounds($request->query('alert_at'));
+        }
+
+        return FlowQuery::bounds($request->query('start'), $request->query('end'));
+    }
+
+    /** @return array{location_id:?int,group_id:?int,os:?string,role:?string} */
+    private function parseScope(Request $request): array
+    {
+        return [
+            'location_id' => DeviceScope::parseId($request->query('location_id')),
+            'group_id' => DeviceScope::parseId($request->query('group_id')),
+            'os' => DeviceScope::parseSlug($request->query('os')),
+            'role' => DeviceScope::parseSlug($request->query('role')),
+        ];
+    }
+
+    private function ok(array $data, int $status = 200): JsonResponse
+    {
+        return response()->json([
+            'ok' => $status < 400,
+            'api_version' => self::API_VERSION,
+            'data' => $data,
+        ], $status);
+    }
+
+    private function error(string $message, int $status = 422): JsonResponse
+    {
+        return response()->json([
+            'ok' => false,
+            'api_version' => self::API_VERSION,
+            'error' => $message,
+        ], $status);
+    }
+}

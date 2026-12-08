@@ -1,0 +1,170 @@
+{
+  "schema_version": "1.0",
+  "plugin": "librenms-akvorado",
+  "api_base_path": "/api/v1/akvorado",
+  "auth": "Bearer <LIBRENMS_SANCTUM_TOKEN>",
+  "tools": [
+    {
+      "name": "get_exporter_health",
+      "description": "Evaluate Akvorado collector lag and per-exporter health (healthy, delayed/degraded, silent/no flows, idle, device down).",
+      "method": "GET",
+      "path": "/api/v1/akvorado/exporters",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "location_id": { "type": "integer" },
+          "group_id": { "type": "integer" },
+          "os": { "type": "string" },
+          "role": { "type": "string" },
+          "silent_minutes": { "type": "integer", "default": 15 },
+          "unknown_pct": { "type": "number", "default": 20 }
+        }
+      }
+    },
+    {
+      "name": "get_top_talkers",
+      "description": "Retrieve network-wide or location/group-scoped top talkers, exporters, ports, and conversations.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/top-talkers",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "period": { "type": "integer", "enum": [15, 60, 360, 1440, 10080], "default": 60 },
+          "dimension": { "type": "string", "default": "SrcAddr" },
+          "metric": { "type": "string", "enum": ["l3bps", "l2bps", "pps", "fps"], "default": "l3bps" },
+          "location_id": { "type": "integer" },
+          "group_id": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "investigate_ip",
+      "description": "Investigate any IPv4, IPv6, CIDR subnet, or MAC address across all authorized exporters with LibreNMS ARP, FDB, site, VLAN, new communication partners, and OT/IT services.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/ip-investigation",
+      "inputSchema": {
+        "type": "object",
+        "required": ["target"],
+        "properties": {
+          "target": { "type": "string", "description": "IPv4, IPv6, CIDR prefix, or MAC address" },
+          "period": { "type": "integer", "default": 60 },
+          "location_id": { "type": "integer" },
+          "group_id": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "compare_traffic_periods",
+      "description": "Retrieve device or port traffic timeseries with previous-period comparison and P95 statistics.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/traffic",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": { "type": "integer" },
+          "hostname": { "type": "string" },
+          "port_id": { "type": "integer" },
+          "ifName": { "type": "string" },
+          "period": { "type": "integer", "default": 60 },
+          "compare": { "type": "string", "enum": ["previous"], "default": "previous" }
+        }
+      }
+    },
+    {
+      "name": "analyze_traffic_spike",
+      "description": "Collect the automatic 7-point high-utilization spike dossier for a device interface (utilization vs baseline, largest contributing conversations, new pairs, protocol changes, SNMP errors/discards, exporter health, and deterministic explanation).",
+      "method": "GET",
+      "path": "/api/v1/akvorado/incident",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": { "type": "integer" },
+          "hostname": { "type": "string" },
+          "port_id": { "type": "integer" },
+          "ifName": { "type": "string" },
+          "period": { "type": "integer", "default": 60 },
+          "alert_at": { "type": "string", "description": "Optional 10-digit unix timestamp anchor" }
+        }
+      }
+    },
+    {
+      "name": "get_traffic_anomalies",
+      "description": "Run deterministic hour-of-day Median+MAD+P95 anomaly detection and novelty checks (new conversations, unexpected ports, new countries/ASNs, off-hours spikes) on a device or port.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/anomalies",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": { "type": "integer" },
+          "hostname": { "type": "string" },
+          "port_id": { "type": "integer" },
+          "ifName": { "type": "string" },
+          "learning_days": { "type": "integer", "enum": [3, 5, 7], "default": 7 },
+          "min_mbps": { "type": "number", "default": 1.0 },
+          "z_threshold": { "type": "number", "default": 3.5 }
+        }
+      }
+    },
+    {
+      "name": "get_ot_communications",
+      "description": "Inspect OT/ICS protocol activity, Approved vs Observed zone communication matrix, direct OT-to-Internet alerts, and possible unauthorized remote access to OT.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/ot-security",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "period": { "type": "integer", "default": 60 },
+          "location_id": { "type": "integer" },
+          "group_id": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "analyze_lag_distribution",
+      "description": "Evaluate LAG member load distribution, imbalance score, N-1 failover capacity, logical vs physical correlation, and concentrated elephant flows.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/lag-analysis",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": { "type": "integer" },
+          "hostname": { "type": "string" },
+          "port_id": { "type": "integer" },
+          "ifName": { "type": "string" },
+          "period": { "type": "integer", "default": 60 }
+        }
+      }
+    },
+    {
+      "name": "trace_traffic_path",
+      "description": "Reconstruct observed Akvorado exporter hops and LLDP-inferred intermediate/egress hops between a source and destination IP, flagging asymmetric routing.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/path",
+      "inputSchema": {
+        "type": "object",
+        "required": ["src", "dst"],
+        "properties": {
+          "src": { "type": "string" },
+          "dst": { "type": "string" },
+          "period": { "type": "integer", "default": 60 },
+          "location_id": { "type": "integer" },
+          "group_id": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "get_port_coverage",
+      "description": "Compare SNMP-active interfaces against Akvorado flow observations on a device.",
+      "method": "GET",
+      "path": "/api/v1/akvorado/port-coverage",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device_id": { "type": "integer" },
+          "hostname": { "type": "string" },
+          "period": { "type": "integer", "default": 60 }
+        }
+      }
+    }
+  ]
+}

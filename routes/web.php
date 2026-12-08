@@ -77,3 +77,19 @@ Route::middleware(['api'])
     ->get('/plugin/akvorado/api/device/{device}/port/{portId}/spike-report', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\SpikeInvestigationApiController::class)
     ->whereNumber(['device', 'portId'])
     ->name('akvorado.api.spike');
+
+// Stable, read-only REST API v1 for automation, dashboards, and MCP / LLM integrations.
+Route::middleware(['api'])->prefix('/api/v1/akvorado')->name('akvorado.v1.')->group(function (): void {
+    $ctrl = \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoApiV1Controller::class;
+    Route::get('/exporters', [$ctrl, 'exporters'])->name('exporters');
+    Route::get('/traffic', [$ctrl, 'traffic'])->name('traffic');
+    Route::get('/top-talkers', [$ctrl, 'topTalkers'])->name('top-talkers');
+    Route::get('/conversations', [$ctrl, 'conversations'])->name('conversations');
+    Route::get('/ip-investigation', [$ctrl, 'ipInvestigation'])->name('ip-investigation');
+    Route::get('/anomalies', [$ctrl, 'anomalies'])->name('anomalies');
+    Route::get('/port-coverage', [$ctrl, 'portCoverage'])->name('port-coverage');
+    Route::get('/lag-analysis', [$ctrl, 'lagAnalysis'])->name('lag-analysis');
+    Route::get('/incident', [$ctrl, 'incident'])->name('incident');
+    Route::get('/ot-security', [$ctrl, 'otSecurity'])->name('ot-security');
+    Route::get('/path', [$ctrl, 'path'])->name('path');
+});

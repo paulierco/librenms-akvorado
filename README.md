@@ -22,10 +22,18 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 - **Port visibility table:** All device ports on one page with latest SNMP rates, named ingress/egress flow observation badges, live search, status filter pills (**All**, **Observed**, **Not observed**, **SNMP active & unobserved**), and clickable column sorting.
 - **Comparisons & heatmaps:** Previous-period overlay with largest conversation increases and 8-pair presence rechecks; hourly **Traffic heatmap** (with UTC / Local+UTC tooltips); **Historical SNMP vs. Akvorado L2 overlay**; **Side-by-side port comparison**; aligned native LibreNMS SNMP counter history (traffic, errors, discards); and IF-MIB LAG physical-member discovery.
 
-### Network-Wide Views, Native Settings & Operations
-- **LibreNMS Top-Bar Plugins Menu (`Overview → Plugins`):** Direct links to **Akvorado — Top Talkers** (`/plugin/akvorado/top-talkers`, scoped to authorized exporters), **Akvorado — Exporters** (`/plugin/akvorado/exporters`, with *Observed sending only* filter, cross-page busiest-exporter sorting, and hostname/display/sysName search), and admin-only **Akvorado — Settings**.
-- **Native Plugin Settings UI:** Configure every `.env` option directly in **Overview → Plugins → Akvorado — Settings** (or **Plugin Admin → Settings**) with immediate effect, `.env` fallback, secret-safe token handling, live **Test saved connection**, and one-click **Reset to `.env` defaults**.
-- **Sharing, alerts & metadata bridge:** Fixed-time incident links, optional scoped *Open in Akvorado* links, private per-device **Saved views**, CSV exports, LibreNMS port-alert investigation links, and an opt-in authenticated LibreNMS → Akvorado interface metadata API (`/plugin/akvorado/metadata/exporters`).
+### Network-Wide Views, Security, Analytics & Native Operations
+- **Global IP Investigator (`/plugin/akvorado/ip-investigator`):** Search any IPv4, IPv6, CIDR subnet, or MAC address across all authorized exporters — showing LibreNMS device, site, VLAN, ARP, and switch FDB context, inbound/outbound rates & estimated volume, first/latest observed timestamps, newly observed communication partners (`NEW`), an inline hub-and-spoke flow diagram, OT/IT services, and optional Graylog/Nautobot quick links.
+- **Site & Regional Traffic Overview (`/plugin/akvorado/overview`):** Aggregate observed traffic with `% vs previous period` delta, active vs. silent exporter counts, and observation-boundary controls grouped by LibreNMS **Location**, **Device group**, **OS**, **Device role**, or advertised Akvorado **Region / Site / Group / Role / Country**.
+- **Proactive Exporter Health & Alerting (`/plugin/akvorado/health`):** Segmented health score bar, collector pipeline lag, per-exporter last-flow age, flow rate (`fps`), unknown ingress %, and smart separation of down/idle switches from malfunctioning silent exporters. Includes a Nagios-compatible CLI check (`php artisan akvorado:check-health --nagios`) and authenticated JSON API (`/plugin/akvorado/api/health`).
+- **Deterministic Traffic Anomaly Detection (`section=anomalies`):** Hour-of-day **Median + MAD (Modified Z-Score) + P95** baselines learned directly from Akvorado retention (configurable 3–7d baseline, noise floor, and sensitivity), dual-line baseline vs. observed SVG chart with clickable anomaly hours, off-hours tagging, plus new conversations, unexpected ports, and new destination countries/ASNs.
+- **Automatic Traffic Spike Investigation (`section=spike-report`):** 7-point high-utilization dossier (utilization vs. baseline, largest contributing conversations, new pairs, protocol changes, SNMP errors/discards, exporter attribution health, and deterministic explanation) linked directly from LibreNMS port alerts.
+- **OT Security Dashboard & Zone Matrix (`/plugin/akvorado/ot-security`):** Approved vs. Observed zone communication matrix (`IT`, `OT`, `DMZ`, `Internet`, `Mgmt`), port-based OT/ICS protocol summary (Modbus TCP, S7comm, EtherNet/IP, OPC UA, BACnet/IP, DNP3, IEC-104, PROFINET, MQTT — explicitly presented as an estimate, not DPI), direct OT ↔ Internet alerts, and possible unauthorized remote access alerts.
+- **Advanced LAG Load Distribution (`section=lag-analysis`):** Per-member load bars with saturation highlighting, imbalance score, N−1 failover capacity simulation, logical vs. physical correlation, and concentrated elephant-flow detection.
+- **Network Traffic Path Investigator (`/plugin/akvorado/path-investigator`):** Reconstructs observed Akvorado exporter hops ordered by LibreNMS LLDP/CDP neighbors and FDB/ARP hints, explicitly labeling non-exporting hops as **Inferred** and flagging asymmetric forward/reverse routing.
+- **Investigation Presets, Retention & Hardening:** One-click schema-aware presets (High bandwidth, Elephant flows, Mice/scan bursts, DNS, Backup, Multicast, QoS, TCP flags, IPv4 vs IPv6, Internet egress, LAG imbalance), average packet-size profile, application category pills, full-screen Sankey, recent investigations history, configurable retention (`1–365` days), encrypted 3-state bearer token (`inherit`/`stored`/`disabled`), bounded non-blocking UDP PTR lookups, duplicate-IP site disambiguation / **Ambiguous** badges, and explicit expired fixed-window protection.
+- **Read-Only REST API v1 & MCP Integration (`/api/v1/akvorado/*`):** Stable Sanctum-authenticated, per-device-authorized JSON endpoints (`/exporters`, `/traffic`, `/top-talkers`, `/conversations`, `/ip-investigation`, `/anomalies`, `/port-coverage`, `/lag-analysis`, `/incident`, `/ot-security`, `/path`) documented in [docs/openapi-v1.yaml](docs/openapi-v1.yaml) with a ready-to-load MCP tool manifest in [docs/mcp-tools.json](docs/mcp-tools.json).
+- **Native Plugin Settings UI:** Configure every `.env` option directly in **Overview → Plugins → Akvorado — Settings** (or **Plugin Admin → Settings**) with immediate effect, `.env` fallback, encrypted bearer token storage, live **Test saved connection**, and one-click **Reset to `.env` defaults**.
 
 ## Screenshots
 
@@ -60,7 +68,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.12.1
+./lnms plugin:add community/librenms-akvorado 0.24.0
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -74,7 +82,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.12.1
+./lnms plugin:add community/librenms-akvorado 0.24.0
 php artisan view:clear
 php artisan config:clear
 ~~~
