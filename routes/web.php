@@ -47,6 +47,9 @@ Route::middleware(['web', 'auth'])
 Route::middleware(['web', 'auth'])
     ->get('/plugin/akvorado/ot-security', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\OtSecurityController::class)
     ->name('akvorado.ot');
+Route::middleware(['web', 'auth'])
+    ->get('/plugin/akvorado/path-investigator', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\PathInvestigationController::class)
+    ->name('akvorado.path');
 // Opt-in advanced filter syntax validation & autocomplete (off unless AKVORADO_FLOW_ADVANCED_FILTER=true).
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/akvorado/filter/validate', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoFilterAssistController::class, 'validateFilter'])
