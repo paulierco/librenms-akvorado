@@ -1,0 +1,432 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use App\Models\Device;
+use App\Models\Port;
+use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Proactive exporter health monitoring engine.
+ *
+ * Evaluates collector lag, per-exporter last-received flow age, flow rate (fps),
+ * unknown ingress interface percentage, and cross-checks LibreNMS device status &
+ * SNMP interface rates so genuinely idle or down devices are separated from
+ * malfunctioning / silent exporters.
+ */
+final class ExporterHealthService
+{
+    public const DEFAULT_DELAYED_SECONDS = 300;   // 5 minutes
+    public const DEFAULT_SILENT_SECONDS = 900;    // 15 minutes
+    public const DEFAULT_UNKNOWN_PCT_WARN = 20.0; // 20% unknown ingress interfaces
+    public const ACTIVE_SNMP_BPS_THRESHOLD = 100_000.0; // 100 Kbps
+
+    public function __construct(
+        private readonly AkvoradoClient $client,
+        private readonly ExporterResolver $resolver,
+        private readonly ExporterInventory $inventory,
+    ) {}
+
+    /**
+     * Extract per-exporter last-seen age (seconds), average rate, and interruption flag
+     * from a 60-minute `graph/line` response grouped by `ExporterAddress`.
+     *
+     * @param array<string,mixed> $payload
+     * @return array<string,array{avg:float,last_ts:?int,age_seconds:?int,had_earlier_flows:bool}>
+     */
+    public static function extractExporterSeriesStats(array $payload, int $nowTs): array
+    {
+        $times = $payload['t'] ?? [];
+        $rows = $payload['rows'] ?? [];
+        $points = $payload['points'] ?? [];
+        $averages = $payload['average'] ?? [];
+        if (! is_array($times) || ! is_array($rows) || ! is_array($points)) {
+            return [];
+        }
+
+        $stamps = array_map([FlowFormatter::class, 'unixTime'], $times);
+        $out = [];
+
+        foreach ($rows as $i => $row) {
+            if (! is_array($row) || ! isset($row[0]) || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $canonical = ExporterResolver::canonicalIp((string) $row[0]);
+            if ($canonical === null) {
+                continue;
+            }
+            $series = is_array($points[$i] ?? null) ? $points[$i] : [];
+            $lastTs = null;
+            $firstTs = null;
+            $sum = 0.0;
+            $cnt = 0;
+            foreach ($series as $idx => $val) {
+                if (! is_numeric($val)) {
+                    continue;
+                }
+                $num = max(0.0, (float) $val);
+                $sum += $num;
+                $cnt++;
+                $ts = $stamps[$idx] ?? null;
+                if ($num > 0.0 && is_int($ts)) {
+                    if ($firstTs === null || $ts < $firstTs) {
+                        $firstTs = $ts;
+                    }
+                    if ($lastTs === null || $ts > $lastTs) {
+                        $lastTs = $ts;
+                    }
+                }
+            }
+
+            $avg = is_numeric($averages[$i] ?? null) ? max(0.0, (float) $averages[$i]) : ($cnt > 0 ? $sum / $cnt : 0.0);
+            $age = $lastTs !== null ? max(0, $nowTs - $lastTs) : null;
+
+            $out[$canonical] = [
+                'avg' => $avg,
+                'last_ts' => $lastTs,
+                'age_seconds' => $age,
+                'had_earlier_flows' => $firstTs !== null,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Classify a single exporter's health state, separating down/idle devices from
+     * delayed, degraded, or silent malfunctioning exporters.
+     *
+     * @return array{status:string,label:string,severity:int,reason:string}
+     */
+    public static function classify(
+        bool $deviceUp,
+        bool $collectorReachable,
+        ?int $ageSeconds,
+        float $bitrateBps,
+        ?float $unknownIngressPct,
+        float $snmpBps,
+        bool $knownToAkvorado,
+        int $delayedSeconds = self::DEFAULT_DELAYED_SECONDS,
+        int $silentSeconds = self::DEFAULT_SILENT_SECONDS,
+        float $unknownPctWarn = self::DEFAULT_UNKNOWN_PCT_WARN
+    ): array {
+        if (! $deviceUp) {
+            return [
+                'status' => 'device_down',
+                'label' => 'Device down',
+                'severity' => 0,
+                'reason' => 'Device is reported down by LibreNMS.',
+            ];
+        }
+
+        if (! $collectorReachable) {
+            return [
+                'status' => 'unknown',
+                'label' => 'Collector unavailable',
+                'severity' => 2,
+                'reason' => 'Akvorado collector API could not be reached.',
+            ];
+        }
+
+        if ($ageSeconds !== null) {
+            if ($ageSeconds >= $silentSeconds) {
+                return [
+                    'status' => 'no_flows',
+                    'label' => 'No flows',
+                    'severity' => 2,
+                    'reason' => sprintf('Exporter went silent (%s since last flow).', self::formatAge($ageSeconds)),
+                ];
+            }
+            if ($ageSeconds >= $delayedSeconds) {
+                return [
+                    'status' => 'delayed',
+                    'label' => 'Delayed',
+                    'severity' => 1,
+                    'reason' => sprintf('Last flow received %s ago.', self::formatAge($ageSeconds)),
+                ];
+            }
+            if ($unknownIngressPct !== null && $unknownIngressPct > $unknownPctWarn) {
+                return [
+                    'status' => 'delayed',
+                    'label' => 'Degraded',
+                    'severity' => 1,
+                    'reason' => sprintf('Unknown ingress interfaces %.1f%% (threshold %.0f%%).', $unknownIngressPct, $unknownPctWarn),
+                ];
+            }
+
+            return [
+                'status' => 'healthy',
+                'label' => 'Healthy',
+                'severity' => 0,
+                'reason' => 'Receiving flows normally.',
+            ];
+        }
+
+        // No flows in the last 60 minutes. Distinguish active-SNMP malfunction from genuinely idle devices.
+        if ($snmpBps >= self::ACTIVE_SNMP_BPS_THRESHOLD || $knownToAkvorado) {
+            $reason = $snmpBps >= self::ACTIVE_SNMP_BPS_THRESHOLD
+                ? sprintf('No flows in 60m despite %s SNMP traffic.', FlowFormatter::bitrate($snmpBps))
+                : 'Previously known to Akvorado but no flows observed in 60m.';
+
+            return [
+                'status' => 'no_flows',
+                'label' => 'No flows',
+                'severity' => 2,
+                'reason' => $reason,
+            ];
+        }
+
+        return [
+            'status' => 'idle',
+            'label' => 'Idle',
+            'severity' => 0,
+            'reason' => 'No flows and negligible SNMP traffic (<100 Kbps).',
+        ];
+    }
+
+    /** Format an age in seconds as a concise human string (e.g. "3 sec ago", "4 min ago"). */
+    public static function formatAge(?int $seconds): string
+    {
+        if ($seconds === null) {
+            return 'None in 60m';
+        }
+        if ($seconds < 60) {
+            return $seconds.' sec ago';
+        }
+        if ($seconds < 3600) {
+            return (int) floor($seconds / 60).' min ago';
+        }
+
+        return round($seconds / 3600, 1).' hr ago';
+    }
+
+    /**
+     * Evaluate exporter health across authorized LibreNMS devices in scope.
+     *
+     * @return array<string,mixed>
+     */
+    public function evaluate(
+        ?User $viewer,
+        ?int $locationId = null,
+        ?int $groupId = null,
+        ?string $os = null,
+        ?string $role = null,
+        int $silentSeconds = self::DEFAULT_SILENT_SECONDS,
+        float $unknownPctWarn = self::DEFAULT_UNKNOWN_PCT_WARN
+    ): array {
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $nowTs = $now->getTimestamp();
+        $endIso = $now->format('Y-m-d\TH:i:s\Z');
+        $startIso = $now->sub(new \DateInterval('PT60M'))->format('Y-m-d\TH:i:s\Z');
+
+        // 1. Collector health & per-exporter flow telemetry (3 parallel cached queries).
+        $cacheTtl = max(15, min(120, (int) config('akvorado-flow.cache_seconds', 60)));
+        $cacheKey = 'akvorado-flow-v0160-health:'.hash('sha256', (string) config('akvorado-flow.url', ''));
+
+        $collectorLastTs = null;
+        $collectorLag = null;
+        $collectorReachable = false;
+        $bpsStats = [];
+        $fpsStats = [];
+        $unkStats = [];
+
+        try {
+            $probe = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso): array {
+                $flowLast = $this->client->flowLastTimestamp();
+                $responses = $this->client->postPool([
+                    'bps' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => '', 'dimensions' => ['ExporterAddress'],
+                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                        ],
+                    ],
+                    'fps' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => '', 'dimensions' => ['ExporterAddress'],
+                            'limit' => 50, 'limitType' => 'avg', 'units' => 'fps', 'points' => 60,
+                        ],
+                    ],
+                    'unknown_in' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => 'InIfName = ""', 'dimensions' => ['ExporterAddress'],
+                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                        ],
+                    ],
+                ]);
+
+                return [
+                    'flowLast' => $flowLast,
+                    'bps' => $responses['bps']['ok'] ? $responses['bps']['data'] : null,
+                    'fps' => $responses['fps']['ok'] ? $responses['fps']['data'] : null,
+                    'unknown_in' => $responses['unknown_in']['ok'] ? $responses['unknown_in']['data'] : null,
+                ];
+            });
+
+            $collectorLastTs = is_int($probe['flowLast'] ?? null) ? $probe['flowLast'] : null;
+            $collectorLag = $collectorLastTs !== null ? max(0, $nowTs - $collectorLastTs) : null;
+            $collectorReachable = $probe['bps'] !== null || $collectorLastTs !== null;
+            $bpsStats = is_array($probe['bps'] ?? null) ? self::extractExporterSeriesStats($probe['bps'], $nowTs) : [];
+            $fpsStats = is_array($probe['fps'] ?? null) ? self::extractExporterSeriesStats($probe['fps'], $nowTs) : [];
+            $unkStats = is_array($probe['unknown_in'] ?? null) ? self::extractExporterSeriesStats($probe['unknown_in'], $nowTs) : [];
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: exporter health probe failed', ['exception_type' => get_class($e)]);
+            $collectorReachable = false;
+        }
+
+        $known = $this->inventory->known();
+        $knownAddresses = $known['addresses'] ?? [];
+
+        // 2. Load authorized LibreNMS devices in scope.
+        $deviceQuery = Device::query()->where('disabled', 0);
+        if ($viewer !== null) {
+            $deviceQuery->hasAccess($viewer);
+        }
+        DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
+        $devices = $deviceQuery
+            ->orderBy('hostname')
+            ->limit(2000)
+            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'status', 'os', 'type', 'location_id']);
+
+        // 3. Batch-fetch aggregate SNMP interface bitrate per device (1 SQL query).
+        $deviceIds = $devices->pluck('device_id')->map(static fn ($id): int => (int) $id)->all();
+        $snmpRatesByDevice = [];
+        try {
+            if ($deviceIds !== [] && class_exists(Port::class)) {
+                $portSums = Port::query()
+                    ->whereIn('device_id', $deviceIds)
+                    ->where('deleted', 0)
+                    ->where('ifOperStatus', 'up')
+                    ->select('device_id', DB::raw('SUM(COALESCE(ifInOctets_rate, 0) + COALESCE(ifOutOctets_rate, 0)) * 8 AS total_bps'))
+                    ->groupBy('device_id')
+                    ->pluck('total_bps', 'device_id')
+                    ->all();
+                foreach ($portSums as $devId => $bps) {
+                    $snmpRatesByDevice[(int) $devId] = max(0.0, (float) $bps);
+                }
+            }
+        } catch (\Throwable) {
+            $snmpRatesByDevice = [];
+        }
+
+        // 4. Evaluate each mapped authorized device.
+        $rows = [];
+        $counts = [
+            'healthy' => 0,
+            'delayed' => 0,
+            'no_flows' => 0,
+            'idle' => 0,
+            'device_down' => 0,
+            'unknown' => 0,
+        ];
+        $seenCanonicals = [];
+
+        foreach ($devices as $device) {
+            if ($viewer !== null && ! Gate::forUser($viewer)->allows('view', $device)) {
+                continue;
+            }
+            $resolved = $this->resolver->resolve($device);
+            if ($resolved === null || empty($resolved['ip'])) {
+                continue;
+            }
+            $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
+            if ($canonical === null || isset($seenCanonicals[$canonical])) {
+                continue;
+            }
+            $seenCanonicals[$canonical] = true;
+
+            $bpsInfo = $bpsStats[$canonical] ?? null;
+            $fpsInfo = $fpsStats[$canonical] ?? null;
+            $unkInfo = $unkStats[$canonical] ?? null;
+
+            $ageSeconds = $bpsInfo['age_seconds'] ?? ($fpsInfo['age_seconds'] ?? null);
+            $bitrateBps = (float) ($bpsInfo['avg'] ?? 0.0);
+            $flowRateFps = (float) ($fpsInfo['avg'] ?? 0.0);
+            $unknownPct = ($bitrateBps > 0.0 && $unkInfo !== null)
+                ? min(100.0, round(100.0 * ((float) $unkInfo['avg']) / $bitrateBps, 1))
+                : null;
+
+            $snmpBps = $snmpRatesByDevice[(int) $device->device_id] ?? 0.0;
+            $deviceUp = (int) ($device->status ?? 1) === 1;
+            $knownExporter = isset($knownAddresses[$canonical]);
+
+            $classification = self::classify(
+                $deviceUp,
+                $collectorReachable,
+                $ageSeconds,
+                $bitrateBps,
+                $unknownPct,
+                $snmpBps,
+                $knownExporter,
+                self::DEFAULT_DELAYED_SECONDS,
+                $silentSeconds,
+                $unknownPctWarn
+            );
+
+            $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
+
+            $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
+            $rows[] = [
+                'device_id' => (int) $device->device_id,
+                'hostname' => $name,
+                'ip' => (string) $resolved['ip'],
+                'os' => (string) ($device->os ?? ''),
+                'status' => $classification['status'],
+                'label' => $classification['label'],
+                'severity' => $classification['severity'],
+                'reason' => $classification['reason'],
+                'age_seconds' => $ageSeconds,
+                'age_label' => self::formatAge($ageSeconds),
+                'bitrate_bps' => $bitrateBps,
+                'flow_rate_fps' => $flowRateFps,
+                'unknown_ingress_pct' => $unknownPct,
+                'snmp_bps' => $snmpBps,
+            ];
+        }
+
+        // Sort worst problems first, then by age descending, then hostname.
+        usort($rows, static function (array $a, array $b): int {
+            return ($b['severity'] <=> $a['severity'])
+                ?: (($b['age_seconds'] ?? 999999) <=> ($a['age_seconds'] ?? 999999))
+                ?: strcasecmp($a['hostname'], $b['hostname']);
+        });
+
+        $totalEvaluated = count($rows);
+        $eligibleForScore = max(0, $totalEvaluated - $counts['device_down'] - $counts['idle']);
+        $healthyPct = $eligibleForScore > 0
+            ? round(100.0 * $counts['healthy'] / $eligibleForScore, 1)
+            : ($totalEvaluated > 0 ? 100.0 : 0.0);
+
+        $overallSeverity = 0;
+        if (! $collectorReachable || ($collectorLag !== null && $collectorLag > 600) || $counts['no_flows'] > 0) {
+            $overallSeverity = 2;
+        } elseif (($collectorLag !== null && $collectorLag > 120) || $counts['delayed'] > 0) {
+            $overallSeverity = 1;
+        }
+
+        return [
+            'collectorReachable' => $collectorReachable,
+            'collectorLastTs' => $collectorLastTs,
+            'collectorLagSeconds' => $collectorLag,
+            'collectorLagLabel' => $collectorLag !== null ? self::formatAge($collectorLag) : 'Unknown',
+            'totalEvaluated' => $totalEvaluated,
+            'eligibleForScore' => $eligibleForScore,
+            'healthyPct' => $healthyPct,
+            'counts' => $counts,
+            'overallSeverity' => $overallSeverity,
+            'rows' => $rows,
+            'generatedAt' => $now->format('Y-m-d H:i:s').' UTC',
+        ];
+    }
+}

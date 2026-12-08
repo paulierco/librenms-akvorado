@@ -6,6 +6,7 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong>Akvorado — Exporter inventory</strong>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="{{ route('akvorado.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> Exporter health</a>
                 <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
                 <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
                 <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Network top talkers</a>

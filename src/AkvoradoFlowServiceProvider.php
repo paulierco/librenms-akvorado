@@ -12,7 +12,9 @@ use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\AkvoradoFlow\Console\CheckExporterHealthCommand;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoGlobalMenu;
+use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoHealthMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoInventoryMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoInvestigatorMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoOverviewMenu;
@@ -81,8 +83,13 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoOverviewMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInvestigatorMenu::class);
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoHealthMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInventoryMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoSettingsMenu::class);
+        }
+
+        if ($this->app->runningInConsole() && class_exists(CheckExporterHealthCommand::class)) {
+            $this->commands([CheckExporterHealthCommand::class]);
         }
 
         // Native LibreNMS Plugin Admin settings page (Overview -> Plugins -> Plugin Admin -> Settings).

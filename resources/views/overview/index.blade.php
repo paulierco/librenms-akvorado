@@ -63,6 +63,7 @@
                 <small class="text-muted" style="margin-left:8px">{{ $overview['generatedAt'] }}</small>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="{{ route('akvorado.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> Exporter health</a>
                 <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Top talkers</a>
                 <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
                 <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>

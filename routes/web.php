@@ -41,6 +41,9 @@ Route::middleware(['web', 'auth'])
 Route::middleware(['web', 'auth'])
     ->get('/plugin/akvorado/overview', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\SiteRegionalOverviewController::class)
     ->name('akvorado.overview');
+Route::middleware(['web', 'auth'])
+    ->get('/plugin/akvorado/health', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterHealthController::class, 'index'])
+    ->name('akvorado.health');
 // Opt-in advanced filter syntax validation & autocomplete (off unless AKVORADO_FLOW_ADVANCED_FILTER=true).
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/akvorado/filter/validate', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoFilterAssistController::class, 'validateFilter'])
@@ -61,3 +64,6 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 Route::middleware(['api'])
     ->get('/plugin/akvorado/metadata/exporters', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMetadataController::class)
     ->name('akvorado.metadata.exporters');
+Route::middleware(['api'])
+    ->get('/plugin/akvorado/api/health', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterHealthController::class, 'api'])
+    ->name('akvorado.api.health');
