@@ -10,6 +10,7 @@
                         $diagnostics = $data['diagnostics'] ?? null;
                         $anomalies = $data['anomalies'] ?? null;
                         $spikeReport = $data['spikeReport'] ?? null;
+                        $lagAnalysis = $data['lagAnalysis'] ?? null;
                         $visibility = $data['visibility'] ?? null;
                         $historicalOverlay = $data['historicalOverlay'] ?? null;
                         $portComparison = $data['portComparison'] ?? null;
@@ -23,9 +24,9 @@
                     <div class="text-right" style="margin:-3px 0 12px">
                         @if($historicalOverlay !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'start' => $historicalOverlay['start'], 'end' => $historicalOverlay['end']] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null) && $selectedPort !== null)
+                        @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null || $lagAnalysis !== null) && $selectedPort !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif($diagnostics !== null || $anomalies !== null || $spikeReport !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
+                        @elseif($diagnostics !== null || $anomalies !== null || $spikeReport !== null || $lagAnalysis !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to traffic</a>
                         @endif
                         @if($spikeReport === null && $selectedPort !== null)
@@ -361,13 +362,20 @@
                     @endif
                     @if($data['selectedPort'] && count($data['panel']['lagMembers'] ?? []) > 0)
                         <div class="alert alert-info" style="margin:12px 0 0">
-                            <strong>LAG members discovered by LibreNMS:</strong>
-                            @foreach($data['panel']['lagMembers'] as $member)
-                                <a href="{{ route('device.akvorado', ['device'=>$device->device_id, 'port'=>$member['port_id'], 'period'=>$data['period']]) }}" style="margin-left:9px">{{ $member['ifName'] }} ({{ $member['ifIndex'] }})</a>
-                                @if(($member['membership'] ?? '') === 'selected-static')
-                                    <small class="text-muted">(static LAG, selected membership; operational attachment not confirmed)</small>
-                                @endif
-                            @endforeach
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                                <div>
+                                    <strong>LAG members discovered by LibreNMS:</strong>
+                                    @foreach($data['panel']['lagMembers'] as $member)
+                                        <a href="{{ route('device.akvorado', ['device'=>$device->device_id, 'port'=>$member['port_id'], 'period'=>$data['period']]) }}" style="margin-left:9px">{{ $member['ifName'] }} ({{ $member['ifIndex'] }})</a>
+                                        @if(($member['membership'] ?? '') === 'selected-static')
+                                            <small class="text-muted">(static LAG, selected membership; operational attachment not confirmed)</small>
+                                        @endif
+                                    @endforeach
+                                </div>
+                                <a class="btn btn-default btn-xs" href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $data['selectedPort']->port_id, 'section' => 'lag-analysis', 'period' => $data['period']]) }}">
+                                    <i class="fa fa-balance-scale"></i> Analyze LAG load distribution
+                                </a>
+                            </div>
                             <p style="margin:6px 0 0;font-size:12px">
                                 @if(!empty($data['panel']['lagIncluded']))
                                     <strong>Member-inclusive view:</strong> Akvorado queries match the logical LAG <em>or</em> any discovered physical member; this is not an exact SNMP-equivalent sum, and sampling may duplicate observations.
@@ -509,6 +517,8 @@
                 @include('akvorado-flow::device.tabs.traffic-heatmap', ['bounds' => $data['bounds']])
             @elseif($visibility !== null)
                 @include('akvorado-flow::device.tabs.port-visibility', ['period' => $data['period']])
+            @elseif($lagAnalysis !== null)
+                @include('akvorado-flow::device.tabs.lag-analysis', ['lag' => $lagAnalysis])
             @elseif($spikeReport !== null)
                 @include('akvorado-flow::device.tabs.spike-report', ['spike' => $spikeReport])
             @elseif($anomalies !== null)
