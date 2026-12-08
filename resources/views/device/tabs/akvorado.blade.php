@@ -10,6 +10,7 @@
                         $diagnostics = $data['diagnostics'] ?? null;
                         $anomalies = $data['anomalies'] ?? null;
                         $spikeReport = $data['spikeReport'] ?? null;
+                        $lanPort = $data['lanPort'] ?? null;
                         $lagAnalysis = $data['lagAnalysis'] ?? null;
                         $visibility = $data['visibility'] ?? null;
                         $historicalOverlay = $data['historicalOverlay'] ?? null;
@@ -24,10 +25,13 @@
                     <div class="text-right" style="margin:-3px 0 12px">
                         @if($historicalOverlay !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'start' => $historicalOverlay['start'], 'end' => $historicalOverlay['end']] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null || $lagAnalysis !== null) && $selectedPort !== null)
+                        @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $lagAnalysis !== null) && $selectedPort !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
-                        @elseif($diagnostics !== null || $anomalies !== null || $spikeReport !== null || $lagAnalysis !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
+                        @elseif($diagnostics !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $lagAnalysis !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to traffic</a>
+                        @endif
+                        @if($lanPort === null && $selectedPort !== null)
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'lan-port'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-stethoscope"></i> LAN port view</a>
                         @endif
                         @if($spikeReport === null && $selectedPort !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'spike-report'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-flash"></i> Spike dossier</a>
@@ -560,6 +564,8 @@
                 @include('akvorado-flow::device.tabs.port-visibility', ['period' => $data['period']])
             @elseif($lagAnalysis !== null)
                 @include('akvorado-flow::device.tabs.lag-analysis', ['lag' => $lagAnalysis])
+            @elseif($lanPort !== null)
+                @include('akvorado-flow::device.tabs.lan-port', ['lanPort' => $lanPort])
             @elseif($spikeReport !== null)
                 @include('akvorado-flow::device.tabs.spike-report', ['spike' => $spikeReport])
             @elseif($anomalies !== null)

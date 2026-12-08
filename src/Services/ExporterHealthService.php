@@ -114,8 +114,18 @@ final class ExporterHealthService
         bool $knownToAkvorado,
         int $delayedSeconds = self::DEFAULT_DELAYED_SECONDS,
         int $silentSeconds = self::DEFAULT_SILENT_SECONDS,
-        float $unknownPctWarn = self::DEFAULT_UNKNOWN_PCT_WARN
+        float $unknownPctWarn = self::DEFAULT_UNKNOWN_PCT_WARN,
+        bool $expectedToExport = true
     ): array {
+        if (! $expectedToExport) {
+            return [
+                'status' => 'not_configured',
+                'label' => 'Not configured',
+                'severity' => 0,
+                'reason' => 'Device is not expected to export flows.',
+            ];
+        }
+
         if (! $deviceUp) {
             return [
                 'status' => 'device_down',

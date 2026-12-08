@@ -113,6 +113,17 @@
                 </div>
             @endforeach
 
+            @if(!empty($lag['memberHealth']['flags']))
+                <div class="alert alert-warning" style="margin-top:12px;margin-bottom:0">
+                    <strong><i class="fa fa-exclamation-circle"></i> Operational member health flags</strong>
+                    <ul style="margin:6px 0 0;padding-left:18px;font-size:12px">
+                        @foreach($lag['memberHealth']['flags'] as $fl)
+                            <li>{{ $fl['message'] }}</li>
+                        @endforeach
+                    </ul>
+                </div>
+            @endif
+
             @if($imbalance['unevenDetected'])
                 <div class="akv-lag-alert" role="alert">
                     <strong><i class="fa fa-exclamation-triangle"></i> Uneven LAG distribution detected</strong>

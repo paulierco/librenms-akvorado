@@ -148,6 +148,64 @@ final class LagAnalysisService
     }
 
     /**
+     * Flag operational LAG member anomalies:
+     * - Active members receiving no traffic (while peers carry traffic)
+     * - Members with unexpected/mismatched operational speeds
+     * - Members with elevated error or discard rates
+     *
+     * @param list<array{ifName:string,up:bool,speed_bps:float,rate_bps:float,errors_rate?:float,discards_rate?:float}> $members
+     * @return array{zeroTraffic:list<string>,speedMismatch:list<string>,errorsOrDiscards:list<string>,downMembers:list<string>,flags:list<array{type:string,member:string,message:string}>}
+     */
+    public static function detectMemberHealthFlags(array $members): array
+    {
+        $active = array_values(array_filter($members, static fn (array $m): bool => ! empty($m['up'])));
+        $activeSpeeds = array_values(array_filter(array_map(static fn (array $m): float => max(0.0, (float) ($m['speed_bps'] ?? 0.0)), $active), static fn (float $s): bool => $s > 0.0));
+        $maxSpeed = $activeSpeeds !== [] ? max($activeSpeeds) : 0.0;
+        $totalActiveRate = array_sum(array_map(static fn (array $m): float => max(0.0, (float) ($m['rate_bps'] ?? 0.0)), $active));
+
+        $zeroTraffic = [];
+        $speedMismatch = [];
+        $errorsOrDiscards = [];
+        $downMembers = [];
+        $flags = [];
+
+        foreach ($members as $m) {
+            $name = (string) ($m['ifName'] ?? 'unknown');
+            $up = ! empty($m['up']);
+            $spd = max(0.0, (float) ($m['speed_bps'] ?? 0.0));
+            $rate = max(0.0, (float) ($m['rate_bps'] ?? 0.0));
+            $err = max(0.0, (float) ($m['errors_rate'] ?? 0.0));
+            $disc = max(0.0, (float) ($m['discards_rate'] ?? 0.0));
+
+            if (! $up) {
+                $downMembers[] = $name;
+                $flags[] = ['type' => 'member_down', 'member' => $name, 'message' => $name.' is operationally down (excluded from N-1 capacity).'];
+                continue;
+            }
+            if ($totalActiveRate >= 1_000_000.0 && $rate <= 0.0) {
+                $zeroTraffic[] = $name;
+                $flags[] = ['type' => 'zero_traffic', 'member' => $name, 'message' => $name.' is operationally UP but receiving zero traffic.'];
+            }
+            if ($maxSpeed > 0.0 && $spd > 0.0 && abs($spd - $maxSpeed) / $maxSpeed > 0.05) {
+                $speedMismatch[] = $name;
+                $flags[] = ['type' => 'speed_mismatch', 'member' => $name, 'message' => sprintf('%s negotiated %s (expected %s).', $name, FlowFormatter::bitrate($spd), FlowFormatter::bitrate($maxSpeed))];
+            }
+            if ($err > 0.0 || $disc > 0.0) {
+                $errorsOrDiscards[] = $name;
+                $flags[] = ['type' => 'errors_discards', 'member' => $name, 'message' => sprintf('%s has active errors/discards (%.2f err/s, %.2f disc/s).', $name, $err, $disc)];
+            }
+        }
+
+        return [
+            'zeroTraffic' => $zeroTraffic,
+            'speedMismatch' => $speedMismatch,
+            'errorsOrDiscards' => $errorsOrDiscards,
+            'downMembers' => $downMembers,
+            'flags' => $flags,
+        ];
+    }
+
+    /**
      * Detect heavily concentrated elephant flows (>= 40% share on a single LAG member).
      *
      * @param array<string,list<array{source:string,destination:string,bps:float}>> $memberConversations
@@ -313,6 +371,9 @@ final class LagAnalysisService
                 $ipsToEnrich[] = $c['destination'];
             }
 
+            $errorsRate = max(0.0, (float) ($model->ifInErrors_rate ?? 0)) + max(0.0, (float) ($model->ifOutErrors_rate ?? 0));
+            $discardsRate = max(0.0, (float) ($model->ifInDiscards_rate ?? 0)) + max(0.0, (float) ($model->ifOutDiscards_rate ?? 0));
+
             $memberRows[] = [
                 'port_id' => $m['port_id'],
                 'ifName' => $ifName,
@@ -324,6 +385,8 @@ final class LagAnalysisService
                 'flow_bps' => $flowBps,
                 'rate_bps' => $effectiveRate,
                 'util_pct' => $utilPct,
+                'errors_rate' => $errorsRate,
+                'discards_rate' => $discardsRate,
                 'saturated' => $utilPct !== null && $utilPct >= 75.0,
                 'conversations' => $convs,
             ];
@@ -337,6 +400,7 @@ final class LagAnalysisService
 
         $imbalance = self::computeImbalance($calcInputs);
         $nMinusOne = self::computeNMinusOne($calcInputs);
+        $memberHealth = self::detectMemberHealthFlags($memberRows);
         $elephants = self::detectConcentratedFlows($memberConvs);
         $ipDevices = $viewer !== null
             ? $this->enricher->resolve($ipsToEnrich, $viewer, isset($device->location_id) ? (int) $device->location_id : null)
@@ -357,6 +421,7 @@ final class LagAnalysisService
             'members' => $memberRows,
             'imbalance' => $imbalance,
             'nMinusOne' => $nMinusOne,
+            'memberHealth' => $memberHealth,
             'elephants' => $elephants,
             'logicalFlowBps' => $logicalBps,
             'physicalFlowSumBps' => $physicalFlowSum,

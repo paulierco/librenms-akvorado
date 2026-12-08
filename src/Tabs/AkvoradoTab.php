@@ -138,6 +138,16 @@ final class AkvoradoTab implements DeviceTab
             ];
         }
 
+        if ($section === 'lan-port' && $port !== null) {
+            return [
+                'lanPort' => app(LanPortInvestigationService::class)->forPort($device, $port, $minutes, $bounds, $request->user()),
+                'exporterReady' => false,
+                'selectedPort' => $port,
+                'period' => $minutes,
+                'bounds' => $bounds,
+            ];
+        }
+
         if ($section === 'spike-report' && $port !== null) {
             return [
                 'spikeReport' => app(SpikeInvestigationService::class)->investigate($device, $port, $minutes, $bounds, $request->user()),

@@ -159,7 +159,7 @@
                             </div>
                             <div>
                                 <span class="{{ $hop['status'] === 'observed' ? 'akv-pth-tag-obs' : 'akv-pth-tag-inf' }}" title="{{ $hop['reason'] }}">
-                                    {{ $hop['status'] === 'observed' ? 'Observed' : 'Inferred' }}
+                                    {{ $hop['evidenceLabel'] ?? ($hop['status'] === 'observed' ? 'Observed on exporter' : 'Inferred') }}
                                 </span>
                             </div>
                         </div>

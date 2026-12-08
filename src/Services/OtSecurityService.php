@@ -194,8 +194,31 @@ final class OtSecurityService
         }
 
         $violations = [];
+        $likelyResponses = [];
         $otInternet = [];
         $remoteAccess = [];
+
+        // First pass: record observed approved well-known/OT-port sessions so ordinary
+        // return/response traffic to ephemeral ports (>= 1024) is not falsely flagged as
+        // a separate unauthorized policy violation.
+        $approvedInitiatedPairs = [];
+        foreach ($flows as $flow) {
+            $src = (string) ($flow['source'] ?? '');
+            $dst = (string) ($flow['destination'] ?? '');
+            $port = trim((string) ($flow['port'] ?? ''));
+            $bps = max(0.0, (float) ($flow['bps'] ?? 0.0));
+            if ($src === '' || $dst === '' || $bps <= 0.0) {
+                continue;
+            }
+            $sz = self::classifyIp($src, $zones);
+            $dz = self::classifyIp($dst, $zones);
+            if ($sz !== $dz && in_array($dz, $policy[$sz] ?? [], true)) {
+                $isServicePort = (ctype_digit($port) && (int) $port > 0 && (int) $port < 1024) || isset(self::OT_PORTS[$port]);
+                if ($isServicePort) {
+                    $approvedInitiatedPairs[$src.'->'.$dst] = $port;
+                }
+            }
+        }
 
         foreach ($flows as $flow) {
             $src = (string) ($flow['source'] ?? '');
@@ -212,6 +235,25 @@ final class OtSecurityService
 
             if (isset($cells[$sz][$dz]) && $sz !== $dz) {
                 $allowed = in_array($dz, $policy[$sz] ?? [], true);
+                $isEphemeralReturn = ! $allowed
+                    && ctype_digit($port) && (int) $port >= 1024
+                    && isset($approvedInitiatedPairs[$dst.'->'.$src]);
+
+                if ($isEphemeralReturn) {
+                    $likelyResponses[] = [
+                        'source' => $src,
+                        'destination' => $dst,
+                        'srcZone' => $sz,
+                        'dstZone' => $dz,
+                        'protocol' => $proto,
+                        'port' => $port,
+                        'matchedRequestPort' => $approvedInitiatedPairs[$dst.'->'.$src],
+                        'bps' => $bps,
+                        'directionNote' => 'Likely return/response traffic to approved session (stateless flow — initiation uncertain).',
+                    ];
+                    continue;
+                }
+
                 $cells[$sz][$dz]['bps'] += $bps;
                 $cells[$sz][$dz]['flows']++;
                 $cells[$sz][$dz]['state'] = $allowed ? 'approved' : 'unexpected';
@@ -248,6 +290,7 @@ final class OtSecurityService
         }
 
         usort($violations, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+        usort($likelyResponses, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
         usort($otInternet, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
         usort($remoteAccess, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
 
@@ -255,8 +298,10 @@ final class OtSecurityService
             'zoneOrder' => $zoneOrder,
             'cells' => $cells,
             'violations' => array_slice($violations, 0, 20),
+            'likelyResponses' => array_slice($likelyResponses, 0, 20),
             'otInternetAlerts' => array_slice($otInternet, 0, 15),
             'remoteAccessAlerts' => array_slice($remoteAccess, 0, 15),
+            'statelessCaveat' => 'Stateless flow telemetry cannot always prove which endpoint initiated a session. Ephemeral-port return flows matching an observed approved session are separated as likely response traffic.',
         ];
     }
 

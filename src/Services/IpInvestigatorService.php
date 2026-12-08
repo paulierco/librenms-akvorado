@@ -181,10 +181,123 @@ final class IpInvestigatorService
     }
 
     /**
-     * Count distinct peer IPs observed talking to/from the target in returned conversations.
-     *
-     * @param list<array{source:string,destination:string,bps:float}> $conversations
+     * Best-effort OUI vendor prefix lookup for common enterprise & OT/ICS network endpoints.
      */
+    public static function lookupOuiVendor(?string $mac): ?string
+    {
+        if (! is_string($mac) || trim($mac) === '') {
+            return null;
+        }
+        $hex = strtolower(preg_replace('/[^0-9a-f]/i', '', $mac) ?? '');
+        if (strlen($hex) < 6) {
+            return null;
+        }
+        $oui = substr($hex, 0, 6);
+        $map = [
+            '0080f4' => 'Schneider Electric / Telemecanique',
+            '000054' => 'Schneider Electric',
+            '001b1b' => 'Siemens AG',
+            '000e8c' => 'Siemens AG',
+            '286336' => 'Siemens AG',
+            '0000bc' => 'Rockwell Automation / Allen-Bradley',
+            '001d9c' => 'Rockwell Automation',
+            '00a045' => 'Phoenix Contact',
+            '000629' => 'IBM',
+            '005056' => 'VMware',
+            '000c29' => 'VMware',
+            '525400' => 'QEMU / KVM',
+            '00155d' => 'Microsoft Hyper-V',
+            '001b21' => 'Intel',
+            '3c970e' => 'Lenovo / Wistron',
+            'b827eb' => 'Raspberry Pi',
+            'dc2c6e' => 'MikroTik',
+            '000c42' => 'MikroTik',
+            '001a1e' => 'Aruba / HPE',
+            '0024a8' => 'HPE',
+            '001e49' => 'Cisco',
+            '00000c' => 'Cisco',
+            '00090f' => 'Fortinet',
+            '001b17' => 'Palo Alto Networks',
+            '0010db' => 'Juniper Networks',
+            '00408c' => 'Axis Communications',
+            '00075f' => 'Bosch Security',
+            'd4be3f' => 'Dell',
+            'f8bc12' => 'Dell',
+        ];
+
+        return $map[$oui] ?? null;
+    }
+
+    /**
+     * Assess endpoint identification trustworthiness based on LibreNMS L2/L3 evidence:
+     * access port vs. uplink, MAC count on port, FDB/ARP observations, and NAC status.
+     *
+     * @param array<string,mixed> $ctx
+     * @return array{level:'high'|'medium'|'low',label:string,portRole:'access'|'uplink'|'unknown',macCountOnPort:?int,reasons:list<string>}
+     */
+    public static function assessEndpointConfidence(array $ctx): array
+    {
+        $hasFdb = ! empty($ctx['fdb']);
+        $hasArp = ! empty($ctx['arp']);
+        $hasNac = ! empty($ctx['nac']);
+        $hasDevice = ! empty($ctx['endpoint']);
+        $macCount = isset($ctx['macCountOnPort']) && is_int($ctx['macCountOnPort']) ? $ctx['macCountOnPort'] : null;
+        $hasLldpNeighbor = ! empty($ctx['portHasLldpNeighbor']);
+
+        $portRole = 'unknown';
+        if ($hasFdb) {
+            if ($hasLldpNeighbor || ($macCount !== null && $macCount > 4)) {
+                $portRole = 'uplink';
+            } elseif ($macCount !== null && $macCount >= 1 && $macCount <= 4) {
+                $portRole = 'access';
+            }
+        }
+
+        $score = 0;
+        $reasons = [];
+        if ($hasDevice) {
+            $score += 3;
+            $reasons[] = 'Matched directly to LibreNMS device inventory';
+        }
+        if ($hasFdb) {
+            $score += ($portRole === 'access') ? 3 : 1;
+            $reasons[] = $portRole === 'access'
+                ? 'Seen on switch access port ('.$macCount.' MAC'.($macCount === 1 ? '' : 's').' learned)'
+                : ($portRole === 'uplink' ? 'Seen on switch uplink/trunk port ('.($macCount ?? '?').' MACs)' : 'Seen in switch FDB');
+        }
+        if ($hasArp) {
+            $score += 2;
+            $reasons[] = 'IP-to-MAC binding present in ARP table';
+        }
+        if ($hasNac) {
+            $score += 2;
+            $reasons[] = 'NAC authentication record present';
+        }
+
+        if ($score >= 5 || ($hasDevice && $hasArp)) {
+            $level = 'high';
+            $label = 'High confidence';
+        } elseif ($score >= 2) {
+            $level = 'medium';
+            $label = 'Medium confidence';
+        } else {
+            $level = 'low';
+            $label = 'Low confidence';
+            if ($reasons === []) {
+                $reasons[] = 'Observed in flows only; no LibreNMS ARP/FDB/inventory match';
+            }
+        }
+
+        return [
+            'level' => $level,
+            'label' => $label,
+            'portRole' => $portRole,
+            'macCountOnPort' => $macCount,
+            'reasons' => $reasons,
+        ];
+    }
+
+    /** Count distinct peer IPs observed talking to/from the target in returned conversations. */
     public static function countUniquePeers(array $conversations, ?string $targetIp): int
     {
         $peers = [];
@@ -558,6 +671,7 @@ final class IpInvestigatorService
                             'ifName' => $port !== null ? trim((string) ($port->ifName ?: ($port->ifDescr ?? ''))) : null,
                             'mac' => $fmtMac,
                             'ip' => $rowIp ?? (string) ($row->ipv4_address ?? ''),
+                            'vrf' => is_string($row->context_name ?? null) && trim($row->context_name) !== '' ? trim($row->context_name) : null,
                         ];
                     }
                 }
@@ -595,10 +709,12 @@ final class IpInvestigatorService
                     $fmtMac = (strlen($rawMac) === 12 && ctype_xdigit($rawMac)) ? implode(':', str_split($rawMac, 2)) : (string) ($row->mac_address ?? '');
                     $fdb[] = [
                         'device_id' => (int) $dev->device_id,
+                        'port_id' => (int) ($row->port_id ?? 0),
                         'device_name' => trim((string) ($dev->display ?: $dev->hostname ?: 'Device #'.$dev->device_id)),
                         'ifName' => $port !== null ? trim((string) ($port->ifName ?: ($port->ifDescr ?? ''))) : null,
                         'vlan' => $vlan !== null ? ($vlan->vlan_vlan ?? null) : null,
                         'mac' => $fmtMac,
+                        'updated_at' => isset($row->updated_at) ? (string) $row->updated_at : null,
                     ];
                 }
             }
@@ -654,14 +770,82 @@ final class IpInvestigatorService
             }
         }
 
+        // Additional LAN endpoint trust context: port MAC count, LLDP uplink check, NAC status, OUI vendor, VRF.
+        $macCountOnPort = null;
+        $portHasLldpNeighbor = false;
+        $nac = null;
+        $primaryFdb = $fdb[0] ?? null;
+        $primaryPortId = is_array($primaryFdb) && ! empty($primaryFdb['port_id']) ? (int) $primaryFdb['port_id'] : null;
+
+        if ($primaryPortId !== null && $primaryPortId > 0) {
+            try {
+                if (class_exists(PortsFdb::class)) {
+                    $macCountOnPort = (int) PortsFdb::query()->where('port_id', $primaryPortId)->distinct()->count('mac_address');
+                }
+            } catch (\Throwable) {
+                $macCountOnPort = null;
+            }
+            try {
+                if (class_exists(\App\Models\Link::class)) {
+                    $portHasLldpNeighbor = \App\Models\Link::query()->where('local_port_id', $primaryPortId)->exists();
+                }
+            } catch (\Throwable) {
+                $portHasLldpNeighbor = false;
+            }
+        }
+
+        // Optional LibreNMS NAC (`ports_nac`) lookup for primary MAC or port.
+        try {
+            $macHexList = array_keys($macHexes);
+            if ($macHexList !== [] && class_exists(\Illuminate\Support\Facades\DB::class)) {
+                $nacRow = \Illuminate\Support\Facades\DB::table('ports_nac')
+                    ->whereIn('mac_address', array_slice($macHexList, 0, 5))
+                    ->orderByDesc('ports_nac_id')
+                    ->first(['authc_status', 'authz_status', 'method', 'username', 'domain', 'vlan']);
+                if ($nacRow !== null) {
+                    $nac = [
+                        'authc_status' => (string) ($nacRow->authc_status ?? ''),
+                        'authz_status' => (string) ($nacRow->authz_status ?? ''),
+                        'method' => (string) ($nacRow->method ?? ''),
+                        'username' => (string) ($nacRow->username ?? ''),
+                        'domain' => (string) ($nacRow->domain ?? ''),
+                        'vlan' => $nacRow->vlan ?? null,
+                    ];
+                }
+            }
+        } catch (\Throwable) {
+            $nac = null;
+        }
+
+        $primaryMac = $primaryFdb['mac'] ?? ($arp[0]['mac'] ?? null);
+        $vendor = self::lookupOuiVendor(is_string($primaryMac) ? $primaryMac : null);
+        $vrf = $arp[0]['vrf'] ?? null;
+        $lastFdbSeen = is_array($primaryFdb) ? ($primaryFdb['updated_at'] ?? null) : null;
+
+        $confidence = self::assessEndpointConfidence([
+            'endpoint' => $endpoint,
+            'fdb' => $fdb,
+            'arp' => $arp,
+            'nac' => $nac,
+            'macCountOnPort' => $macCountOnPort,
+            'portHasLldpNeighbor' => $portHasLldpNeighbor,
+        ]);
+
         return [
             'endpoint' => $endpoint,
             'site' => $site,
+            'vrf' => $vrf,
+            'vendor' => $vendor,
             'vlans' => array_values($vlans),
             'pluginLinks' => $pluginLinks,
             'arp' => array_slice($arp, 0, 10),
             'fdb' => array_slice($fdb, 0, 10),
             'arpIps' => $arpIps,
+            'macCountOnPort' => $macCountOnPort,
+            'portHasLldpNeighbor' => $portHasLldpNeighbor,
+            'nac' => $nac,
+            'lastFdbSeen' => $lastFdbSeen,
+            'confidence' => $confidence,
         ];
     }
 

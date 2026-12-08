@@ -23,6 +23,23 @@ use InvalidArgumentException;
  */
 final class PathInvestigationService
 {
+    public const EVIDENCE_OBSERVED_EXPORTER = 'observed_exporter';
+    public const EVIDENCE_LLDP_CDP = 'lldp_cdp';
+    public const EVIDENCE_FDB_CANDIDATE = 'fdb_candidate';
+    public const EVIDENCE_ARP_CANDIDATE = 'arp_candidate';
+    public const EVIDENCE_INFERRED_INTERMEDIATE = 'inferred_intermediate';
+    public const EVIDENCE_UNKNOWN_SEGMENT = 'unknown_segment';
+
+    /** @var array<string,string> */
+    public const EVIDENCE_LABELS = [
+        self::EVIDENCE_OBSERVED_EXPORTER => 'Observed on exporter',
+        self::EVIDENCE_LLDP_CDP => 'LLDP/CDP adjacency',
+        self::EVIDENCE_FDB_CANDIDATE => 'FDB-derived candidate',
+        self::EVIDENCE_ARP_CANDIDATE => 'ARP-derived candidate',
+        self::EVIDENCE_INFERRED_INTERMEDIATE => 'Inferred intermediate device',
+        self::EVIDENCE_UNKNOWN_SEGMENT => 'Unknown segment',
+    ];
+
     public function __construct(
         private readonly AkvoradoClient $client,
         private readonly ExporterResolver $resolver,
@@ -186,6 +203,8 @@ final class PathInvestigationService
                 'hostname' => $h['hostname'],
                 'ip' => $h['ip'],
                 'status' => 'observed',
+                'evidenceType' => self::EVIDENCE_OBSERVED_EXPORTER,
+                'evidenceLabel' => self::EVIDENCE_LABELS[self::EVIDENCE_OBSERVED_EXPORTER],
                 'inIf' => $h['inIf'],
                 'outIf' => $h['outIf'],
                 'bps' => $h['bps'],
@@ -197,14 +216,18 @@ final class PathInvestigationService
             if ($i + 1 < $count) {
                 $nextId = $orderedIds[$i + 1];
                 if (! isset($neighbors[$id][$nextId])) {
+                    $bridged = false;
                     foreach (($neighbors[$id] ?? []) as $midId => $midName) {
                         if (! isset($obsById[$midId]) && ! isset($inferredAdded[$midId]) && isset($neighbors[$midId][$nextId])) {
                             $inferredAdded[$midId] = true;
+                            $bridged = true;
                             $chain[] = [
                                 'device_id' => $midId,
                                 'hostname' => $midName,
                                 'ip' => null,
                                 'status' => 'inferred',
+                                'evidenceType' => self::EVIDENCE_INFERRED_INTERMEDIATE,
+                                'evidenceLabel' => self::EVIDENCE_LABELS[self::EVIDENCE_INFERRED_INTERMEDIATE],
                                 'inIf' => null,
                                 'outIf' => null,
                                 'bps' => 0.0,
@@ -213,6 +236,21 @@ final class PathInvestigationService
                             ];
                             break;
                         }
+                    }
+                    if (! $bridged) {
+                        $chain[] = [
+                            'device_id' => null,
+                            'hostname' => 'Unobserved segment',
+                            'ip' => null,
+                            'status' => 'inferred',
+                            'evidenceType' => self::EVIDENCE_UNKNOWN_SEGMENT,
+                            'evidenceLabel' => self::EVIDENCE_LABELS[self::EVIDENCE_UNKNOWN_SEGMENT],
+                            'inIf' => null,
+                            'outIf' => null,
+                            'bps' => 0.0,
+                            'reverse_bps' => 0.0,
+                            'reason' => 'No direct LLDP/CDP adjacency between these two observed exporters; intermediate L2/L3 hops are unobserved.',
+                        ];
                     }
                 }
             }
@@ -230,11 +268,13 @@ final class PathInvestigationService
                     'hostname' => $nb['hostname'],
                     'ip' => null,
                     'status' => 'inferred',
+                    'evidenceType' => self::EVIDENCE_LLDP_CDP,
+                    'evidenceLabel' => self::EVIDENCE_LABELS[self::EVIDENCE_LLDP_CDP],
                     'inIf' => null,
                     'outIf' => null,
                     'bps' => 0.0,
                     'reverse_bps' => 0.0,
-                    'reason' => sprintf('Inferred via LLDP neighbor on egress interface %s of %s (no flows exported).', (string) $obsById[$lastId]['outIf'], $obsById[$lastId]['hostname']),
+                    'reason' => sprintf('Inferred via LLDP/CDP adjacency on egress interface %s of %s (no flows exported).', (string) $obsById[$lastId]['outIf'], $obsById[$lastId]['hostname']),
                 ];
             }
         }

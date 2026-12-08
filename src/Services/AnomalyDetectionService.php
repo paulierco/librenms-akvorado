@@ -381,6 +381,32 @@ final class AnomalyDetectionService
     }
 
     /**
+     * Separate operational severity (capacity-correlated) from statistical anomaly score (Z-score).
+     * For example, 1 Mbps -> 5 Mbps on a 10 Gbps link has a high Z-score but Low operational severity,
+     * whereas 5 Gbps -> 9.5 Gbps (95% of capacity) is Critical.
+     *
+     * @return array{severity:'critical'|'high'|'medium'|'low'|'unknown',label:string,util_pct:?float}
+     */
+    public static function classifyOperationalSeverity(float $observedBps, ?float $capacityBps, float $zscore): array
+    {
+        if ($capacityBps === null || $capacityBps <= 0.0) {
+            return ['severity' => 'unknown', 'label' => 'No capacity ref', 'util_pct' => null];
+        }
+        $utilPct = round(100.0 * max(0.0, $observedBps) / $capacityBps, 2);
+        if ($utilPct >= 85.0) {
+            return ['severity' => 'critical', 'label' => 'Critical ('.$utilPct.'%)', 'util_pct' => $utilPct];
+        }
+        if ($utilPct >= 65.0) {
+            return ['severity' => 'high', 'label' => 'High ('.$utilPct.'%)', 'util_pct' => $utilPct];
+        }
+        if ($utilPct >= 30.0) {
+            return ['severity' => 'medium', 'label' => 'Medium ('.$utilPct.'%)', 'util_pct' => $utilPct];
+        }
+
+        return ['severity' => 'low', 'label' => 'Low ('.$utilPct.'%)', 'util_pct' => $utilPct];
+    }
+
+    /**
      * Evaluate an observed series against a multi-day historical baseline using
      * hour-of-day Median + MAD (Modified Z-Score) and P95 with a minimum traffic floor.
      *
@@ -388,6 +414,8 @@ final class AnomalyDetectionService
      * @param list<array{ts:int,value:float}> $observedPoints Recent samples
      * @return array{
      *     status:string,
+     *     baselineCompletenessPct:float,
+     *     baselineQuality:string,
      *     series:list<array<string,mixed>>,
      *     anomalies:list<array<string,mixed>>
      * }
@@ -398,7 +426,9 @@ final class AnomalyDetectionService
         float $minThreshold = self::DEFAULT_MIN_BPS,
         float $zThreshold = self::DEFAULT_Z_THRESHOLD,
         ?array $schedule = null,
-        string $resolution = self::DEFAULT_RESOLUTION
+        string $resolution = self::DEFAULT_RESOLUTION,
+        ?float $capacityBps = null,
+        ?int $expectedBaselineBuckets = null
     ): array {
         $spec = self::resolutionSpec($resolution);
         $sched = $schedule ?? self::resolveSchedule(null, '{}');
@@ -427,10 +457,18 @@ final class AnomalyDetectionService
         if ($allBaseline === []) {
             return [
                 'status' => 'insufficient_baseline',
+                'baselineCompletenessPct' => 0.0,
+                'baselineQuality' => 'low',
                 'series' => [],
                 'anomalies' => [],
             ];
         }
+
+        $expectedCount = $expectedBaselineBuckets !== null && $expectedBaselineBuckets > 0
+            ? $expectedBaselineBuckets
+            : count($allBaseline);
+        $completenessPct = round(min(100.0, 100.0 * count($allBaseline) / max(1, $expectedCount)), 1);
+        $baselineQuality = $completenessPct >= 85.0 ? 'high' : ($completenessPct >= 50.0 ? 'medium' : 'low');
 
         $globalMed = self::median($allBaseline);
         $globalMad = self::mad($allBaseline, $globalMed);
@@ -471,6 +509,7 @@ final class AnomalyDetectionService
             $isAnomalous = $aboveFloor && $z >= $zThreshold && $aboveP95;
 
             $dt = (new \DateTimeImmutable('@'.$ts))->setTimezone($tz);
+            $opSev = self::classifyOperationalSeverity($obs, $capacityBps, round($z, 2));
             $entry = [
                 'ts' => $ts,
                 'label' => $dt->format($spec['dateFormat']),
@@ -483,6 +522,9 @@ final class AnomalyDetectionService
                 'anomalous' => $isAnomalous,
                 'off_hours' => $period['off_hours'],
                 'in_maintenance' => $period['in_maintenance'],
+                'util_pct' => $opSev['util_pct'],
+                'operational_severity' => $opSev['severity'],
+                'operational_label' => $opSev['label'],
             ];
             $series[] = $entry;
             if ($isAnomalous) {
@@ -493,6 +535,8 @@ final class AnomalyDetectionService
         if ($series === []) {
             return [
                 'status' => 'observation_unavailable',
+                'baselineCompletenessPct' => $completenessPct,
+                'baselineQuality' => $baselineQuality,
                 'series' => [],
                 'anomalies' => [],
             ];
@@ -500,6 +544,8 @@ final class AnomalyDetectionService
 
         return [
             'status' => 'ok',
+            'baselineCompletenessPct' => $completenessPct,
+            'baselineQuality' => $baselineQuality,
             'series' => $series,
             'anomalies' => $anomalies,
         ];
@@ -875,13 +921,19 @@ final class AnomalyDetectionService
             return ['ok' => false, 'status' => 'observation_unavailable', 'message' => 'Observation unavailable: observed traffic telemetry could not be retrieved.'];
         }
 
+        $portCapacityBps = ($port !== null && is_numeric($port->ifSpeed ?? null) && (float) $port->ifSpeed > 0.0)
+            ? (float) $port->ifSpeed
+            : null;
+
         $bpsResult = self::detectSeriesAnomalies(
             self::extractLinePoints($raw['bps_base']),
             self::extractLinePoints($raw['bps_obs']),
             $minBps,
             $zThreshold,
             $schedule,
-            $spec['key']
+            $spec['key'],
+            $portCapacityBps,
+            $basePoints
         );
         if ($bpsResult['status'] === 'insufficient_baseline') {
             return ['ok' => false, 'status' => 'insufficient_baseline', 'message' => 'Insufficient baseline: no historical baseline buckets were returned for this exporter.'];
@@ -1057,6 +1109,9 @@ final class AnomalyDetectionService
             'bpsSeries' => $bpsResult['series'],
             'bpsAnomalies' => $bpsResult['anomalies'],
             'bpsStatus' => $bpsResult['status'],
+            'baselineCompletenessPct' => $bpsResult['baselineCompletenessPct'],
+            'baselineQuality' => $bpsResult['baselineQuality'],
+            'portCapacityBps' => $portCapacityBps,
             'ppsAnomalies' => $ppsResult['anomalies'],
             'ppsStatus' => $ppsStatus,
             'newConversations' => $newConversations,

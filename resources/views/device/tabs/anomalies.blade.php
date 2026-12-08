@@ -118,7 +118,12 @@
             <div class="akv-anom-card full" style="margin-top:0">
                 <h4>Expected Baseline vs. Observed Traffic ({{ $windowLabel }} @ {{ $resolution }})</h4>
                 <div class="akv-anom-sub">
-                    Median + MAD baseline learned from the preceding {{ $learningDays }} days ({{ $sched['timezone'] ?? 'UTC' }}). Red dots mark buckets exceeding Z ≥ {{ number_format($zThreshold, 1) }}, 1.25× P95, and the {{ $minMbps }} Mbps floor.
+                    Median + MAD baseline learned from the preceding {{ $learningDays }} days ({{ $sched['timezone'] ?? 'UTC' }}).
+                    Baseline completeness: <strong>{{ number_format((float) ($anomalies['baselineCompletenessPct'] ?? 100), 1) }}%</strong> ({{ ucfirst((string) ($anomalies['baselineQuality'] ?? 'high')) }} quality).
+                    @if(!empty($anomalies['portCapacityBps']))
+                        Port capacity: <strong>{{ $fmt::bitrate((float) $anomalies['portCapacityBps']) }}</strong>.
+                    @endif
+                    Red dots mark buckets exceeding Z ≥ {{ number_format($zThreshold, 1) }}, 1.25× P95, and the {{ $minMbps }} Mbps floor.
                 </div>
                 @if(count($series) >= 2)
                     @php
@@ -198,7 +203,7 @@
                     @endif
                     @if(count($bpsAnoms) > 0 || count($ppsAnoms) > 0)
                         <div class="table-responsive"><table class="akv-anom-table">
-                            <thead><tr><th>Hour (UTC)</th><th>Type</th><th style="text-align:right">Observed</th><th style="text-align:right">Baseline</th><th style="text-align:right">Z</th><th></th></tr></thead>
+                            <thead><tr><th>Time</th><th>Type</th><th style="text-align:right">Observed</th><th style="text-align:right">Baseline</th><th style="text-align:right">Z</th><th>Op. Severity</th><th></th></tr></thead>
                             <tbody>
                                 @foreach($bpsAnoms as $a)
                                     <tr>
@@ -210,6 +215,10 @@
                                         <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $a['observed']) }}</td>
                                         <td style="text-align:right">{{ $fmt::bitrate((float) $a['expected']) }}</td>
                                         <td style="text-align:right">{{ $a['zscore'] }}</td>
+                                        <td>
+                                            @php $opSev = $a['operational_severity'] ?? 'unknown'; @endphp
+                                            <span class="akv-anom-badge {{ in_array($opSev, ['critical', 'high'], true) ? 'crit' : ($opSev === 'medium' ? 'off' : 'svc') }}">{{ $a['operational_label'] ?? 'No capacity ref' }}</span>
+                                        </td>
                                         <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'start' => $a['ts'], 'end' => $a['ts'] + $stepSec] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">Inspect →</a></td>
                                     </tr>
                                 @endforeach
@@ -223,6 +232,7 @@
                                         <td style="text-align:right;font-weight:600">{{ $fmt::packetRate((float) $a['observed']) }}</td>
                                         <td style="text-align:right">{{ $fmt::packetRate((float) $a['expected']) }}</td>
                                         <td style="text-align:right">{{ $a['zscore'] }}</td>
+                                        <td><span class="text-muted" style="font-size:11px">—</span></td>
                                         <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'metric' => 'pps', 'start' => $a['ts'], 'end' => $a['ts'] + $stepSec] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">Inspect →</a></td>
                                     </tr>
                                 @endforeach

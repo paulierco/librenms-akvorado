@@ -184,17 +184,38 @@
                     $ctx = $result['context'] ?? ['endpoint' => null, 'site' => null, 'vlans' => [], 'pluginLinks' => [], 'arp' => [], 'fdb' => []];
                     $ep = $ctx['endpoint'] ?? null;
                     $epTitle = $ep ? ($ep['name'] ?? $result['target']['display']) : $result['target']['display'];
+                    $conf = $ctx['confidence'] ?? ['level' => 'low', 'label' => 'Low confidence', 'portRole' => 'unknown', 'macCountOnPort' => null, 'reasons' => []];
+                    $confClass = match ($conf['level'] ?? 'low') {
+                        'high' => 'label-success',
+                        'medium' => 'label-warning',
+                        default => 'label-default',
+                    };
                     $metaParts = [];
-                    if (!empty($ctx['site'])) { $metaParts[] = $ctx['site']; }
+                    if (!empty($ctx['site'])) { $metaParts[] = 'Site: '.$ctx['site']; }
+                    if (!empty($ctx['vrf'])) { $metaParts[] = 'VRF: '.$ctx['vrf']; }
                     if (!empty($ep['ifName'])) { $metaParts[] = $ep['ifName']; }
                     if (!empty($ctx['vlans'])) { $metaParts[] = implode(', ', array_slice($ctx['vlans'], 0, 4)); }
+                    if (!empty($ctx['vendor'])) { $metaParts[] = 'Vendor: '.$ctx['vendor']; }
+                    if (($conf['portRole'] ?? 'unknown') !== 'unknown') {
+                        $macTxt = is_int($conf['macCountOnPort'] ?? null) ? ' ('.$conf['macCountOnPort'].' MAC'.($conf['macCountOnPort'] === 1 ? '' : 's').')' : '';
+                        $metaParts[] = 'Port role: '.ucfirst((string) $conf['portRole']).$macTxt;
+                    }
+                    if (!empty($ctx['nac'])) {
+                        $nacStr = trim((string) ($ctx['nac']['method'] ?: $ctx['nac']['authc_status'] ?: 'Authenticated'));
+                        if (!empty($ctx['nac']['username'])) { $nacStr .= ' ('.$ctx['nac']['username'].')'; }
+                        $metaParts[] = 'NAC: '.$nacStr;
+                    }
+                    if (!empty($ctx['lastFdbSeen'])) { $metaParts[] = 'Last FDB: '.$ctx['lastFdbSeen']; }
                     if ($ep && ($ep['type'] ?? '') === 'ptr') { $metaParts[] = 'Reverse DNS (PTR)'; }
                 @endphp
 
                 <div class="akv-inv-hero">
                     <div class="akv-inv-hero-top">
                         <div>
-                            <div class="akv-inv-hero-kicker">Identified endpoint</div>
+                            <div class="akv-inv-hero-kicker">
+                                Identified endpoint
+                                <span class="label {{ $confClass }}" style="margin-left:6px" title="{{ implode(' · ', (array) ($conf['reasons'] ?? [])) }}">{{ $conf['label'] ?? 'Low confidence' }}</span>
+                            </div>
                             <div class="akv-inv-hero-name">
                                 @if($ep && ($ep['device_id'] ?? null) !== null)
                                     <a href="{{ url('/device/'.$ep['device_id']) }}">{{ $ep['name'] }}</a>

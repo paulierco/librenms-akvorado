@@ -247,6 +247,11 @@
                         @else
                             <p class="text-muted" style="font-size:12px">No zone matrix violations observed in this window.</p>
                         @endif
+                        @if(!empty($matrix['likelyResponses']))
+                            <p class="text-muted" style="font-size:11px;margin:8px 0 0">
+                                <i class="fa fa-info-circle"></i> {{ count($matrix['likelyResponses']) }} ephemeral-port return flow{{ count($matrix['likelyResponses']) === 1 ? '' : 's' }} matched an observed approved session and {{ count($matrix['likelyResponses']) === 1 ? 'was' : 'were' }} separated as likely response traffic (stateless telemetry cannot always prove session initiation).
+                            </p>
+                        @endif
                     </div>
 
                     <div class="akv-ot-card">

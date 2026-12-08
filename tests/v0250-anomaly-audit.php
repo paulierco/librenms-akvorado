@@ -150,7 +150,7 @@ assertEq(AnomalyDetectionService::parseReferenceTime(''), null, 'Blank reference
 // 2.9: README consistency checks
 // -----------------------------------------------------------------------------
 $readme = file_get_contents(__DIR__.'/../README.md');
-assertTrue(is_string($readme) && str_contains($readme, '0.25.'), 'README references v0.25.x');
+assertTrue(is_string($readme) && (bool) preg_match('/0\.2[5-9]\.\d+/', $readme), 'README references v0.25+ release');
 assertTrue(! str_contains($readme, '0.24.0'), 'README no longer has outdated 0.24.0 install command');
 assertTrue(! str_contains($readme, 'When those dates expire, the saved view opens using its saved rolling lookback'), 'README no longer claims expired fixed views fall back to rolling');
 
