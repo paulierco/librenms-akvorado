@@ -208,8 +208,11 @@ final class AkvoradoApiV1Controller
         $days = is_scalar($request->query('learning_days')) ? (int) $request->query('learning_days') : 7;
         $minMbps = is_scalar($request->query('min_mbps')) ? (float) $request->query('min_mbps') : 1.0;
         $z = is_scalar($request->query('z_threshold')) ? (float) $request->query('z_threshold') : 3.5;
+        $resolution = is_string($request->query('resolution')) ? $request->query('resolution') : AnomalyDetectionService::DEFAULT_RESOLUTION;
+        $refEnd = AnomalyDetectionService::parseReferenceTime($request->query('at'));
+        $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true);
 
-        $data = $service->forDevice($device, $port, $days, $minMbps, $z);
+        $data = $service->forDevice($device, $port, $days, $minMbps, $z, $resolution, $refEnd, $forceRefresh);
 
         return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
     }

@@ -6,17 +6,29 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
 final class FlowFormatter
 {
-    /** @return array{samples:list<float>,labels:list<string>,avg:float,max:float,last:float} */
+    /**
+     * Format an Akvorado line response while distinguishing three sample states:
+     * - 'valid':   confirmed positive numeric measurement
+     * - 'zero':    confirmed numeric 0.0 measurement
+     * - 'missing': absent or non-numeric measurement (never treated as zero in analytics)
+     *
+     * @return array{samples:list<float>,nullableSamples:list<?float>,states:list<string>,missingCount:int,labels:list<string>,avg:float,max:float,p95:float,last:float}
+     */
     public static function line(array $payload, string $displayMetric = 'l3bps', int $minutes = 60, bool $isHistorical = false): array
     {
         // Akvorado response: t[timeIndex] and points[seriesIndex][timeIndex].
         $times = $payload['t'] ?? [];
         $series = $payload['points'] ?? [];
-        $empty = ['samples' => [], 'labels' => [], 'avg' => 0.0, 'max' => 0.0, 'p95' => 0.0, 'last' => 0.0];
+        $empty = [
+            'samples' => [], 'nullableSamples' => [], 'states' => [], 'missingCount' => 0,
+            'labels' => [], 'avg' => 0.0, 'max' => 0.0, 'p95' => 0.0, 'last' => 0.0,
+        ];
         if (! is_array($times) || ! is_array($series) || $times === [] || $series === []) {
             return $empty;
         }
-        $samples = array_fill(0, count($times), 0.0);
+        $nTimes = count($times);
+        $samples = array_fill(0, $nTimes, 0.0);
+        $hasSample = array_fill(0, $nTimes, false);
         $included = 0;
         foreach ($series as $idx => $values) {
             if (! is_array($values) || (isset($payload['axis'][$idx]) && (int) $payload['axis'][$idx] !== 1)) {
@@ -24,8 +36,9 @@ final class FlowFormatter
             }
             $included++;
             foreach ($values as $timeIdx => $value) {
-                if (is_int($timeIdx) && array_key_exists($timeIdx, $samples) && is_numeric($value)) {
+                if (is_int($timeIdx) && array_key_exists($timeIdx, $samples) && is_numeric($value) && is_finite((float) $value)) {
                     $samples[$timeIdx] += max(0.0, (float) $value);
+                    $hasSample[$timeIdx] = true;
                 }
             }
         }
@@ -40,37 +53,73 @@ final class FlowFormatter
             // L3 bps -> bytes per bucket, NOT bytes/second or raw packet data.
             $samples = array_map(static fn (float $v): float => $v * $bucketSeconds / 8, $samples);
         }
+        $states = [];
+        $nullableSamples = [];
+        $missingCount = 0;
+        for ($i = 0; $i < $count; $i++) {
+            if (! $hasSample[$i]) {
+                $states[] = 'missing';
+                $nullableSamples[] = null;
+                $missingCount++;
+            } elseif ($samples[$i] === 0.0) {
+                $states[] = 'zero';
+                $nullableSamples[] = 0.0;
+            } else {
+                $states[] = 'valid';
+                $nullableSamples[] = $samples[$i];
+            }
+        }
         // Exclude at most one live trailing partial bucket; keep completed historical windows intact.
         $tailStart = self::completedEnd($samples, $isHistorical);
         $completed = array_slice($samples, 0, $tailStart);
-        if ($completed === []) { $completed = $samples; }
+        $completedStates = array_slice($states, 0, $tailStart);
+        if ($completed === []) {
+            $completed = $samples;
+            $completedStates = $states;
+        }
         $plotLimit = count($completed);
         $labels = array_map([self::class, 'timeLabel'], $times);
         $stamps = array_map([self::class, 'unixTime'], $times);
         $plotStamps = array_slice($stamps, 0, $plotLimit);
-        $maxVal = max($completed);
+
+        // Compute summary statistics over present (valid + confirmed zero) buckets only,
+        // so missing/unavailable telemetry never drags down avg/p95 or fakes a zero last value.
+        $presentCompleted = [];
+        $lastPresent = 0.0;
+        $maxVal = 0.0;
         $maxTimestamp = null;
-        if ($maxVal > 0.0) {
-            $peakIdx = array_search($maxVal, $completed, true);
-            if ($peakIdx !== false && is_int($plotStamps[$peakIdx] ?? null)) {
-                $maxTimestamp = $plotStamps[$peakIdx];
+        foreach ($completed as $idx => $val) {
+            if (($completedStates[$idx] ?? 'missing') === 'missing') {
+                continue;
+            }
+            $presentCompleted[] = $val;
+            $lastPresent = $val;
+            if ($val > $maxVal) {
+                $maxVal = $val;
+                if (is_int($plotStamps[$idx] ?? null)) {
+                    $maxTimestamp = $plotStamps[$idx];
+                }
             }
         }
         return [
             'samples' => $samples,
+            'nullableSamples' => $nullableSamples,
+            'states' => $states,
+            'missingCount' => $missingCount,
             'plot' => $completed,
+            'plotStates' => $completedStates,
             'labels' => array_slice($labels, 0, $plotLimit),
             'plotLabels' => array_slice($labels, 0, $plotLimit),
             'timestamps' => $stamps,
             'plotTimestamps' => $plotStamps,
             'partialTailExcluded' => $plotLimit < $count,
-            // Average over completed buckets only, on exactly the set the plot shows.
-            'avg' => array_sum($completed) / max(1, count($completed)),
-            // Peak over completed buckets only: a partial bin is never a true peak.
+            // Average over present completed buckets only.
+            'avg' => $presentCompleted !== [] ? array_sum($presentCompleted) / count($presentCompleted) : 0.0,
+            // Peak over present completed buckets only: a partial bin is never a true peak.
             'max' => $maxVal,
             'maxTimestamp' => $maxTimestamp,
-            'p95' => self::percentile($completed, 95.0),
-            'last' => $completed[count($completed) - 1],
+            'p95' => $presentCompleted !== [] ? self::percentile($presentCompleted, 95.0) : 0.0,
+            'last' => $lastPresent,
         ];
     }
 
@@ -210,10 +259,26 @@ final class FlowFormatter
     }
 
     /**
-     * Chart only reflects the ranked returned rows; not a true whole-network DPI distribution.
+     * Visualization dataset for donut/pie port charts (capped at 12 slices).
+     * For analytical comparisons (such as unexpected-port novelty detection), use portAnalytics().
      * @return list<array{label:string,value:float,service:?string,proto:?string,port:string}>
      */
     public static function portBreakdown(array $protocolPorts, int $limit = 8): array
+    {
+        return self::aggregatePorts($protocolPorts, max(1, min(12, $limit)));
+    }
+
+    /**
+     * Analytical port aggregation without the 12-slice chart visualization cap.
+     * @return list<array{label:string,value:float,service:?string,proto:?string,port:string}>
+     */
+    public static function portAnalytics(array $protocolPorts, int $limit = 50): array
+    {
+        return self::aggregatePorts($protocolPorts, max(1, min(200, $limit)));
+    }
+
+    /** @return list<array{label:string,value:float,service:?string,proto:?string,port:string}> */
+    private static function aggregatePorts(array $protocolPorts, int $limit): array
     {
         $sums = [];
         $meta = [];
@@ -248,7 +313,7 @@ final class FlowFormatter
         }
         arsort($sums, SORT_NUMERIC);
         $result = [];
-        foreach (array_slice($sums, 0, max(1, min(12, $limit)), true) as $label => $value) {
+        foreach (array_slice($sums, 0, $limit, true) as $label => $value) {
             $info = $meta[$label] ?? ['service' => null, 'proto' => null, 'port' => ''];
             $result[] = [
                 'label' => substr($label, 0, 80),

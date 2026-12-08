@@ -1,15 +1,25 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
+    $anomSvc = \LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService::class;
     $series = $anomalies['bpsSeries'] ?? [];
     $bpsAnoms = $anomalies['bpsAnomalies'] ?? [];
     $ppsAnoms = $anomalies['ppsAnomalies'] ?? [];
     $newConvs = $anomalies['newConversations'] ?? [];
+    $outsideConvs = $anomalies['outsideRankingConversations'] ?? [];
+    $unverifiedConvs = $anomalies['unverifiedConversations'] ?? [];
     $newPorts = $anomalies['newPorts'] ?? [];
     $newCountries = $anomalies['newCountries'] ?? [];
     $newAsns = $anomalies['newAsns'] ?? [];
     $learningDays = (int) ($anomalies['learningDays'] ?? 7);
     $minMbps = (float) ($anomalies['minMbps'] ?? 1.0);
     $zThreshold = (float) ($anomalies['zThreshold'] ?? 3.5);
+    $resolution = (string) ($anomalies['resolution'] ?? '1h');
+    $resSpec = $anomalies['resolutionSpec'] ?? $anomSvc::resolutionSpec($resolution);
+    $stepSec = (int) ($resSpec['step'] ?? 3600);
+    $windowLabel = (string) ($resSpec['windowLabel'] ?? '24h');
+    $sched = $anomalies['schedule'] ?? ['timezone' => 'UTC', 'mode' => 'business', 'site' => 'default'];
+    $refEnd = $anomalies['referenceEnd'] ?? null;
+    $refInput = is_int($refEnd) ? gmdate('Y-m-d\TH:i', $refEnd) : '';
 @endphp
 <div class="panel panel-default akv-anom">
     <style>
@@ -43,9 +53,17 @@
             @endif
         </div>
         @if(!empty($anomalies['ok']))
-            <span class="label {{ ($anomalies['totalSignals'] ?? 0) > 0 ? 'label-warning' : 'label-success' }}">
-                {{ $anomalies['totalSignals'] ?? 0 }} anomaly signal{{ ($anomalies['totalSignals'] ?? 0) === 1 ? '' : 's' }} in last 24h
-            </span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <span class="label label-default" title="Active site schedule ({{ $sched['site'] ?? 'default' }})">
+                    {{ $sched['timezone'] ?? 'UTC' }} · {{ $sched['mode'] ?? 'business' }}
+                </span>
+                @if(!empty($anomalies['isHistorical']))
+                    <span class="label label-info">Historical · ending {{ gmdate('Y-m-d H:i', (int) $anomalies['endTs']) }} UTC</span>
+                @endif
+                <span class="label {{ ($anomalies['totalSignals'] ?? 0) > 0 ? 'label-warning' : 'label-success' }}">
+                    {{ $anomalies['totalSignals'] ?? 0 }} anomaly signal{{ ($anomalies['totalSignals'] ?? 0) === 1 ? '' : 's' }} ({{ $windowLabel }})
+                </span>
+            </div>
         @endif
     </div>
     <div class="panel-body">
@@ -55,9 +73,17 @@
                 <input type="hidden" name="port" value="{{ $data['selectedPort']->port_id }}">
             @endif
             <div class="form-group">
+                <label for="akv-anom-res" style="display:block;font-size:11px">Resolution</label>
+                <select id="akv-anom-res" name="resolution" class="form-control input-sm">
+                    @foreach($anomSvc::RESOLUTIONS as $rk => $rspec)
+                        <option value="{{ $rk }}" @selected($resolution === $rk)>{{ $rspec['label'] }}</option>
+                    @endforeach
+                </select>
+            </div>
+            <div class="form-group">
                 <label for="akv-anom-days" style="display:block;font-size:11px">Learning baseline</label>
                 <select id="akv-anom-days" name="learning_days" class="form-control input-sm">
-                    @foreach([3 => '3 days', 5 => '5 days', 7 => '7 days (recommended)'] as $d => $lbl)
+                    @foreach([3 => '3 days', 5 => '5 days', 7 => '7 days (recommended)', 14 => '14 days', 28 => '28 days'] as $d => $lbl)
                         <option value="{{ $d }}" @selected($learningDays === $d)>{{ $lbl }}</option>
                     @endforeach
                 </select>
@@ -78,16 +104,21 @@
                     @endforeach
                 </select>
             </div>
+            <div class="form-group">
+                <label for="akv-anom-at" style="display:block;font-size:11px">Incident end (optional, UTC)</label>
+                <input id="akv-anom-at" type="datetime-local" name="at" value="{{ $refInput }}" class="form-control input-sm" title="Leave blank for live analysis, or pick a past UTC timestamp to analyze an earlier incident">
+            </div>
             <button type="submit" class="btn btn-primary btn-sm">Analyze baseline</button>
+            <button type="submit" name="refresh" value="1" class="btn btn-default btn-sm" title="Bypass cache and re-query Akvorado">Refresh</button>
         </form>
 
         @if(empty($anomalies['ok']))
             <div class="alert alert-warning">{{ $anomalies['message'] ?? 'Anomaly detection data unavailable.' }}</div>
         @else
             <div class="akv-anom-card full" style="margin-top:0">
-                <h4>Expected Baseline vs. Observed Traffic (Last 24h)</h4>
+                <h4>Expected Baseline vs. Observed Traffic ({{ $windowLabel }} @ {{ $resolution }})</h4>
                 <div class="akv-anom-sub">
-                    Hour-of-day Median + MAD baseline learned from the preceding {{ $learningDays }} days. Red dots mark hours exceeding Z ≥ {{ number_format($zThreshold, 1) }}, 1.25× P95, and the {{ $minMbps }} Mbps floor.
+                    Median + MAD baseline learned from the preceding {{ $learningDays }} days ({{ $sched['timezone'] ?? 'UTC' }}). Red dots mark buckets exceeding Z ≥ {{ number_format($zThreshold, 1) }}, 1.25× P95, and the {{ $minMbps }} Mbps floor.
                 </div>
                 @if(count($series) >= 2)
                     @php
@@ -131,15 +162,15 @@
                                 @endphp
                                 <circle cx="{{ $x }}" cy="{{ $yExp }}" r="2.5" fill="#2563eb"><title>{{ $pt['full_label'] }} · Expected: {{ $fmt::bitrate((float) $pt['expected']) }}</title></circle>
                                 @if($pt['anomalous'])
-                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'start' => $pt['ts'], 'end' => $pt['ts'] + 3600] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'start' => $pt['ts'], 'end' => $pt['ts'] + $stepSec] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">
                                         <circle cx="{{ $x }}" cy="{{ $yObs }}" r="5.5" fill="#dc2626" stroke="#fff" stroke-width="1.5">
-                                            <title>ANOMALY {{ $pt['full_label'] }} · Observed: {{ $fmt::bitrate((float) $pt['observed']) }} vs Expected: {{ $fmt::bitrate((float) $pt['expected']) }} (Z={{ $pt['zscore'] }}) — click to inspect hour</title>
+                                            <title>ANOMALY {{ $pt['full_label'] }} · Observed: {{ $fmt::bitrate((float) $pt['observed']) }} vs Expected: {{ $fmt::bitrate((float) $pt['expected']) }} (Z={{ $pt['zscore'] }}) — click to inspect window</title>
                                         </circle>
                                     </a>
                                 @else
                                     <circle cx="{{ $x }}" cy="{{ $yObs }}" r="2.8" fill="#16a34a"><title>{{ $pt['full_label'] }} · Observed: {{ $fmt::bitrate((float) $pt['observed']) }}</title></circle>
                                 @endif
-                                @if($i % 3 === 0 || $i === $n - 1)
+                                @if($i % max(1, (int) ceil($n / 8)) === 0 || $i === $n - 1)
                                     <text x="{{ $x }}" y="{{ $H - 10 }}" text-anchor="middle" font-size="10" fill="var(--akv-a-muted)">{{ $pt['label'] }}</text>
                                 @endif
                             @endforeach
@@ -160,6 +191,11 @@
                 <div class="akv-anom-card">
                     <h4>Bandwidth &amp; Packet-Rate Spikes</h4>
                     <div class="akv-anom-sub">Hours exceeding Median+MAD &amp; P95 thresholds (flags off-hours UTC activity)</div>
+                    @if(($anomalies['ppsStatus'] ?? 'ok') !== 'ok')
+                        <p class="text-muted" style="font-size:11px;margin-bottom:8px">
+                            <em>Packet-rate (pps) analysis skipped: {{ str_replace('_', ' ', (string) $anomalies['ppsStatus']) }}.</em>
+                        </p>
+                    @endif
                     @if(count($bpsAnoms) > 0 || count($ppsAnoms) > 0)
                         <div class="table-responsive"><table class="akv-anom-table">
                             <thead><tr><th>Hour (UTC)</th><th>Type</th><th style="text-align:right">Observed</th><th style="text-align:right">Baseline</th><th style="text-align:right">Z</th><th></th></tr></thead>
@@ -168,26 +204,26 @@
                                     <tr>
                                         <td>
                                             {{ $a['full_label'] }}
-                                            @if($a['off_hours'])<span class="akv-anom-badge off">Off-hours</span>@endif
+                                            @if(!empty($a['in_maintenance']))<span class="akv-anom-badge svc">Maintenance</span>@elseif($a['off_hours'])<span class="akv-anom-badge off">Off-hours</span>@endif
                                         </td>
                                         <td><span class="akv-anom-badge crit">L3 Bitrate</span></td>
                                         <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $a['observed']) }}</td>
                                         <td style="text-align:right">{{ $fmt::bitrate((float) $a['expected']) }}</td>
                                         <td style="text-align:right">{{ $a['zscore'] }}</td>
-                                        <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'start' => $a['ts'], 'end' => $a['ts'] + 3600] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">Inspect →</a></td>
+                                        <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'start' => $a['ts'], 'end' => $a['ts'] + $stepSec] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">Inspect →</a></td>
                                     </tr>
                                 @endforeach
                                 @foreach($ppsAnoms as $a)
                                     <tr>
                                         <td>
                                             {{ $a['full_label'] }}
-                                            @if($a['off_hours'])<span class="akv-anom-badge off">Off-hours</span>@endif
+                                            @if(!empty($a['in_maintenance']))<span class="akv-anom-badge svc">Maintenance</span>@elseif($a['off_hours'])<span class="akv-anom-badge off">Off-hours</span>@endif
                                         </td>
                                         <td><span class="akv-anom-badge crit">Packet rate</span></td>
                                         <td style="text-align:right;font-weight:600">{{ $fmt::packetRate((float) $a['observed']) }}</td>
                                         <td style="text-align:right">{{ $fmt::packetRate((float) $a['expected']) }}</td>
                                         <td style="text-align:right">{{ $a['zscore'] }}</td>
-                                        <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'metric' => 'pps', 'start' => $a['ts'], 'end' => $a['ts'] + 3600] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">Inspect →</a></td>
+                                        <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'metric' => 'pps', 'start' => $a['ts'], 'end' => $a['ts'] + $stepSec] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">Inspect →</a></td>
                                     </tr>
                                 @endforeach
                             </tbody>
@@ -226,22 +262,33 @@
 
                 <div class="akv-anom-card {{ (!$anomalies['hasDstCountry'] && !$anomalies['hasDstAs']) ? 'full' : '' }}">
                     <h4>New Conversations</h4>
-                    <div class="akv-anom-sub">Top source → destination pairs absent from the {{ $learningDays }}-day learning baseline</div>
+                    <div class="akv-anom-sub">Top source → destination pairs verified absent from the {{ $learningDays }}-day baseline via targeted historical lookup</div>
                     @if(count($newConvs) > 0)
                         <div class="table-responsive"><table class="akv-anom-table">
-                            <thead><tr><th>Source</th><th>Destination</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
+                            <thead><tr><th>Source</th><th>Destination</th><th>Status</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
                             <tbody>
                                 @foreach($newConvs as $c)
                                     <tr>
                                         <td><a href="{{ route('akvorado.investigator', ['target' => $c['extra']['source'] ?? '']) }}"><code>{{ $c['extra']['source'] ?? '' }}</code></a></td>
                                         <td><a href="{{ route('akvorado.investigator', ['target' => $c['extra']['destination'] ?? '']) }}"><code>{{ $c['extra']['destination'] ?? '' }}</code></a></td>
+                                        <td><span class="akv-anom-badge off">{{ $c['statusLabel'] ?? 'Newly observed within available telemetry' }}</span></td>
                                         <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $c['bps']) }}</td>
                                     </tr>
                                 @endforeach
                             </tbody>
                         </table></div>
                     @else
-                        <p class="text-muted" style="font-size:12px">No new high-volume conversations detected.</p>
+                        <p class="text-muted" style="font-size:12px">No newly observed high-volume conversations detected.</p>
+                    @endif
+                    @if(count($outsideConvs) > 0 || count($unverifiedConvs) > 0)
+                        <p class="text-muted" style="font-size:11px;margin:8px 0 0">
+                            @if(count($outsideConvs) > 0)
+                                {{ count($outsideConvs) }} conversation{{ count($outsideConvs) === 1 ? '' : 's' }} existed previously outside top-50 ranking (not flagged as new).
+                            @endif
+                            @if(count($unverifiedConvs) > 0)
+                                {{ count($unverifiedConvs) }} candidate{{ count($unverifiedConvs) === 1 ? '' : 's' }} had historical evidence unavailable.
+                            @endif
+                        </p>
                     @endif
                 </div>
 

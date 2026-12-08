@@ -47,6 +47,7 @@ final class PluginSettings
         'heatmap_max_days' => ['type' => 'int', 'min' => 7, 'max' => 180],
         'ot_zones' => ['type' => 'json_object'],
         'ot_approved_matrix' => ['type' => 'json_object'],
+        'site_schedules' => ['type' => 'json_object'],
     ];
 
     /**
@@ -279,8 +280,45 @@ final class PluginSettings
             $out[$otKey] = $cleanOt === [] ? '{}' : json_encode($cleanOt, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         }
 
+        if (array_key_exists('site_schedules', $input)) {
+            $rawSched = trim((string) ($input['site_schedules'] ?? ''));
+            if ($rawSched === '') {
+                $out['site_schedules'] = '{}';
+            } else {
+                try {
+                    $decodedSched = json_decode($rawSched, false, 16, JSON_THROW_ON_ERROR);
+                } catch (\JsonException) {
+                    throw new InvalidArgumentException('Setting "site_schedules" must be valid JSON.');
+                }
+                if (! ($decodedSched instanceof \stdClass)) {
+                    throw new InvalidArgumentException('Setting "site_schedules" must be a JSON object mapping location names (or "default") to schedule objects.');
+                }
+                $cleanSched = [];
+                foreach (get_object_vars($decodedSched) as $site => $cfg) {
+                    $siteName = trim((string) $site);
+                    if ($siteName === '' || strlen($siteName) > 128 || ! ($cfg instanceof \stdClass)) {
+                        throw new InvalidArgumentException('Site schedule "'.$site.'" must be a JSON object.');
+                    }
+                    $entry = (array) $cfg;
+                    if (isset($entry['timezone'])) {
+                        $tz = trim((string) $entry['timezone']);
+                        try {
+                            new \DateTimeZone($tz);
+                        } catch (\Throwable) {
+                            throw new InvalidArgumentException('Site schedule "'.$siteName.'" has an invalid timezone "'.$tz.'".');
+                        }
+                        $entry['timezone'] = $tz;
+                    }
+                    $cleanSched[$siteName] = $entry;
+                }
+                $out['site_schedules'] = $cleanSched === [] ? '{}' : json_encode($cleanSched, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            }
+        } elseif (isset($existing['site_schedules']) && is_string($existing['site_schedules']) && trim($existing['site_schedules']) !== '') {
+            $out['site_schedules'] = $existing['site_schedules'];
+        }
+
         foreach (self::SCHEMA as $key => $spec) {
-            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix'], true)) {
+            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix', 'site_schedules'], true)) {
                 continue;
             }
             if ($spec['type'] === 'bool') {

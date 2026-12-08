@@ -48,6 +48,8 @@ return [
     'heatmap_max_days' => max(7, min(180, (int) env('AKVORADO_FLOW_HEATMAP_MAX_DAYS', 28))),
     'ot_zones' => (string) env('AKVORADO_FLOW_OT_ZONES', '{}'),
     'ot_approved_matrix' => (string) env('AKVORADO_FLOW_OT_APPROVED_MATRIX', '{}'),
+    // Optional JSON object mapping LibreNMS location names (or "default") to timezone/shift/maintenance schedules.
+    'site_schedules' => (string) env('AKVORADO_FLOW_SITE_SCHEDULES', '{}'),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection
     // exists in this plugin: a mapping written by an ad-hoc CLI run must never be presented
     // as current fact, so there is no persisted discovery file to expire or trust.

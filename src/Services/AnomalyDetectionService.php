@@ -13,9 +13,10 @@ use Illuminate\Support\Facades\Log;
  * Deterministic traffic anomaly detection using Akvorado's historical retention.
  *
  * Uses robust statistics (Median, Median Absolute Deviation / Modified Z-Score,
- * hour-of-day baselines, moving P95, and minimum traffic thresholds) plus novelty
- * detection (new conversations, unexpected ports, new countries, new external ASNs,
- * and off-hours activity) without requiring external ML services or custom DB tables.
+ * hour-of-day baselines, moving P95, and minimum traffic thresholds) plus verified
+ * novelty detection (conversations, unexpected ports, countries, external ASNs),
+ * selectable detection resolutions (5m/15m/1h/1d), historical incident timestamps,
+ * and per-site timezone/shift/maintenance schedules.
  */
 final class AnomalyDetectionService
 {
@@ -23,13 +24,112 @@ final class AnomalyDetectionService
     public const DEFAULT_Z_THRESHOLD = 3.5;
     public const DEFAULT_MIN_BPS = 1_000_000.0; // 1 Mbps noise floor
     public const DEFAULT_MIN_PPS = 100.0;       // 100 pps noise floor
-    public const BUSINESS_HOUR_START = 8;       // 08:00 UTC
-    public const BUSINESS_HOUR_END = 18;        // 18:00 UTC
+    public const BUSINESS_HOUR_START = 8;       // 08:00 default
+    public const BUSINESS_HOUR_END = 18;        // 18:00 default
+    public const DEFAULT_RESOLUTION = '1h';
+    public const NEGATIVE_CACHE_TTL = 20;       // Short negative-cache TTL (seconds) for partial/failed queries
+    public const MAX_TARGETED_CONV_CHECKS = 8;  // Bounded targeted historical verification queries
+
+    public const NOVELTY_PREVIOUSLY_OBSERVED = 'previously_observed';
+    public const NOVELTY_NEWLY_OBSERVED = 'newly_observed';
+    public const NOVELTY_OUTSIDE_RANKING = 'previously_outside_ranking';
+    public const NOVELTY_EVIDENCE_UNAVAILABLE = 'historical_evidence_unavailable';
+
+    /** @var array<string,string> */
+    public const NOVELTY_LABELS = [
+        self::NOVELTY_PREVIOUSLY_OBSERVED => 'Previously observed',
+        self::NOVELTY_NEWLY_OBSERVED => 'Newly observed within available telemetry',
+        self::NOVELTY_OUTSIDE_RANKING => 'Previously outside ranking',
+        self::NOVELTY_EVIDENCE_UNAVAILABLE => 'Historical evidence unavailable',
+    ];
+
+    /** @var array<string,array{key:string,label:string,shortLabel:string,step:int,obsSeconds:int,obsPoints:int,windowLabel:string,dateFormat:string}> */
+    public const RESOLUTIONS = [
+        '5m' => [
+            'key' => '5m',
+            'label' => '5 min — Short saturation events (6h window)',
+            'shortLabel' => '5m (6h)',
+            'step' => 300,
+            'obsSeconds' => 21600,
+            'obsPoints' => 72,
+            'windowLabel' => '6h',
+            'dateFormat' => 'H:i',
+        ],
+        '15m' => [
+            'key' => '15m',
+            'label' => '15 min — Operational anomalies (12h window)',
+            'shortLabel' => '15m (12h)',
+            'step' => 900,
+            'obsSeconds' => 43200,
+            'obsPoints' => 48,
+            'windowLabel' => '12h',
+            'dateFormat' => 'H:i',
+        ],
+        '1h' => [
+            'key' => '1h',
+            'label' => '1 hour — Recurring patterns (24h window)',
+            'shortLabel' => '1h (24h)',
+            'step' => 3600,
+            'obsSeconds' => 86400,
+            'obsPoints' => 24,
+            'windowLabel' => '24h',
+            'dateFormat' => 'H:i',
+        ],
+        '1d' => [
+            'key' => '1d',
+            'label' => '1 day — Capacity trends (7d window)',
+            'shortLabel' => '1d (7d)',
+            'step' => 86400,
+            'obsSeconds' => 604800,
+            'obsPoints' => 7,
+            'windowLabel' => '7d',
+            'dateFormat' => 'M d',
+        ],
+    ];
 
     public function __construct(
         private readonly AkvoradoClient $client,
         private readonly ExporterResolver $resolver,
     ) {}
+
+    /** @return array{key:string,label:string,shortLabel:string,step:int,obsSeconds:int,obsPoints:int,windowLabel:string,dateFormat:string} */
+    public static function resolutionSpec(string $resolution): array
+    {
+        $key = strtolower(trim($resolution));
+
+        return self::RESOLUTIONS[$key] ?? self::RESOLUTIONS[self::DEFAULT_RESOLUTION];
+    }
+
+    /** Parse an optional historical reference timestamp (unix seconds or ISO-8601 string). */
+    public static function parseReferenceTime(mixed $value): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_int($value)) {
+            return ($value >= 946684800 && $value <= 4102444800) ? $value : null;
+        }
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed === '') {
+                return null;
+            }
+            if (ctype_digit($trimmed)) {
+                $n = (int) $trimmed;
+
+                return ($n >= 946684800 && $n <= 4102444800) ? $n : null;
+            }
+            try {
+                $ts = (new \DateTimeImmutable($trimmed, new \DateTimeZone('UTC')))->getTimestamp();
+
+                return ($ts >= 946684800 && $ts <= 4102444800) ? $ts : null;
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        return null;
+    }
 
     /** Compute the statistical median of a numeric list. */
     public static function median(array $values): float
@@ -68,35 +168,248 @@ final class AnomalyDetectionService
         return self::median($devs);
     }
 
-    /** Return true if a UTC unix timestamp falls outside standard business hours (Mon–Fri 08:00–18:00 UTC). */
-    public static function isOffHours(int $timestamp, int $startHour = self::BUSINESS_HOUR_START, int $endHour = self::BUSINESS_HOUR_END): bool
+    /**
+     * Resolve a site schedule from configured site_schedules JSON for a LibreNMS location name.
+     * Supports exact location match, case-insensitive match, "default" fallback, and built-in UTC defaults.
+     *
+     * @return array<string,mixed>
+     */
+    public static function resolveSchedule(?string $locationName, ?string $schedulesJson = null): array
     {
+        $default = [
+            'site' => 'default',
+            'timezone' => 'UTC',
+            'mode' => 'business',
+            'weekdays' => [1, 2, 3, 4, 5],
+            'start_hour' => self::BUSINESS_HOUR_START,
+            'end_hour' => self::BUSINESS_HOUR_END,
+            'shifts' => [],
+            'weekend_hours' => null,
+            'maintenance_windows' => [],
+        ];
+
+        $rawJson = $schedulesJson;
+        if ($rawJson === null && function_exists('config')) {
+            try {
+                $rawJson = (string) config('akvorado-flow.site_schedules', '{}');
+            } catch (\Throwable) {
+                $rawJson = '{}';
+            }
+        }
+        if (! is_string($rawJson) || trim($rawJson) === '' || trim($rawJson) === '{}') {
+            return $default;
+        }
+
+        $decoded = json_decode($rawJson, true);
+        if (! is_array($decoded)) {
+            return $default;
+        }
+
+        $matched = null;
+        $matchedSite = 'default';
+        $loc = is_string($locationName) ? trim($locationName) : '';
+        if ($loc !== '') {
+            if (isset($decoded[$loc]) && is_array($decoded[$loc])) {
+                $matched = $decoded[$loc];
+                $matchedSite = $loc;
+            } else {
+                $lowerLoc = strtolower($loc);
+                foreach ($decoded as $k => $v) {
+                    if (is_string($k) && is_array($v) && strtolower(trim($k)) === $lowerLoc) {
+                        $matched = $v;
+                        $matchedSite = $k;
+                        break;
+                    }
+                }
+            }
+        }
+        if ($matched === null && isset($decoded['default']) && is_array($decoded['default'])) {
+            $matched = $decoded['default'];
+            $matchedSite = 'default';
+        }
+        if ($matched === null) {
+            return $default;
+        }
+
+        $tz = is_string($matched['timezone'] ?? null) ? trim($matched['timezone']) : 'UTC';
+        try {
+            new \DateTimeZone($tz);
+        } catch (\Throwable) {
+            $tz = 'UTC';
+        }
+
+        $mode = is_string($matched['mode'] ?? null) ? strtolower(trim($matched['mode'])) : 'business';
+        if (! in_array($mode, ['business', '24x7', 'shifts'], true)) {
+            $mode = 'business';
+        }
+
+        $weekdays = is_array($matched['weekdays'] ?? null)
+            ? array_values(array_filter(array_map('intval', $matched['weekdays']), static fn (int $d): bool => $d >= 1 && $d <= 7))
+            : [1, 2, 3, 4, 5];
+        if ($weekdays === []) {
+            $weekdays = [1, 2, 3, 4, 5];
+        }
+
+        return [
+            'site' => $matchedSite,
+            'timezone' => $tz,
+            'mode' => $mode,
+            'weekdays' => $weekdays,
+            'start_hour' => isset($matched['start_hour']) ? max(0, min(23, (int) $matched['start_hour'])) : self::BUSINESS_HOUR_START,
+            'end_hour' => isset($matched['end_hour']) ? max(1, min(24, (int) $matched['end_hour'])) : self::BUSINESS_HOUR_END,
+            'shifts' => is_array($matched['shifts'] ?? null) ? $matched['shifts'] : [],
+            'weekend_hours' => is_array($matched['weekend_hours'] ?? null) ? $matched['weekend_hours'] : null,
+            'maintenance_windows' => is_array($matched['maintenance_windows'] ?? null) ? $matched['maintenance_windows'] : [],
+        ];
+    }
+
+    /**
+     * Classify a unix timestamp against a site's local timezone, 24/7 mode,
+     * shift windows, weekday/weekend hours, and maintenance windows.
+     *
+     * @return array{off_hours:bool,in_maintenance:bool,timezone:string,local_label:string,local_hour:int,mode:string}
+     */
+    public static function classifyActivityPeriod(int $timestamp, ?array $schedule = null): array
+    {
+        $sched = $schedule ?? self::resolveSchedule(null, '{}');
+        $tzName = is_string($sched['timezone'] ?? null) ? $sched['timezone'] : 'UTC';
+        try {
+            $tz = new \DateTimeZone($tzName);
+        } catch (\Throwable) {
+            $tz = new \DateTimeZone('UTC');
+            $tzName = 'UTC';
+        }
+
+        $dt = (new \DateTimeImmutable('@'.$timestamp))->setTimezone($tz);
+        $dow = (int) $dt->format('N'); // 1=Mon .. 7=Sun
+        $hour = (int) $dt->format('G'); // 0..23
+        $mode = (string) ($sched['mode'] ?? 'business');
+
+        // 1. Maintenance windows take precedence over off-hours classification.
+        $inMaintenance = false;
+        foreach ((array) ($sched['maintenance_windows'] ?? []) as $mw) {
+            if (! is_array($mw)) {
+                continue;
+            }
+            $mwDay = isset($mw['day']) && $mw['day'] !== null ? (int) $mw['day'] : null;
+            if ($mwDay !== null && $mwDay !== $dow) {
+                continue;
+            }
+            $mwStart = isset($mw['start']) ? (int) $mw['start'] : 0;
+            $mwEnd = isset($mw['end']) ? (int) $mw['end'] : 0;
+            if (self::hourInRange($hour, $mwStart, $mwEnd)) {
+                $inMaintenance = true;
+                break;
+            }
+        }
+
+        // 2. Determine whether the local hour is within active operating hours.
+        if ($mode === '24x7') {
+            $isActive = true;
+        } else {
+            $weekdays = is_array($sched['weekdays'] ?? null) && $sched['weekdays'] !== []
+                ? array_map('intval', $sched['weekdays'])
+                : [1, 2, 3, 4, 5];
+            $isWorkday = in_array($dow, $weekdays, true);
+
+            if (! $isWorkday) {
+                $wk = is_array($sched['weekend_hours'] ?? null) ? $sched['weekend_hours'] : null;
+                $isActive = $wk !== null && isset($wk['start'], $wk['end'])
+                    ? self::hourInRange($hour, (int) $wk['start'], (int) $wk['end'])
+                    : false;
+            } elseif (! empty($sched['shifts']) && is_array($sched['shifts'])) {
+                $isActive = false;
+                foreach ($sched['shifts'] as $shift) {
+                    if (is_array($shift) && isset($shift['start'], $shift['end'])
+                        && self::hourInRange($hour, (int) $shift['start'], (int) $shift['end'])) {
+                        $isActive = true;
+                        break;
+                    }
+                }
+            } else {
+                $startHour = (int) ($sched['start_hour'] ?? self::BUSINESS_HOUR_START);
+                $endHour = (int) ($sched['end_hour'] ?? self::BUSINESS_HOUR_END);
+                $isActive = self::hourInRange($hour, $startHour, $endHour);
+            }
+        }
+
+        $tzAbbr = $dt->format('T');
+
+        return [
+            'off_hours' => ! $isActive && ! $inMaintenance,
+            'in_maintenance' => $inMaintenance,
+            'timezone' => $tzName,
+            'local_label' => $dt->format('Y-m-d H:i').' '.$tzAbbr,
+            'local_hour' => $hour,
+            'mode' => $mode,
+        ];
+    }
+
+    /** Check if an hour (0..23) falls within [start, end), supporting overnight ranges (e.g. 22..6). */
+    private static function hourInRange(int $hour, int $start, int $end): bool
+    {
+        $start = max(0, min(23, $start));
+        $end = max(0, min(24, $end));
+        if ($start === $end) {
+            return false;
+        }
+        if ($start < $end) {
+            return $hour >= $start && $hour < $end;
+        }
+
+        // Overnight range (e.g. 22:00 to 06:00)
+        return $hour >= $start || $hour < $end;
+    }
+
+    /** Return true if a timestamp falls outside active operating hours (UTC default or site schedule). */
+    public static function isOffHours(
+        int $timestamp,
+        int $startHour = self::BUSINESS_HOUR_START,
+        int $endHour = self::BUSINESS_HOUR_END,
+        ?array $schedule = null
+    ): bool {
+        if ($schedule !== null) {
+            return self::classifyActivityPeriod($timestamp, $schedule)['off_hours'];
+        }
         $dow = (int) gmdate('N', $timestamp); // 1=Mon .. 7=Sun
         if ($dow >= 6) {
             return true;
         }
         $hour = (int) gmdate('G', $timestamp);
 
-        return $hour < $startHour || $hour >= $endHour;
+        return ! self::hourInRange($hour, $startHour, $endHour);
     }
 
     /**
-     * Evaluate a 24-hour observed series against a multi-day historical baseline using
+     * Evaluate an observed series against a multi-day historical baseline using
      * hour-of-day Median + MAD (Modified Z-Score) and P95 with a minimum traffic floor.
      *
      * @param list<array{ts:int,value:float}> $baselinePoints Historical learning samples
-     * @param list<array{ts:int,value:float}> $observedPoints Recent samples (e.g. last 24h)
+     * @param list<array{ts:int,value:float}> $observedPoints Recent samples
      * @return array{
-     *     series:list<array{ts:int,label:string,observed:float,expected:float,p95:float,zscore:float,ratio:float,anomalous:bool,off_hours:bool}>,
-     *     anomalies:list<array{ts:int,label:string,observed:float,expected:float,p95:float,zscore:float,ratio:float,off_hours:bool}>
+     *     status:string,
+     *     series:list<array<string,mixed>>,
+     *     anomalies:list<array<string,mixed>>
      * }
      */
     public static function detectSeriesAnomalies(
         array $baselinePoints,
         array $observedPoints,
         float $minThreshold = self::DEFAULT_MIN_BPS,
-        float $zThreshold = self::DEFAULT_Z_THRESHOLD
+        float $zThreshold = self::DEFAULT_Z_THRESHOLD,
+        ?array $schedule = null,
+        string $resolution = self::DEFAULT_RESOLUTION
     ): array {
+        $spec = self::resolutionSpec($resolution);
+        $sched = $schedule ?? self::resolveSchedule(null, '{}');
+        $tzName = is_string($sched['timezone'] ?? null) ? $sched['timezone'] : 'UTC';
+        try {
+            $tz = new \DateTimeZone($tzName);
+        } catch (\Throwable) {
+            $tz = new \DateTimeZone('UTC');
+            $tzName = 'UTC';
+        }
+
         $byHour = [];
         $allBaseline = [];
         foreach ($baselinePoints as $pt) {
@@ -106,9 +419,17 @@ final class AnomalyDetectionService
                 continue;
             }
             $v = max(0.0, (float) $val);
-            $hour = (int) gmdate('G', $ts);
+            $hour = (int) (new \DateTimeImmutable('@'.$ts))->setTimezone($tz)->format('G');
             $byHour[$hour][] = $v;
             $allBaseline[] = $v;
+        }
+
+        if ($allBaseline === []) {
+            return [
+                'status' => 'insufficient_baseline',
+                'series' => [],
+                'anomalies' => [],
+            ];
         }
 
         $globalMed = self::median($allBaseline);
@@ -125,8 +446,12 @@ final class AnomalyDetectionService
                 continue;
             }
             $obs = max(0.0, (float) $val);
-            $hour = (int) gmdate('G', $ts);
-            $bucketSamples = (isset($byHour[$hour]) && count($byHour[$hour]) >= 3) ? $byHour[$hour] : $allBaseline;
+            $period = self::classifyActivityPeriod($ts, $sched);
+            $hour = $period['local_hour'];
+            // For daily resolution, compare against the full daily baseline; for sub-daily, use hour-of-day buckets.
+            $bucketSamples = ($spec['key'] !== '1d' && isset($byHour[$hour]) && count($byHour[$hour]) >= 3)
+                ? $byHour[$hour]
+                : $allBaseline;
 
             $expected = $bucketSamples !== [] ? self::median($bucketSamples) : $globalMed;
             $mad = $bucketSamples !== [] ? self::mad($bucketSamples, $expected) : $globalMad;
@@ -144,19 +469,20 @@ final class AnomalyDetectionService
             $aboveFloor = $obs >= $minThreshold;
             $aboveP95 = $obs > max($p95 * 1.25, $expected * 1.5);
             $isAnomalous = $aboveFloor && $z >= $zThreshold && $aboveP95;
-            $offHours = self::isOffHours($ts);
 
+            $dt = (new \DateTimeImmutable('@'.$ts))->setTimezone($tz);
             $entry = [
                 'ts' => $ts,
-                'label' => gmdate('H:i', $ts),
-                'full_label' => gmdate('Y-m-d H:i', $ts).' UTC',
+                'label' => $dt->format($spec['dateFormat']),
+                'full_label' => $period['local_label'],
                 'observed' => $obs,
                 'expected' => $expected,
                 'p95' => $p95,
                 'zscore' => round($z, 2),
                 'ratio' => $ratio,
                 'anomalous' => $isAnomalous,
-                'off_hours' => $offHours,
+                'off_hours' => $period['off_hours'],
+                'in_maintenance' => $period['in_maintenance'],
             ];
             $series[] = $entry;
             if ($isAnomalous) {
@@ -164,7 +490,16 @@ final class AnomalyDetectionService
             }
         }
 
+        if ($series === []) {
+            return [
+                'status' => 'observation_unavailable',
+                'series' => [],
+                'anomalies' => [],
+            ];
+        }
+
         return [
+            'status' => 'ok',
             'series' => $series,
             'anomalies' => $anomalies,
         ];
@@ -203,6 +538,116 @@ final class AnomalyDetectionService
     }
 
     /**
+     * Classify conversation novelty with four explicit analytical statuses so conversations
+     * that existed historically outside the top-N ranking are never falsely flagged as new.
+     *
+     * @param list<array{key:string,label:string,bps:float,extra?:array<string,mixed>}> $current
+     * @param ?list<array{key:string,label:string,bps:float}> $baseline Null when historical baseline query failed
+     * @param array<string,?bool> $targetedHistoricalPresence Map of key => true (observed historically), false (confirmed absent), null (verification failed/unrun)
+     * @return array{
+     *     confirmedNew:list<array<string,mixed>>,
+     *     outsideRanking:list<array<string,mixed>>,
+     *     unverified:list<array<string,mixed>>,
+     *     classified:list<array<string,mixed>>
+     * }
+     */
+    public static function classifyConversationNovelty(
+        array $current,
+        ?array $baseline,
+        array $targetedHistoricalPresence = [],
+        float $minBps = 500_000.0,
+        int $limit = 10
+    ): array {
+        $confirmedNew = [];
+        $outsideRanking = [];
+        $unverified = [];
+        $classified = [];
+
+        if ($baseline === null) {
+            foreach ($current as $row) {
+                $bps = (float) ($row['bps'] ?? 0.0);
+                if (($row['key'] ?? '') === '' || $bps < $minBps) {
+                    continue;
+                }
+                $entry = $row + [
+                    'status' => self::NOVELTY_EVIDENCE_UNAVAILABLE,
+                    'statusLabel' => self::NOVELTY_LABELS[self::NOVELTY_EVIDENCE_UNAVAILABLE],
+                ];
+                $unverified[] = $entry;
+                $classified[] = $entry;
+                if (count($unverified) >= $limit) {
+                    break;
+                }
+            }
+
+            return [
+                'confirmedNew' => [],
+                'outsideRanking' => [],
+                'unverified' => $unverified,
+                'classified' => $classified,
+            ];
+        }
+
+        $known = [];
+        foreach ($baseline as $row) {
+            if (($row['key'] ?? '') !== '') {
+                $known[$row['key']] = true;
+            }
+        }
+
+        foreach ($current as $row) {
+            $k = (string) ($row['key'] ?? '');
+            $bps = (float) ($row['bps'] ?? 0.0);
+            if ($k === '' || $bps < $minBps) {
+                continue;
+            }
+
+            if (isset($known[$k])) {
+                $classified[] = $row + [
+                    'status' => self::NOVELTY_PREVIOUSLY_OBSERVED,
+                    'statusLabel' => self::NOVELTY_LABELS[self::NOVELTY_PREVIOUSLY_OBSERVED],
+                ];
+                continue;
+            }
+
+            $targeted = array_key_exists($k, $targetedHistoricalPresence) ? $targetedHistoricalPresence[$k] : null;
+            if ($targeted === true) {
+                $entry = $row + [
+                    'status' => self::NOVELTY_OUTSIDE_RANKING,
+                    'statusLabel' => self::NOVELTY_LABELS[self::NOVELTY_OUTSIDE_RANKING],
+                ];
+                $outsideRanking[] = $entry;
+                $classified[] = $entry;
+            } elseif ($targeted === false) {
+                $entry = $row + [
+                    'status' => self::NOVELTY_NEWLY_OBSERVED,
+                    'statusLabel' => self::NOVELTY_LABELS[self::NOVELTY_NEWLY_OBSERVED],
+                ];
+                if (count($confirmedNew) < $limit) {
+                    $confirmedNew[] = $entry;
+                }
+                $classified[] = $entry;
+            } else {
+                $entry = $row + [
+                    'status' => self::NOVELTY_EVIDENCE_UNAVAILABLE,
+                    'statusLabel' => self::NOVELTY_LABELS[self::NOVELTY_EVIDENCE_UNAVAILABLE],
+                ];
+                if (count($unverified) < $limit) {
+                    $unverified[] = $entry;
+                }
+                $classified[] = $entry;
+            }
+        }
+
+        return [
+            'confirmedNew' => $confirmedNew,
+            'outsideRanking' => $outsideRanking,
+            'unverified' => $unverified,
+            'classified' => $classified,
+        ];
+    }
+
+    /**
      * Run full deterministic anomaly analysis for a LibreNMS device (and optional port).
      *
      * @return array<string,mixed>
@@ -212,12 +657,18 @@ final class AnomalyDetectionService
         ?Port $port = null,
         int $learningDays = self::DEFAULT_LEARNING_DAYS,
         float $minMbps = 1.0,
-        float $zThreshold = self::DEFAULT_Z_THRESHOLD
+        float $zThreshold = self::DEFAULT_Z_THRESHOLD,
+        string $resolution = self::DEFAULT_RESOLUTION,
+        ?int $referenceEnd = null,
+        bool $forceRefresh = false
     ): array {
-        $learningDays = in_array($learningDays, [3, 5, 7], true) ? $learningDays : self::DEFAULT_LEARNING_DAYS;
+        $retentionDays = max(1, min(365, (int) config('akvorado-flow.retention_days', 8)));
+        $learningDays = in_array($learningDays, [3, 5, 7, 14, 28], true) ? $learningDays : self::DEFAULT_LEARNING_DAYS;
+        $learningDays = min($learningDays, max(1, $retentionDays - 1));
         $minMbps = max(0.1, min(10000.0, $minMbps));
         $minBps = $minMbps * 1_000_000.0;
         $zThreshold = max(2.0, min(8.0, $zThreshold));
+        $spec = self::resolutionSpec($resolution);
 
         $resolved = $this->resolver->resolve($device);
         if ($resolved === null || empty($resolved['ip'])) {
@@ -227,11 +678,39 @@ final class AnomalyDetectionService
         $ifName = ($port !== null && is_string($port->ifName) && trim($port->ifName) !== '') ? trim($port->ifName) : null;
         $baseFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
 
+        // Resolve per-site timezone & shift schedule from the device's LibreNMS location.
+        $locationName = null;
+        try {
+            $locObj = $device->location ?? null;
+            if (is_object($locObj) && isset($locObj->location) && is_string($locObj->location)) {
+                $locationName = $locObj->location;
+            } elseif (is_string($locObj)) {
+                $locationName = $locObj;
+            }
+        } catch (\Throwable) {
+            $locationName = null;
+        }
+        $schedule = self::resolveSchedule($locationName);
+
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-        // Align to complete hours so baseline and observed hourly slots align cleanly.
-        $endTs = intdiv($now->getTimestamp(), 3600) * 3600;
-        $obsStartTs = $endTs - 86400; // Last 24 complete hours
-        $baseStartTs = $obsStartTs - ($learningDays * 86400);
+        $nowTs = $now->getTimestamp();
+        $isHistorical = $referenceEnd !== null;
+        $targetEndTs = $isHistorical ? min($nowTs, $referenceEnd) : $nowTs;
+
+        // Align to complete buckets at the selected resolution.
+        $step = $spec['step'];
+        $endTs = intdiv($targetEndTs, $step) * $step;
+        $obsStartTs = $endTs - $spec['obsSeconds'];
+        $baseSpanDays = $spec['key'] === '1d' ? max($learningDays, min($retentionDays - 7, 28)) : $learningDays;
+        $baseSpanDays = max(1, $baseSpanDays);
+        $baseStartTs = $obsStartTs - ($baseSpanDays * 86400);
+
+        $basePoints = match ($spec['key']) {
+            '5m' => min(864, max(24, intdiv($obsStartTs - $baseStartTs, $step))),
+            '15m' => min(672, max(24, intdiv($obsStartTs - $baseStartTs, $step))),
+            '1d' => max(7, min(90, $baseSpanDays)),
+            default => max(24, min(720, $baseSpanDays * 24)),
+        };
 
         $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
         $obsStartIso = gmdate('Y-m-d\TH:i:s\Z', $obsStartTs);
@@ -242,24 +721,21 @@ final class AnomalyDetectionService
         $hasDstAs = in_array('DstAS', $advertised, true);
 
         $cacheTtl = max(60, min(600, (int) config('akvorado-flow.cache_seconds', 60) * 3));
-        $cacheKey = 'akvorado-flow-v0170-anomalies:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0250-anomalies:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'filter' => $baseFilter,
-            'days' => $learningDays,
+            'days' => $baseSpanDays,
+            'res' => $spec['key'],
             'endTs' => $endTs,
         ]));
 
+        $cacheHit = false;
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use (
-                $baseStartIso,
-                $obsStartIso,
-                $endIso,
-                $baseFilter,
-                $learningDays,
-                $hasDstCountry,
-                $hasDstAs
-            ): array {
-                $basePoints = $learningDays * 24;
+            $cached = $forceRefresh ? null : Cache::get($cacheKey);
+            if (is_array($cached)) {
+                $raw = $cached;
+                $cacheHit = true;
+            } else {
                 $requests = [
                     'bps_base' => [
                         'endpoint' => 'graph/line',
@@ -274,7 +750,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso, 'end' => $endIso,
                             'filter' => $baseFilter, 'dimensions' => [],
-                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => $spec['obsPoints'],
                         ],
                     ],
                     'pps_base' => [
@@ -290,7 +766,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso, 'end' => $endIso,
                             'filter' => $baseFilter, 'dimensions' => [],
-                            'limit' => 1, 'limitType' => 'avg', 'units' => 'pps', 'points' => 24,
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'pps', 'points' => $spec['obsPoints'],
                         ],
                     ],
                     'conv_base' => [
@@ -365,37 +841,82 @@ final class AnomalyDetectionService
                 }
 
                 $responses = $this->client->postPool($requests);
-                $out = [];
+                $raw = [];
                 foreach ($responses as $k => $res) {
-                    $out[$k] = $res['ok'] ? $res['data'] : null;
+                    $raw[$k] = $res['ok'] ? $res['data'] : null;
                 }
 
-                return $out;
-            });
+                // Use a short negative-cache TTL whenever any sub-query fails so temporary
+                // collector outages do not poison the cache for several minutes.
+                $hasFailure = in_array(null, $raw, true);
+                $effectiveTtl = $hasFailure ? self::NEGATIVE_CACHE_TTL : $cacheTtl;
+                if ($effectiveTtl > 0) {
+                    Cache::put($cacheKey, $raw, $effectiveTtl);
+                }
+            }
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: anomaly detection query failed', ['exception_type' => get_class($e)]);
 
-            return ['ok' => false, 'message' => 'Could not reach Akvorado for anomaly detection.'];
+            return ['ok' => false, 'status' => 'analysis_failed', 'message' => 'Could not reach Akvorado for anomaly detection.'];
         }
 
-        if ($raw['bps_obs'] === null && $raw['bps_base'] === null) {
-            return ['ok' => false, 'message' => 'Akvorado did not return historical baseline data for this exporter.'];
+        $hasPartialFailure = in_array(null, $raw, true);
+
+        // Never treat missing baseline or observed telemetry as zero traffic.
+        $bpsHasBase = ($raw['bps_base'] ?? null) !== null;
+        $bpsHasObs = ($raw['bps_obs'] ?? null) !== null;
+        if (! $bpsHasBase && ! $bpsHasObs) {
+            return ['ok' => false, 'status' => 'analysis_failed', 'message' => 'Analysis failed: Akvorado returned neither baseline nor observed traffic telemetry.'];
+        }
+        if (! $bpsHasBase) {
+            return ['ok' => false, 'status' => 'insufficient_baseline', 'message' => 'Insufficient baseline: historical baseline telemetry is unavailable. Anomaly detection was skipped to avoid false positives.'];
+        }
+        if (! $bpsHasObs) {
+            return ['ok' => false, 'status' => 'observation_unavailable', 'message' => 'Observation unavailable: observed traffic telemetry could not be retrieved.'];
         }
 
         $bpsResult = self::detectSeriesAnomalies(
-            self::extractLinePoints($raw['bps_base'] ?? null),
-            self::extractLinePoints($raw['bps_obs'] ?? null),
+            self::extractLinePoints($raw['bps_base']),
+            self::extractLinePoints($raw['bps_obs']),
             $minBps,
-            $zThreshold
+            $zThreshold,
+            $schedule,
+            $spec['key']
         );
-        $ppsResult = self::detectSeriesAnomalies(
-            self::extractLinePoints($raw['pps_base'] ?? null),
-            self::extractLinePoints($raw['pps_obs'] ?? null),
-            self::DEFAULT_MIN_PPS,
-            $zThreshold
-        );
+        if ($bpsResult['status'] === 'insufficient_baseline') {
+            return ['ok' => false, 'status' => 'insufficient_baseline', 'message' => 'Insufficient baseline: no historical baseline buckets were returned for this exporter.'];
+        }
+        if ($bpsResult['status'] === 'observation_unavailable') {
+            return ['ok' => false, 'status' => 'observation_unavailable', 'message' => 'Observation unavailable: no observed traffic buckets were returned.'];
+        }
 
-        // Novel conversations
+        // Apply the same independent baseline/observation guard to packet-rate (pps) analysis.
+        $ppsHasBase = ($raw['pps_base'] ?? null) !== null;
+        $ppsHasObs = ($raw['pps_obs'] ?? null) !== null;
+        if ($ppsHasBase && $ppsHasObs) {
+            $ppsResult = self::detectSeriesAnomalies(
+                self::extractLinePoints($raw['pps_base']),
+                self::extractLinePoints($raw['pps_obs']),
+                self::DEFAULT_MIN_PPS,
+                $zThreshold,
+                $schedule,
+                $spec['key']
+            );
+            $ppsStatus = $ppsResult['status'];
+        } elseif (! $ppsHasBase && ! $ppsHasObs) {
+            $ppsResult = ['status' => 'analysis_failed', 'series' => [], 'anomalies' => []];
+            $ppsStatus = 'analysis_failed';
+        } elseif (! $ppsHasBase) {
+            $ppsResult = ['status' => 'insufficient_baseline', 'series' => [], 'anomalies' => []];
+            $ppsStatus = 'insufficient_baseline';
+        } else {
+            $ppsResult = ['status' => 'observation_unavailable', 'series' => [], 'anomalies' => []];
+            $ppsStatus = 'observation_unavailable';
+        }
+
+        // Verified novel conversations: run bounded targeted historical queries for candidates
+        // missing from the top-50 historical ranking so long-standing low-rank flows (e.g. PLC->SCADA)
+        // are never falsely classified as new.
         $mapConv = static fn (array $rows): array => array_map(
             static fn (array $r): array => [
                 'key' => $r['source'].'->'.$r['destination'],
@@ -405,29 +926,86 @@ final class AnomalyDetectionService
             ],
             $rows
         );
-        $newConversations = ($raw['conv_obs'] !== null && $raw['conv_base'] !== null)
-            ? self::detectNovelItems(
-                $mapConv(FlowFormatter::conversations($raw['conv_obs'], 25)),
-                $mapConv(FlowFormatter::conversations($raw['conv_base'], 50)),
-                $minBps * 0.25,
-                10
-            )
-            : [];
+        $convCurrent = ($raw['conv_obs'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_obs'], 25)) : [];
+        $convBaseline = ($raw['conv_base'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_base'], 50)) : null;
 
-        // Unexpected destination ports
-        $mapPorts = static fn (array $rows): array => array_map(
+        $targetedPresence = [];
+        if ($convBaseline !== null && $convCurrent !== []) {
+            $candidates = self::detectNovelItems($convCurrent, $convBaseline, $minBps * 0.25, self::MAX_TARGETED_CONV_CHECKS);
+            $verifyReqs = [];
+            foreach ($candidates as $cand) {
+                $src = (string) ($cand['extra']['source'] ?? '');
+                $dst = (string) ($cand['extra']['destination'] ?? '');
+                if (filter_var($src, FILTER_VALIDATE_IP) === false || filter_var($dst, FILTER_VALIDATE_IP) === false) {
+                    continue;
+                }
+                $verifyReqs[$cand['key']] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $baseStartIso,
+                        'end' => $obsStartIso,
+                        'filter' => '('.$baseFilter.') AND SrcAddr = '.$src.' AND DstAddr = '.$dst,
+                        'dimensions' => [],
+                        'limit' => 1,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 4,
+                    ],
+                ];
+            }
+            if ($verifyReqs !== []) {
+                try {
+                    $verifyRes = $this->client->postPool($verifyReqs);
+                    foreach ($verifyReqs as $k => $_) {
+                        $res = $verifyRes[$k] ?? null;
+                        if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
+                            $targetedPresence[$k] = null;
+                            continue;
+                        }
+                        $pts = self::extractLinePoints($res['data']);
+                        $observedHistorically = false;
+                        foreach ($pts as $p) {
+                            if ($p['value'] > 0.0) {
+                                $observedHistorically = true;
+                                break;
+                            }
+                        }
+                        $targetedPresence[$k] = $observedHistorically;
+                    }
+                } catch (\Throwable) {
+                    foreach ($verifyReqs as $k => $_) {
+                        $targetedPresence[$k] = null;
+                    }
+                }
+            }
+        }
+
+        $convNovelty = self::classifyConversationNovelty(
+            $convCurrent,
+            $convBaseline,
+            $targetedPresence,
+            $minBps * 0.25,
+            10
+        );
+        $newConversations = $convNovelty['confirmedNew'];
+        $outsideRankingConversations = $convNovelty['outsideRanking'];
+        $unverifiedConversations = $convNovelty['unverified'];
+
+        // Unexpected destination ports — use FlowFormatter::portAnalytics() (up to 50 historical / 25 recent)
+        // instead of the 12-slice donut chart formatter.
+        $mapPorts = static fn (array $rows, int $lim): array => array_map(
             static fn (array $r): array => [
                 'key' => $r['label'],
                 'label' => $r['label'],
                 'bps' => (float) $r['value'],
                 'extra' => ['service' => $r['service'], 'proto' => $r['proto'], 'port' => $r['port']],
             ],
-            FlowFormatter::portBreakdown($rows, 25)
+            FlowFormatter::portAnalytics($rows, $lim)
         );
-        $newPorts = ($raw['port_obs'] !== null && $raw['port_base'] !== null)
+        $newPorts = (($raw['port_obs'] ?? null) !== null && ($raw['port_base'] ?? null) !== null)
             ? self::detectNovelItems(
-                $mapPorts(FlowFormatter::protocolPorts($raw['port_obs'], 25)),
-                $mapPorts(FlowFormatter::protocolPorts($raw['port_base'], 50)),
+                $mapPorts(FlowFormatter::protocolPorts($raw['port_obs'], 25), 25),
+                $mapPorts(FlowFormatter::protocolPorts($raw['port_base'], 50), 50),
                 $minBps * 0.1,
                 10
             )
@@ -448,10 +1026,10 @@ final class AnomalyDetectionService
 
             return $out;
         };
-        $newCountries = ($hasDstCountry && $raw['country_obs'] !== null && $raw['country_base'] !== null)
+        $newCountries = ($hasDstCountry && ($raw['country_obs'] ?? null) !== null && ($raw['country_base'] ?? null) !== null)
             ? self::detectNovelItems($mapRank($raw['country_obs'], 'DstCountry'), $mapRank($raw['country_base'], 'DstCountry'), $minBps * 0.1, 10)
             : [];
-        $newAsns = ($hasDstAs && $raw['as_obs'] !== null && $raw['as_base'] !== null)
+        $newAsns = ($hasDstAs && ($raw['as_obs'] ?? null) !== null && ($raw['as_base'] ?? null) !== null)
             ? self::detectNovelItems($mapRank($raw['as_obs'], 'DstAS'), $mapRank($raw['as_base'], 'DstAS'), $minBps * 0.1, 10)
             : [];
 
@@ -466,40 +1044,59 @@ final class AnomalyDetectionService
             'ok' => true,
             'exporterIp' => $exporterIp,
             'ifName' => $ifName,
-            'learningDays' => $learningDays,
+            'learningDays' => $baseSpanDays,
             'minMbps' => $minMbps,
             'zThreshold' => $zThreshold,
+            'resolution' => $spec['key'],
+            'resolutionSpec' => $spec,
+            'isHistorical' => $isHistorical,
+            'referenceEnd' => $isHistorical ? $endTs : null,
+            'schedule' => $schedule,
             'obsStartTs' => $obsStartTs,
             'endTs' => $endTs,
             'bpsSeries' => $bpsResult['series'],
             'bpsAnomalies' => $bpsResult['anomalies'],
+            'bpsStatus' => $bpsResult['status'],
             'ppsAnomalies' => $ppsResult['anomalies'],
+            'ppsStatus' => $ppsStatus,
             'newConversations' => $newConversations,
+            'outsideRankingConversations' => $outsideRankingConversations,
+            'unverifiedConversations' => $unverifiedConversations,
             'newPorts' => $newPorts,
             'newCountries' => $newCountries,
             'newAsns' => $newAsns,
             'hasDstCountry' => $hasDstCountry,
             'hasDstAs' => $hasDstAs,
             'totalSignals' => $totalSignals,
+            'partialFailure' => $hasPartialFailure,
+            'cacheHit' => $cacheHit,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }
 
-    /** @return list<array{ts:int,value:float}> */
-    private static function extractLinePoints(?array $payload): array
+    /**
+     * Extract only present (valid or confirmed zero) time-series points; missing/unavailable
+     * buckets are skipped so missing telemetry is never treated as zero traffic.
+     *
+     * @return list<array{ts:int,value:float,state:string}>
+     */
+    public static function extractLinePoints(?array $payload): array
     {
         if (! is_array($payload)) {
             return [];
         }
         $line = FlowFormatter::line($payload, 'l3bps', 60, true);
-        $samples = $line['samples'] ?? [];
+        $nullable = $line['nullableSamples'] ?? [];
+        $states = $line['states'] ?? [];
         $stamps = $line['timestamps'] ?? [];
         $out = [];
-        foreach ($samples as $idx => $val) {
+        foreach ($nullable as $idx => $val) {
             $ts = $stamps[$idx] ?? null;
-            if (is_int($ts) && is_numeric($val)) {
-                $out[] = ['ts' => $ts, 'value' => max(0.0, (float) $val)];
+            $state = $states[$idx] ?? 'missing';
+            if ($state === 'missing' || $val === null || ! is_int($ts) || ! is_finite($val)) {
+                continue;
             }
+            $out[] = ['ts' => $ts, 'value' => max(0.0, $val), 'state' => $state];
         }
 
         return $out;

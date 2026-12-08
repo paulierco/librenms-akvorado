@@ -152,13 +152,19 @@ final class AkvoradoTab implements DeviceTab
             $learningDays = is_scalar($request->query('learning_days')) ? (int) $request->query('learning_days') : AnomalyDetectionService::DEFAULT_LEARNING_DAYS;
             $minMbps = is_scalar($request->query('min_mbps')) ? (float) $request->query('min_mbps') : 1.0;
             $zThreshold = is_scalar($request->query('z_threshold')) ? (float) $request->query('z_threshold') : AnomalyDetectionService::DEFAULT_Z_THRESHOLD;
+            $resolution = is_string($request->query('resolution')) ? $request->query('resolution') : AnomalyDetectionService::DEFAULT_RESOLUTION;
+            $refEnd = AnomalyDetectionService::parseReferenceTime($request->query('at'));
+            if ($refEnd === null && $bounds !== null && isset($bounds['end'])) {
+                $refEnd = (int) $bounds['end'];
+            }
+            $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true);
 
             return [
-                'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold),
+                'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh),
                 'exporterReady' => false,
                 'selectedPort' => $port,
                 'period' => $minutes,
-                'bounds' => null,
+                'bounds' => $bounds,
             ];
         }
 

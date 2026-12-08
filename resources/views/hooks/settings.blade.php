@@ -276,6 +276,18 @@
             </div>
         </div>
 
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>Site Timezones, Shifts &amp; Maintenance Schedules</strong></div>
+            <div class="panel-body">
+                <div class="form-group" style="margin-bottom:0">
+                    <label for="akv-set-site-schedules">Per-Location Anomaly Schedules (JSON) <small class="text-muted"><code>AKVORADO_FLOW_SITE_SCHEDULES</code></small></label>
+                    <textarea id="akv-set-site-schedules" class="form-control" name="settings[site_schedules]" rows="4" style="font-family:monospace;font-size:12px"
+                              placeholder='{"default":{"timezone":"UTC","mode":"business","weekdays":[1,2,3,4,5],"start_hour":8,"end_hour":18},"Arad-Plant":{"timezone":"Europe/Bucharest","mode":"24x7"},"Munich":{"timezone":"Europe/Berlin","shifts":[{"start":6,"end":14},{"start":14,"end":22}],"maintenance_windows":[{"day":7,"start":2,"end":5}]}}'>{{ $val('site_schedules', '{}') }}</textarea>
+                    <p class="help-block">Map LibreNMS location names (or <code>default</code>) to local <code>timezone</code>, <code>mode</code> (<code>business</code>, <code>24x7</code>, or <code>shifts</code>), <code>shifts</code>, <code>weekdays</code>, <code>weekend_hours</code>, and <code>maintenance_windows</code> so off-hours anomaly badges match local operations.</p>
+                </div>
+            </div>
+        </div>
+
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
             <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save settings</button>
             @if(!empty($hasStoredOverrides))

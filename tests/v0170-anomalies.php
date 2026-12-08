@@ -60,6 +60,15 @@ $quietObs = [['ts' => $obsDay + 14 * 3600, 'value' => 250_000.0]]; // 250 Kbps <
 $quietRes = AnomalyDetectionService::detectSeriesAnomalies($quietBase, $quietObs, 1_000_000.0, 3.5);
 assertTrue(count($quietRes['anomalies']) === 0, 'minimum traffic floor suppresses sub-threshold noise');
 
+// 4b. Missing baseline or missing observation must NEVER produce false anomalies.
+$noBase = AnomalyDetectionService::detectSeriesAnomalies([], $observed, 1_000_000.0, 3.5);
+assertTrue($noBase['status'] === 'insufficient_baseline' && $noBase['anomalies'] === [] && $noBase['series'] === [],
+    'empty baseline returns insufficient_baseline with zero false anomalies');
+
+$noObs = AnomalyDetectionService::detectSeriesAnomalies($baseline, [], 1_000_000.0, 3.5);
+assertTrue($noObs['status'] === 'observation_unavailable' && $noObs['anomalies'] === [],
+    'empty observed series returns observation_unavailable with zero anomalies');
+
 // 5. Novelty detection finds new conversations/ports above floor.
 $novel = AnomalyDetectionService::detectNovelItems(
     [

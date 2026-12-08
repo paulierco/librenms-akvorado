@@ -68,7 +68,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.24.0
+./lnms plugin:add community/librenms-akvorado 0.25.0
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -82,7 +82,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.24.0
+./lnms plugin:add community/librenms-akvorado 0.25.0
 php artisan view:clear
 php artisan config:clear
 ~~~
@@ -117,15 +117,15 @@ If LibreNMS uses cached configuration, rebuild or clear the configuration cache 
 
 ## Share an investigation
 
-Use **Copy incident link** on the Akvorado tab to share the time window shown on the page, including when the time range was originally a rolling preset. The link keeps the selected port, filters, and view and follows the same LibreNMS permissions and eight-day fixed-window lookback as graph zoom.
+Use **Copy incident link** on the Akvorado tab to share the time window shown on the page, including when the time range was originally a rolling preset. The link keeps the selected port, filters, and view and follows the same LibreNMS permissions and configurable retention-aware lookback (`retention_days`, default 8 days, up to 365 days) as graph zoom.
 
 Enable AKVORADO_FLOW_SHOW_LINK to open the scoped window directly in Akvorado Visualize. The configured Console URL must be reachable by the user's browser. The scoped link uses Akvorado's v1 visualization URL format, verified with v2026.10.1.
 
 ## Use custom time ranges and saved views
 
-Open **Custom time range** on a device’s Akvorado tab and enter the start and end in UTC. The range can be 5 minutes to 7 days and must start within the last 8 days.
+Open **Custom time range** on a device’s Akvorado tab and enter the start and end in UTC. The range can be 5 minutes up to the configured `max_range_days` (default 7 days, configurable up to 90 days) and must start within the configured `retention_days` (default 8 days, configurable up to 365 days).
 
-Open **Saved views** and name the current investigation. A saved view keeps the selected port, filters, active section and rolling lookback. Select **Keep fixed UTC dates** to retain the current exact window. When those dates expire, the saved view opens using its saved rolling lookback. Views are private to your LibreNMS account and device.
+Open **Saved views** and name the current investigation. A saved view keeps the selected port, filters, active section and rolling lookback. Select **Keep fixed UTC dates** to retain the current exact window. When a saved fixed window falls outside the configured retention window, the plugin halts before querying Akvorado and displays an explicit **Historical investigation expired** panel with a one-click option to reopen using the saved rolling lookback. Views are private to your LibreNMS account and device.
 
 Saved views use LibreNMS’s existing user preferences table. Complete the normal LibreNMS database migrations so the preference value can hold the saved settings.
 
@@ -135,7 +135,7 @@ Download the CSV beside a conversations table, previous-period comparison, commu
 
 ## Find recurring traffic with the heatmap
 
-Open **Traffic heatmap** in a device’s Akvorado tab. Each row is a UTC date and each cell shows the average sampled L3 bitrate for a complete hour. Choose a device-wide or selected-port scope, or narrow a port to ingress or egress. Presets range from 24 hours to 28 days. Custom ranges and saved views also work with the heatmap.
+Open **Traffic heatmap** in a device’s Akvorado tab. Each row is a UTC date and each cell shows the average sampled L3 bitrate for a complete hour. Choose a device-wide or selected-port scope, or narrow a port to ingress or egress. Presets range from 24 hours up to the configured `heatmap_max_days` (default 28 days, configurable up to 180 days). Custom ranges and saved views also work with the heatmap.
 
 Hover over a cell to see its average and peak collector bucket. Select an active hour within the last eight days to open its traffic investigation. The grid distinguishes unavailable measurements from periods with no sampled traffic. Sample availability depends on Akvorado’s retained data.
 
