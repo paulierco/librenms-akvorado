@@ -263,6 +263,10 @@
         .akv-viz .akv-native-graph .akv-row {margin:0 0 4px}
         .akv-viz .akv-native-graph img {display:block;width:100%;height:auto;max-height:350px;object-fit:contain;background:var(--akv-graph-bg)}
         .akv-viz .akv-sankey-frame {overflow-x:auto; background:var(--akv-surface); border:1px solid var(--akv-info-border);border-radius:9px; margin-top:10px; padding:10px}
+        .akv-viz .akv-sankey-frame.akv-sankey-fullscreen { position:fixed;inset:0;z-index:9999;background:var(--akv-surface,#fff);padding:24px;margin:0;border-radius:0;overflow:auto;display:flex;flex-direction:column;justify-content:center }
+        .akv-viz .akv-sankey-frame.akv-sankey-fullscreen svg { max-height:85vh;width:100% }
+        .akv-viz .akv-cat-pills { display:flex;flex-wrap:wrap;gap:5px;margin-top:10px;padding-top:8px;border-top:1px solid var(--akv-border) }
+        .akv-viz .akv-cat-pill { display:inline-block;padding:2px 7px;border-radius:10px;font-size:10px;background:var(--akv-chip-bg);color:var(--akv-chip-ink);font-weight:600 }
         .akv-viz .akv-sankey-frame svg {width:100%;height:auto;min-width:690px;display:block}
         .akv-viz .akv-sankey-legend {font-size:12px;color:var(--akv-muted);padding-top:7px}
         .akv-viz .akv-sankey-controls {display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
@@ -451,7 +455,13 @@
                     @endif
                 </div>
             @endif
-            <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">Packet rate · latest completed</div><div class="akv-stat-value">{{ isset($panel['packets']['samples']) && count($panel['packets']['samples']) ? $fmt::packetRate((float)$panel['packets']['last']) : 'Unavailable' }}</div><div class="akv-card-sub">{{ !empty($panel['packets']['partialTailExcluded']) ? 'completed bucket only' : 'all returned buckets' }}</div></div>
+            @php
+                $pktProfile = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationPresets::packetSizeProfile(
+                    (float) ($panel['line']['avg'] ?? 0),
+                    (float) ($panel['packets']['avg'] ?? 0)
+                );
+            @endphp
+            <div class="akv-card akv-stat akv-section" data-akv-section="traffic"><div class="akv-stat-label">Packet rate · latest completed</div><div class="akv-stat-value">{{ isset($panel['packets']['samples']) && count($panel['packets']['samples']) ? $fmt::packetRate((float)$panel['packets']['last']) : 'Unavailable' }}</div><div class="akv-card-sub">@if($pktProfile['bytes'] !== null)Avg pkt: ~{{ number_format((float) $pktProfile['bytes'], 0) }} B · {{ $pktProfile['profile'] }}@else{{ !empty($panel['packets']['partialTailExcluded']) ? 'completed bucket only' : 'all returned buckets' }}@endif</div></div>
 
             <div class="akv-card akv-big akv-pad akv-section" data-akv-section="traffic">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
@@ -613,6 +623,16 @@
                     <div class="akv-donut-wrap" data-akv-donut><canvas aria-label="Ranked protocol and port split — click a slice to pop it out" role="img"></canvas></div>
                     <div class="akv-card-sub" style="text-align:center;margin:0 0 8px">Click a slice to pop it out and inspect its share</div>
                     <div data-akv-donut-legend></div>
+                    @php
+                        $appCats = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationPresets::applicationCategories($chartPayload['donut'] ?? []);
+                    @endphp
+                    @if(count($appCats) > 0)
+                        <div class="akv-cat-pills" title="Port-based application category estimate (not DPI)">
+                            @foreach(array_slice($appCats, 0, 5) as $cat)
+                                <span class="akv-cat-pill">{{ $cat['category'] }}: {{ number_format((float) $cat['share_pct'], 0) }}%</span>
+                            @endforeach
+                        </div>
+                    @endif
                 @else
                     <div class="akv-empty">Protocol and destination-port breakdown unavailable.</div>
                 @endif
@@ -835,9 +855,12 @@
                     @if($filteredPaths['rows'] === [])
                         <div class="akv-empty">None of the ranked paths match this filter.</div>
                     @else
-                    @if($csvParams !== null)
-                        <a class="btn btn-default btn-xs" href="{{ route('device.akvorado.csv', ['report' => 'map'] + $csvParams) }}">Download map CSV</a>
-                    @endif
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">
+                        @if($csvParams !== null)
+                            <a class="btn btn-default btn-xs" href="{{ route('device.akvorado.csv', ['report' => 'map'] + $csvParams) }}">Download map CSV</a>
+                        @endif
+                        <button type="button" class="btn btn-default btn-xs" data-akv-sankey-fullscreen><i class="fa fa-expand"></i> Full screen</button>
+                    </div>
                     <div class="akv-sankey-frame" data-akv-sankey><svg role="img" aria-label="Sankey diagram of observed network traffic" viewBox="0 0 1100 400"></svg></div>
                     <div class="akv-sankey-legend">
                         Hover over a ribbon for the average bitrate. Click a labeled IP (or matched interface) to narrow the investigation.
@@ -891,7 +914,36 @@
                 <div class="akv-info">Flow traffic may be sampled or observed more than once. Do not interpret flow estimates as wire-rate, packet loss, latency, or TCP retransmission measurements.</div>
             </div>
         </div>
-        <div class="akv-info"><strong>Interpretation:</strong> Charts are based on collected NetFlow/IPFIX/sFlow records; sampling and observation points can affect totals. InIf and OutIf identify exported flow directions, not guaranteed physical ingress/egress counters. Protocol/port mix is based on ranked data only, not deep packet inspection. SNMP discards and errors come from LibreNMS, not Akvorado; they cannot establish end-to-end packet loss or TCP retransmissions.</div>
+        <div class="akv-info">
+            <strong>Interpretation:</strong> Charts are based on collected NetFlow/IPFIX/sFlow records; sampling and observation points can affect totals. InIf and OutIf identify exported flow directions, not guaranteed physical ingress/egress counters. Protocol/port mix and application categories are based on ranked port data only, not deep packet inspection. SNMP discards and errors come from LibreNMS, not Akvorado; they cannot establish end-to-end packet loss or TCP retransmissions.
+            @php
+                $metaBits = [];
+                if (!empty($panel['queryMs'])) { $metaBits[] = 'Query: '.((int) $panel['queryMs']).' ms'; }
+                if (!empty($panel['generatedAt'])) { $metaBits[] = 'Updated: '.$panel['generatedAt']; }
+            @endphp
+            @if($metaBits !== [])
+                <span style="margin-left:6px;opacity:.85">({{ implode(' · ', $metaBits) }})</span>
+            @endif
+        </div>
+        <script>
+        (function(){
+            document.querySelectorAll('[data-akv-sankey-fullscreen]').forEach(function(btn){
+                if(btn.dataset.bound) return; btn.dataset.bound='1';
+                btn.addEventListener('click',function(){
+                    var frame=btn.parentElement && btn.parentElement.nextElementSibling;
+                    if(!frame || !frame.hasAttribute('data-akv-sankey')) return;
+                    var on=frame.classList.toggle('akv-sankey-fullscreen');
+                    btn.innerHTML=on?'<i class="fa fa-compress"></i> Exit full screen (Esc)':'<i class="fa fa-expand"></i> Full screen';
+                });
+            });
+            document.addEventListener('keydown',function(ev){
+                if(ev.key==='Escape'){
+                    document.querySelectorAll('.akv-sankey-fullscreen').forEach(function(f){ f.classList.remove('akv-sankey-fullscreen'); });
+                    document.querySelectorAll('[data-akv-sankey-fullscreen]').forEach(function(b){ b.innerHTML='<i class="fa fa-expand"></i> Full screen'; });
+                }
+            });
+        })();
+        </script>
         <script type="application/json" class="akv-chart-payload">@json($chartPayload)</script>
         @include('akvorado-flow::hooks.chart-script')
         @include('akvorado-flow::hooks.sankey-script')

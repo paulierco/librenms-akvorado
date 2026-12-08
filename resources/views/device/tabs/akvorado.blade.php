@@ -117,6 +117,26 @@
                         .akv-top-chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:10px; }
                         .akv-top-chip { display:inline-block; padding:4px 9px; border-radius:6px; font-size:12px; border:1px solid rgba(40,111,188,.35); background:rgba(40,111,188,.08); text-decoration:none!important; }
                     </style>
+                    @php
+                        $presets = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationPresets::forDevice(
+                            $data['dimensionOptions'] ?? [],
+                            $data['selectedPort'] !== null && count($data['panel']['lagMembers'] ?? []) > 0
+                        );
+                    @endphp
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:10px" data-akv-presets>
+                        <small class="text-muted" style="font-weight:600;margin-right:2px">Presets:</small>
+                        @foreach($presets as $preset)
+                            <a class="btn btn-default btn-xs"
+                               href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null]) + $preset['params']) }}"
+                               title="{{ $preset['description'] }}">
+                                {{ $preset['label'] }}
+                            </a>
+                        @endforeach
+                        <details style="display:inline-block;margin-left:auto" data-akv-recent-wrap hidden>
+                            <summary style="cursor:pointer;font-size:11px;color:#6c757d">Recent</summary>
+                            <div data-akv-recent-list style="position:absolute;z-index:20;background:#fff;border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:6px 10px;min-width:220px;box-shadow:0 4px 12px rgba(0,0,0,.12)"></div>
+                        </details>
+                    </div>
                     <form method="GET" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline akv-query-form">
                         <input type="hidden" name="section" value="{{ $data['viewSettings']['section'] }}" data-akv-current-section>
                         <input type="hidden" name="period" value="{{ $data['period'] }}">
@@ -464,6 +484,27 @@
                                 },260);
                             });
                         }
+                        try {
+                            var recKey='akv_recent_devices_v1';
+                            var recList=JSON.parse(localStorage.getItem(recKey)||'[]');
+                            if(!Array.isArray(recList)) recList=[];
+                            var curItem={label:{{ json_encode((string) ($device->hostname . ($data['selectedPort'] ? ' · ' . $data['selectedPort']->ifName : ''))) }}, url:window.location.pathname+window.location.search};
+                            recList=recList.filter(function(x){return x && x.url!==curItem.url;});
+                            recList.unshift(curItem);
+                            recList=recList.slice(0,8);
+                            localStorage.setItem(recKey,JSON.stringify(recList));
+                            var wrap=document.querySelector('[data-akv-recent-wrap]');
+                            var host=document.querySelector('[data-akv-recent-list]');
+                            if(wrap && host && recList.length>1){
+                                wrap.hidden=false;
+                                recList.slice(1).forEach(function(it){
+                                    var a=document.createElement('a');
+                                    a.href=it.url; a.textContent=it.label;
+                                    a.style.display='block'; a.style.fontSize='12px'; a.style.padding='3px 0';
+                                    host.appendChild(a);
+                                });
+                            }
+                        } catch(e){}
                     })();
                     </script>
                     @endif

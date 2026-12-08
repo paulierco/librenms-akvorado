@@ -261,11 +261,13 @@ final class AkvoradoTab implements DeviceTab
             || ($sankeyView === 'countries' && (! isset($dimensions['SrcCountry']) || ! isset($dimensions['DstCountry'])))) {
             $sankeyView = 'ports';
         }
+        $t0 = microtime(true);
         $panel = $traffic->panel(
             $device, $port, $minutes, $metric, $dimension, $focus, $bounds, $showSankey ? $sankeyView : null,
             $port !== null && $request->query('lag_members') === '1', $request->query('compare') === 'previous',
             $csvReport, $limitType
         );
+        $panel['queryMs'] = (int) round((microtime(true) - $t0) * 1000);
         if ($showSankey) {
             // Only authorized, visible ports may be targets of Sankey click-through.
             // Ignore ambiguous ifNames; never pick a random port from a stack.
