@@ -8,6 +8,8 @@
         + (($limitType ?? 'avg') !== 'avg' ? ['limit_type' => $limitType] : [])
         + (!empty($locationId) ? ['location_id' => $locationId] : [])
         + (!empty($groupId) ? ['group_id' => $groupId] : [])
+        + (!empty($os) ? ['os' => $os] : [])
+        + (!empty($role) ? ['role' => $role] : [])
         + $focus;
     $globalUrl = static function (array $change) use ($baseParams): string {
         $q = array_merge($baseParams, $change);
@@ -77,6 +79,7 @@
                 @endif
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
                 <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
                 <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
             </div>
@@ -138,6 +141,28 @@
                         </select>
                     </div>
                 @endif
+                @if(!empty($osOptions))
+                    <div class="form-group">
+                        <label for="akv-g-os" style="display:block;font-size:11px">OS</label>
+                        <select id="akv-g-os" name="os" class="form-control input-sm" style="max-width:140px">
+                            <option value="">All OS</option>
+                            @foreach($osOptions as $osVal => $osLabel)
+                                <option value="{{ $osVal }}" @selected(($os ?? '') === $osVal)>{{ $osLabel }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
+                @if(!empty($roleOptions))
+                    <div class="form-group">
+                        <label for="akv-g-role" style="display:block;font-size:11px">Device role</label>
+                        <select id="akv-g-role" name="role" class="form-control input-sm" style="max-width:140px">
+                            <option value="">All roles</option>
+                            @foreach($roleOptions as $rVal => $rLabel)
+                                <option value="{{ $rVal }}" @selected(($role ?? '') === $rVal)>{{ $rLabel }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
                 <div class="form-group">
                     <label for="akv-g-host" style="display:block;font-size:11px">Host / CIDR</label>
                     <input id="akv-g-host" name="host" maxlength="49" value="{{ $focus['host'] ?? '' }}" placeholder="Any host" class="form-control input-sm" style="width:150px">
@@ -157,7 +182,7 @@
                     </label>
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">Apply</button>
-                @if(count($focus) > 0 || !empty($locationId) || !empty($groupId))
+                @if(count($focus) > 0 || !empty($locationId) || !empty($groupId) || !empty($os) || !empty($role))
                     <a href="{{ route('akvorado.global', ['period' => $period, 'metric' => $metric, 'dimension' => $dimension]) }}" class="btn btn-default btn-sm">Reset filters</a>
                 @endif
             </form>

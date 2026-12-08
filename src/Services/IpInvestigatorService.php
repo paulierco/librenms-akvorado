@@ -214,7 +214,9 @@ final class IpInvestigatorService
         int $minutes,
         string $metric = 'l3bps',
         ?int $locationId = null,
-        ?int $groupId = null
+        ?int $groupId = null,
+        ?string $os = null,
+        ?string $role = null
     ): array {
         $minutes = FlowQuery::window($minutes);
         $metric = in_array($metric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $metric : 'l3bps';
@@ -225,7 +227,7 @@ final class IpInvestigatorService
         // 2. Determine authorized exporters in scope.
         $mapped = [];
         $deviceQuery = Device::query()->hasAccess($viewer);
-        DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId);
+        DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
         $devices = $deviceQuery
             ->orderBy('hostname')
             ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id']);

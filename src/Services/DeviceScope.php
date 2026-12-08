@@ -34,13 +34,32 @@ final class DeviceScope
         return null;
     }
 
+    /** Parse an optional OS or device role slug from a query string parameter. */
+    public static function parseSlug(mixed $raw): ?string
+    {
+        if (! is_string($raw)) {
+            return null;
+        }
+        $trimmed = trim($raw);
+        if ($trimmed === '' || preg_match('/\A[a-zA-Z0-9._-]{1,64}\z/', $trimmed) !== 1) {
+            return null;
+        }
+
+        return $trimmed;
+    }
+
     /**
-     * Apply optional location and device group filters to an authorized Device query.
+     * Apply optional location, device group, OS, and device role filters to an authorized Device query.
      *
      * @param Builder<Device> $query
      */
-    public static function applyToDeviceQuery(Builder $query, ?int $locationId, ?int $groupId): void
-    {
+    public static function applyToDeviceQuery(
+        Builder $query,
+        ?int $locationId,
+        ?int $groupId,
+        ?string $os = null,
+        ?string $role = null
+    ): void {
         if ($locationId !== null && $locationId > 0) {
             $query->where('location_id', $locationId);
         }
@@ -48,6 +67,78 @@ final class DeviceScope
             $query->whereHas('groups', static function ($q) use ($groupId): void {
                 $q->where('device_groups.id', $groupId);
             });
+        }
+        if ($os !== null && $os !== '') {
+            $query->where('os', $os);
+        }
+        if ($role !== null && $role !== '') {
+            $query->where('type', $role);
+        }
+    }
+
+    /**
+     * List distinct operating systems among devices accessible to the viewer.
+     *
+     * @return array<string,string> [os => label]
+     */
+    public static function osForUser(?User $viewer): array
+    {
+        if ($viewer === null || ! class_exists(Device::class)) {
+            return [];
+        }
+        try {
+            $values = Device::query()
+                ->hasAccess($viewer)
+                ->whereNotNull('os')
+                ->where('os', '!=', '')
+                ->distinct()
+                ->orderBy('os')
+                ->pluck('os')
+                ->all();
+            $out = [];
+            foreach ($values as $v) {
+                $slug = self::parseSlug(is_scalar($v) ? (string) $v : null);
+                if ($slug !== null) {
+                    $out[$slug] = $slug;
+                }
+            }
+
+            return $out;
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * List distinct device roles (`devices.type`) among devices accessible to the viewer.
+     *
+     * @return array<string,string> [role => label]
+     */
+    public static function rolesForUser(?User $viewer): array
+    {
+        if ($viewer === null || ! class_exists(Device::class)) {
+            return [];
+        }
+        try {
+            $values = Device::query()
+                ->hasAccess($viewer)
+                ->whereNotNull('type')
+                ->where('type', '!=', '')
+                ->distinct()
+                ->orderBy('type')
+                ->pluck('type')
+                ->all();
+            $out = [];
+            foreach ($values as $v) {
+                $slug = self::parseSlug(is_scalar($v) ? (string) $v : null);
+                if ($slug !== null) {
+                    $out[$slug] = ucfirst(str_replace(['_', '-'], ' ', $slug));
+                }
+            }
+
+            return $out;
+        } catch (\Throwable) {
+            return [];
         }
     }
 

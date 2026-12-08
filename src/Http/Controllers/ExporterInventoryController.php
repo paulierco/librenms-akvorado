@@ -34,17 +34,27 @@ final class ExporterInventoryController
         $observedOnly = $request->query('observed') === '1';
         $locationId = DeviceScope::parseId($request->query('location_id'));
         $groupId = DeviceScope::parseId($request->query('group_id'));
+        $os = DeviceScope::parseSlug($request->query('os'));
+        $role = DeviceScope::parseSlug($request->query('role'));
         $locations = DeviceScope::locationsForUser($request->user());
         $groups = DeviceScope::groupsForUser($request->user());
+        $osOptions = DeviceScope::osForUser($request->user());
+        $roleOptions = DeviceScope::rolesForUser($request->user());
         if ($locationId !== null && ! isset($locations[$locationId])) {
             $locationId = null;
         }
         if ($groupId !== null && ! isset($groups[$groupId])) {
             $groupId = null;
         }
+        if ($os !== null && ! isset($osOptions[$os])) {
+            $os = null;
+        }
+        if ($role !== null && ! isset($roleOptions[$role])) {
+            $role = null;
+        }
 
         $query = Device::query()->hasAccess($request->user());
-        DeviceScope::applyToDeviceQuery($query, $locationId, $groupId);
+        DeviceScope::applyToDeviceQuery($query, $locationId, $groupId, $os, $role);
         if ($search !== '') {
             // Literal substring matching across hostname, display, and sysName (never user LIKE wildcards).
             $term = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
@@ -105,8 +115,12 @@ final class ExporterInventoryController
             'observedOnly' => $observedOnly,
             'locationId' => $locationId,
             'groupId' => $groupId,
+            'os' => $os,
+            'role' => $role,
             'locations' => $locations,
             'groups' => $groups,
+            'osOptions' => $osOptions,
+            'roleOptions' => $roleOptions,
             'truncated' => $truncated,
             'available' => $known['ok'],
             'notice' => $known['message'],

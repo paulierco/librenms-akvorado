@@ -33,13 +33,23 @@ final class IpInvestigatorController
 
         $locationId = DeviceScope::parseId($request->query('location_id'));
         $groupId = DeviceScope::parseId($request->query('group_id'));
+        $os = DeviceScope::parseSlug($request->query('os'));
+        $role = DeviceScope::parseSlug($request->query('role'));
         $locations = DeviceScope::locationsForUser($request->user());
         $groups = DeviceScope::groupsForUser($request->user());
+        $osOptions = DeviceScope::osForUser($request->user());
+        $roleOptions = DeviceScope::rolesForUser($request->user());
         if ($locationId !== null && ! isset($locations[$locationId])) {
             $locationId = null;
         }
         if ($groupId !== null && ! isset($groups[$groupId])) {
             $groupId = null;
+        }
+        if ($os !== null && ! isset($osOptions[$os])) {
+            $os = null;
+        }
+        if ($role !== null && ! isset($roleOptions[$role])) {
+            $role = null;
         }
 
         $rawTarget = is_string($request->query('target')) ? trim($request->query('target')) : '';
@@ -49,7 +59,7 @@ final class IpInvestigatorController
         if ($rawTarget !== '') {
             try {
                 $parsed = IpInvestigatorService::parseTarget($rawTarget);
-                $result = $service->investigate($request->user(), $parsed, $minutes, $metric, $locationId, $groupId);
+                $result = $service->investigate($request->user(), $parsed, $minutes, $metric, $locationId, $groupId, $os, $role);
             } catch (InvalidArgumentException $e) {
                 $targetError = $e->getMessage();
             }
@@ -63,8 +73,12 @@ final class IpInvestigatorController
             'metric' => $metric,
             'locationId' => $locationId,
             'groupId' => $groupId,
+            'os' => $os,
+            'role' => $role,
             'locations' => $locations,
             'groups' => $groups,
+            'osOptions' => $osOptions,
+            'roleOptions' => $roleOptions,
         ]);
     }
 }

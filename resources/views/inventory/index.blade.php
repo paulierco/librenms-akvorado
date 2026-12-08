@@ -6,6 +6,7 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong>Akvorado — Exporter inventory</strong>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
                 <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
                 <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Network top talkers</a>
             </div>
@@ -37,6 +38,24 @@
                         <option value="">All groups</option>
                         @foreach($groups as $grpId => $grpName)
                             <option value="{{ $grpId }}" @selected((int) ($groupId ?? 0) === (int) $grpId)>{{ $grpName }}</option>
+                        @endforeach
+                    </select>
+                @endif
+                @if(!empty($osOptions))
+                    <label class="sr-only" for="akv-inv-os">OS</label>
+                    <select id="akv-inv-os" class="form-control" name="os" style="max-width:150px">
+                        <option value="">All OS</option>
+                        @foreach($osOptions as $osVal => $osLabel)
+                            <option value="{{ $osVal }}" @selected(($os ?? '') === $osVal)>{{ $osLabel }}</option>
+                        @endforeach
+                    </select>
+                @endif
+                @if(!empty($roleOptions))
+                    <label class="sr-only" for="akv-inv-role">Device role</label>
+                    <select id="akv-inv-role" class="form-control" name="role" style="max-width:150px">
+                        <option value="">All roles</option>
+                        @foreach($roleOptions as $rVal => $rLabel)
+                            <option value="{{ $rVal }}" @selected(($role ?? '') === $rVal)>{{ $rLabel }}</option>
                         @endforeach
                     </select>
                 @endif
@@ -96,7 +115,7 @@
                     @endforelse
                 </tbody>
             </table></div>
-            <div>{{ $devices->appends(array_filter(['q' => $search, 'sort' => $sort ?? 'hostname', 'observed' => !empty($observedOnly) ? '1' : null, 'location_id' => $locationId ?? null, 'group_id' => $groupId ?? null]))->links() }}</div>
+            <div>{{ $devices->appends(array_filter(['q' => $search, 'sort' => $sort ?? 'hostname', 'observed' => !empty($observedOnly) ? '1' : null, 'location_id' => $locationId ?? null, 'group_id' => $groupId ?? null, 'os' => $os ?? null, 'role' => $role ?? null]))->links() }}</div>
             <div class="alert alert-info" style="margin-top:14px">
                 "Sending flows now" comes from a single cached address probe over the last {{ $observedMinutes }} minutes, not from per-device traffic queries, so it answers <em>is this exporter address being received</em> rather than <em>how much traffic it sent</em>. For volumes, filters and conversations, open a device's Akvorado tab.
                 For setup guidance, see <a target="_blank" rel="noopener noreferrer" href="https://demo.akvorado.net/docs/exporters">Akvorado exporter documentation</a>

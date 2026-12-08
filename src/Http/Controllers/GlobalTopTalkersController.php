@@ -50,16 +50,26 @@ final class GlobalTopTalkersController
 
         $locationId = DeviceScope::parseId($request->query('location_id'));
         $groupId = DeviceScope::parseId($request->query('group_id'));
+        $os = DeviceScope::parseSlug($request->query('os'));
+        $role = DeviceScope::parseSlug($request->query('role'));
         $locations = DeviceScope::locationsForUser($request->user());
         $groups = DeviceScope::groupsForUser($request->user());
+        $osOptions = DeviceScope::osForUser($request->user());
+        $roleOptions = DeviceScope::rolesForUser($request->user());
         if ($locationId !== null && ! isset($locations[$locationId])) {
             $locationId = null;
         }
         if ($groupId !== null && ! isset($groups[$groupId])) {
             $groupId = null;
         }
+        if ($os !== null && ! isset($osOptions[$os])) {
+            $os = null;
+        }
+        if ($role !== null && ! isset($roleOptions[$role])) {
+            $role = null;
+        }
 
-        $summary = $service->summary($request->user(), $minutes, $metric, $dimension, $focus, $limitType, $locationId, $groupId);
+        $summary = $service->summary($request->user(), $minutes, $metric, $dimension, $focus, $limitType, $locationId, $groupId, $os, $role);
 
         return view('akvorado-flow::global.index', [
             'summary' => $summary,
@@ -72,8 +82,12 @@ final class GlobalTopTalkersController
             'filterLabels' => $allowedFocus,
             'locationId' => $locationId,
             'groupId' => $groupId,
+            'os' => $os,
+            'role' => $role,
             'locations' => $locations,
             'groups' => $groups,
+            'osOptions' => $osOptions,
+            'roleOptions' => $roleOptions,
         ]);
     }
 }

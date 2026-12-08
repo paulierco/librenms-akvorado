@@ -10,6 +10,8 @@
         'metric' => $metric,
         'location_id' => $locationId,
         'group_id' => $groupId,
+        'os' => $os ?? null,
+        'role' => $role ?? null,
     ], static fn ($v): bool => $v !== null && $v !== '');
     $invUrl = static function (array $change) use ($baseParams): string {
         $q = array_merge($baseParams, $change);
@@ -85,6 +87,7 @@
                 @endif
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
                 <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Top talkers</a>
                 <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
             </div>
@@ -136,8 +139,30 @@
                         </select>
                     </div>
                 @endif
+                @if(!empty($osOptions))
+                    <div class="form-group">
+                        <label for="akv-inv-os" style="display:block;font-size:11px">OS</label>
+                        <select id="akv-inv-os" name="os" class="form-control input-sm" style="max-width:140px">
+                            <option value="">All OS</option>
+                            @foreach($osOptions as $osVal => $osLabel)
+                                <option value="{{ $osVal }}" @selected(($os ?? '') === $osVal)>{{ $osLabel }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
+                @if(!empty($roleOptions))
+                    <div class="form-group">
+                        <label for="akv-inv-role" style="display:block;font-size:11px">Device role</label>
+                        <select id="akv-inv-role" name="role" class="form-control input-sm" style="max-width:140px">
+                            <option value="">All roles</option>
+                            @foreach($roleOptions as $rVal => $rLabel)
+                                <option value="{{ $rVal }}" @selected(($role ?? '') === $rVal)>{{ $rLabel }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
                 <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-search"></i> Investigate</button>
-                @if($rawTarget !== '' || !empty($locationId) || !empty($groupId))
+                @if($rawTarget !== '' || !empty($locationId) || !empty($groupId) || !empty($os) || !empty($role))
                     <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-sm">Clear</a>
                 @endif
             </form>
