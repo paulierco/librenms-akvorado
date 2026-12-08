@@ -63,4 +63,21 @@ foreach ([
     okApi(in_array($name, $toolNames, true), "MCP tool {$name} present in docs/mcp-tools.json");
 }
 
+// 4. Verify every AkvoradoClient method called across src/ actually exists on AkvoradoClient.
+require_once __DIR__.'/../src/Services/FlowFormatter.php';
+require_once __DIR__.'/../src/Services/AkvoradoClient.php';
+$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(__DIR__.'/../src'));
+foreach ($it as $file) {
+    if (! $file->isFile() || $file->getExtension() !== 'php') {
+        continue;
+    }
+    $src = (string) file_get_contents($file->getPathname());
+    if (preg_match_all('/\$(?:this->)?client->([a-zA-Z0-9_]+)\s*\(/', $src, $m)) {
+        foreach (array_unique($m[1]) as $method) {
+            okApi(method_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient::class, $method),
+                "AkvoradoClient::{$method}() exists (called in {$file->getFilename()})");
+        }
+    }
+}
+
 echo "All v0.24.0 REST API v1 and MCP tests passed.\n";

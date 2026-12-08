@@ -57,9 +57,26 @@ final class AkvoradoClient
         return $this->consoleConfiguration()['dimensions'];
     }
 
+    /** @return list<string> */
+    public function advertisedDimensions(): array
+    {
+        return $this->investigationDimensions();
+    }
+
     public function dimensionsLimit(): int
     {
         return $this->consoleConfiguration()['dimensionsLimit'];
+    }
+
+    /** Return the newest ingested flow unix timestamp (UTC seconds), or null if unavailable. */
+    public function flowLastTimestamp(): ?int
+    {
+        $info = $this->latestFlowInfo();
+        if (empty($info['ok']) || empty($info['timestamp'])) {
+            return null;
+        }
+
+        return FlowFormatter::unixTime($info['timestamp']);
     }
 
     /**
