@@ -236,14 +236,14 @@ final class LagAnalysisService
                             'endpoint' => 'graph/line',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => FlowQuery::filter($exporterIp, $lagIfName, []),
+                                'filter' => FlowQuery::filter($exporterIp, $lagIfName, 'both', []),
                                 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                             ],
                         ];
                     }
                     foreach ($discovered as $m) {
                         $mName = $m['ifName'];
-                        $mFilter = FlowQuery::filter($exporterIp, $mName, []);
+                        $mFilter = FlowQuery::filter($exporterIp, $mName, 'both', []);
                         $requests['m_line_'.$mName] = [
                             'endpoint' => 'graph/line',
                             'payload' => [

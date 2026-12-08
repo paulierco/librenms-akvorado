@@ -225,7 +225,7 @@ final class AnomalyDetectionService
         }
         $exporterIp = (string) $resolved['ip'];
         $ifName = ($port !== null && is_string($port->ifName) && trim($port->ifName) !== '') ? trim($port->ifName) : null;
-        $baseFilter = FlowQuery::filter($exporterIp, $ifName, []);
+        $baseFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
 
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         // Align to complete hours so baseline and observed hourly slots align cleanly.

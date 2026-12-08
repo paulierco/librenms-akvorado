@@ -233,8 +233,8 @@ final class SpikeInvestigationService
         $prevStartIso = $prevStartDt->format('Y-m-d\TH:i:s\Z');
         $prevEndIso = $prevEndDt->format('Y-m-d\TH:i:s\Z');
 
-        $portFilter = FlowQuery::filter($exporterIp, $ifName, []);
-        $exporterFilter = FlowQuery::filter($exporterIp, null, []);
+        $portFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
+        $exporterFilter = FlowQuery::filter($exporterIp, null, 'both', []);
         $unkFilter = $exporterFilter.' AND InIfName = ""';
 
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
