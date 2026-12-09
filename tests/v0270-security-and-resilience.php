@@ -116,4 +116,34 @@ must($ctx['device_id'] === 1234 && $ctx['port_id'] === 5678 && $ctx['source_ip']
 $links = InvestigationContext::crossPluginLinks($ctx, ['nautobot', 'mtr', 'webssh', 'semaphore']);
 must(count($links) === 5 && str_contains($links[0]['url'], 'source_ip=10.20.30.40'), '4.4: Generates cross-plugin links for Graylog, Nautobot, MTR, WebSSH, Semaphore with shared context');
 
+// Static audit: every app(SomeClass::class) call in src/ must resolve to an existing plugin class file
+$srcRoot = realpath(__DIR__.'/../src');
+$rii = new RecursiveIteratorIterator(new RecursiveDirectoryIterator((string) $srcRoot));
+foreach ($rii as $file) {
+    if (! $file->isFile() || $file->getExtension() !== 'php') {
+        continue;
+    }
+    $code = (string) file_get_contents($file->getPathname());
+    $ns = preg_match('/^namespace\s+([^;]+);/m', $code, $nm) ? trim($nm[1]) : '';
+    $imports = [];
+    if (preg_match_all('/^use\s+([^;\s]+)(?:\s+as\s+([^;\s]+))?;/m', $code, $um, PREG_SET_ORDER)) {
+        foreach ($um as $m) {
+            $fqcn = ltrim($m[1], '\\');
+            $alias = isset($m[2]) && $m[2] !== '' ? $m[2] : basename(str_replace('\\', '/', $fqcn));
+            $imports[$alias] = $fqcn;
+        }
+    }
+    if (preg_match_all('/\bapp\(\s*([A-Za-z0-9_\\\\]+)::class\s*\)/', $code, $am)) {
+        foreach ($am[1] as $ref) {
+            $fqcn = str_starts_with($ref, '\\')
+                ? ltrim($ref, '\\')
+                : ($imports[$ref] ?? ($ns !== '' ? $ns.'\\'.$ref : $ref));
+            if (str_starts_with($fqcn, 'LibreNMS\\Plugins\\AkvoradoFlow\\')) {
+                $rel = str_replace('\\', '/', substr($fqcn, strlen('LibreNMS\\Plugins\\AkvoradoFlow\\'))).'.php';
+                must(is_file($srcRoot.'/'.$rel), 'app('.$ref.'::class) in '.basename($file->getPathname()).' resolves to src/'.$rel);
+            }
+        }
+    }
+}
+
 echo "ALL v0.27.0 SECURITY, RESILIENCE, BUM, QOS & CONTEXT TESTS PASSED\n";
