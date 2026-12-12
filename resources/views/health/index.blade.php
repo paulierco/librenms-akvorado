@@ -158,6 +158,19 @@
                 @endif
             </form>
 
+            @if(!empty($health['coverage']))
+                @php $cov = $health['coverage']; @endphp
+                <div class="alert alert-info" style="font-size:12px;margin-bottom:14px">
+                    <strong>Fleet Coverage:</strong>
+                    Expected: <strong>{{ $cov['expectedExporters'] }}</strong> ·
+                    Active: <strong>{{ $cov['activeExporters'] }}</strong> ·
+                    Silent: <strong>{{ $cov['silentExporters'] }}</strong> ·
+                    Unknown interface mappings: <strong>{{ $cov['unknownMappingCount'] }}</strong> ·
+                    Flow/SNMP disagreement (sampling ratio check): <strong>{{ $cov['disagreementCount'] }}</strong> ·
+                    Last successful collection: <strong>{{ $cov['lastSuccessfulCollectionLabel'] }}</strong>
+                </div>
+            @endif
+
             <div class="table-responsive"><table class="akv-hlth-table">
                 <thead>
                     <tr>

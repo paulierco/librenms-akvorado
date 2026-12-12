@@ -15,6 +15,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\BroadcastMulticastService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\CapacityForecastService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowDiagnostics;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
+use LibreNMS\Plugins\AkvoradoFlow\Services\IncidentTimelineService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationView;
 use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LagAnalysisService;
@@ -135,6 +136,16 @@ final class AkvoradoTab implements DeviceTab
         if ($section === 'lag-analysis' && $port !== null) {
             return [
                 'lagAnalysis' => app(LagAnalysisService::class)->forPort($device, $port, $minutes, $request->user(), $bounds),
+                'exporterReady' => false,
+                'selectedPort' => $port,
+                'period' => $minutes,
+                'bounds' => $bounds,
+            ];
+        }
+
+        if ($section === 'timeline') {
+            return [
+                'timeline' => app(IncidentTimelineService::class)->forDevice($device, $port, $minutes, $bounds),
                 'exporterReady' => false,
                 'selectedPort' => $port,
                 'period' => $minutes,

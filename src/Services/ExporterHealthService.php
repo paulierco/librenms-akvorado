@@ -200,6 +200,32 @@ final class ExporterHealthService
         ];
     }
 
+    /**
+     * Detect significant Flow vs. SNMP bitrate disagreement (e.g. sampling ratio mismatch
+     * or missing exporter interfaces) when traffic is above 1 Mbps.
+     *
+     * @return array{disagreement:bool,ratio:?float,label:string}
+     */
+    public static function computeFlowSnmpDisagreement(float $flowBps, float $snmpBps): array
+    {
+        if ($snmpBps < 1_000_000.0 && $flowBps < 1_000_000.0) {
+            return ['disagreement' => false, 'ratio' => null, 'label' => 'Low traffic'];
+        }
+        if ($snmpBps <= 0.0 || $flowBps <= 0.0) {
+            return ['disagreement' => true, 'ratio' => null, 'label' => 'One-sided telemetry'];
+        }
+        $ratio = round($flowBps / $snmpBps, 2);
+        if ($ratio < 0.35 || $ratio > 2.5) {
+            return [
+                'disagreement' => true,
+                'ratio' => $ratio,
+                'label' => sprintf('%.2f× Flow/SNMP (check sampling ratio)', $ratio),
+            ];
+        }
+
+        return ['disagreement' => false, 'ratio' => $ratio, 'label' => sprintf('%.2f× Flow/SNMP', $ratio)];
+    }
+
     /** Format an age in seconds as a concise human string (e.g. "3 sec ago", "4 min ago"). */
     public static function formatAge(?int $seconds): string
     {
@@ -386,6 +412,8 @@ final class ExporterHealthService
 
             $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
 
+            $disagreement = self::computeFlowSnmpDisagreement($bitrateBps, $snmpBps);
+
             $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
             $rows[] = [
                 'device_id' => (int) $device->device_id,
@@ -402,6 +430,9 @@ final class ExporterHealthService
                 'flow_rate_fps' => $flowRateFps,
                 'unknown_ingress_pct' => $unknownPct,
                 'snmp_bps' => $snmpBps,
+                'flow_snmp_ratio' => $disagreement['ratio'],
+                'flow_snmp_disagreement' => $disagreement['disagreement'],
+                'flow_snmp_label' => $disagreement['label'],
             ];
         }
 
@@ -417,6 +448,31 @@ final class ExporterHealthService
         $healthyPct = $eligibleForScore > 0
             ? round(100.0 * $counts['healthy'] / $eligibleForScore, 1)
             : ($totalEvaluated > 0 ? 100.0 : 0.0);
+
+        $unknownMappingCount = 0;
+        $disagreementCount = 0;
+        $freshestAge = null;
+        foreach ($rows as $r) {
+            if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn) {
+                $unknownMappingCount++;
+            }
+            if (! empty($r['flow_snmp_disagreement']) && $r['status'] !== 'device_down' && $r['status'] !== 'idle') {
+                $disagreementCount++;
+            }
+            if ($r['age_seconds'] !== null && ($freshestAge === null || $r['age_seconds'] < $freshestAge)) {
+                $freshestAge = $r['age_seconds'];
+            }
+        }
+
+        $coverage = [
+            'expectedExporters' => $totalEvaluated,
+            'activeExporters' => $counts['healthy'] + $counts['delayed'],
+            'silentExporters' => $counts['no_flows'],
+            'unknownMappingCount' => $unknownMappingCount,
+            'disagreementCount' => $disagreementCount,
+            'lastSuccessfulCollectionAge' => $freshestAge,
+            'lastSuccessfulCollectionLabel' => self::formatAge($freshestAge),
+        ];
 
         $overallSeverity = 0;
         if (! $collectorReachable || ($collectorLag !== null && $collectorLag > 600) || $counts['no_flows'] > 0) {
@@ -434,6 +490,7 @@ final class ExporterHealthService
             'eligibleForScore' => $eligibleForScore,
             'healthyPct' => $healthyPct,
             'counts' => $counts,
+            'coverage' => $coverage,
             'overallSeverity' => $overallSeverity,
             'rows' => $rows,
             'generatedAt' => $now->format('Y-m-d H:i:s').' UTC',
