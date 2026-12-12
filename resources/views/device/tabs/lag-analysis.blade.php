@@ -52,15 +52,33 @@
                 </small>
             @endif
         </div>
-        @if(!empty($lag['lagAlias']))
-            <small class="text-muted">{{ $lag['lagAlias'] }}</small>
-        @endif
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            @if(!empty($lag['lagAlias']))
+                <small class="text-muted">{{ $lag['lagAlias'] }}</small>
+            @endif
+            @if(!empty($lag['snmpSourceLabel']))
+                <span class="label {{ !empty($lag['isHistorical']) ? 'label-info' : 'label-default' }}">{{ $lag['snmpSourceLabel'] }}</span>
+            @endif
+            @if(($n1['confidence'] ?? 'high') === 'reduced')
+                <span class="label label-warning" title="{{ $n1['confidenceNote'] ?? '' }}">Reduced confidence</span>
+            @endif
+        </div>
     </div>
 
     <div class="panel-body">
         @if(empty($lag['ok']))
             <div class="alert alert-warning">{{ $lag['message'] ?? 'LAG analysis unavailable.' }}</div>
         @else
+            @if(!empty($lag['historicalWarning']))
+                <div class="alert alert-warning" style="margin-bottom:12px">
+                    <i class="fa fa-history"></i> {{ $lag['historicalWarning'] }}
+                </div>
+            @endif
+            @if(($n1['confidence'] ?? 'high') === 'reduced' && !empty($n1['confidenceNote']))
+                <div class="alert alert-warning" style="margin-bottom:12px">
+                    <i class="fa fa-question-circle"></i> <strong>Reduced failover confidence:</strong> {{ $n1['confidenceNote'] }}
+                </div>
+            @endif
             <div class="akv-lag-kpis">
                 <div class="akv-lag-kpi">
                     <div class="akv-lag-kpi-lbl">Imbalance score</div>
@@ -68,15 +86,21 @@
                     <div class="akv-lag-kpi-sub">Peak / avg ratio: {{ number_format((float) $imbalance['maxToAvgRatio'], 2) }}×</div>
                 </div>
                 <div class="akv-lag-kpi">
-                    <div class="akv-lag-kpi-lbl">N−1 failover capacity</div>
+                    <div class="akv-lag-kpi-lbl">N−1 failover capacity (theoretical)</div>
                     <div class="akv-lag-kpi-val {{ $n1['status'] === 'oversubscribed' ? 'crit' : ($n1['status'] === 'tight' ? 'warn' : 'ok') }}">
                         {{ $n1['nMinusOneCapacityBps'] > 0 ? $fmt::bitrate((float) $n1['nMinusOneCapacityBps']) : '—' }}
                     </div>
                     <div class="akv-lag-kpi-sub">
                         @if($n1['postFailureUtilPct'] !== null)
-                            Post-failure load: {{ number_format((float) $n1['postFailureUtilPct'], 1) }}% ({{ $n1['status'] }})
+                            Worst dir ({{ $n1['worstDirection'] ?? 'ingress' }}): <strong>{{ number_format((float) $n1['postFailureUtilPct'], 1) }}%</strong> ({{ $n1['status'] }})
+                            @if(!empty($n1['worstCaseFailedMember']))
+                                · losing <code>{{ $n1['worstCaseFailedMember'] }}</code>
+                            @endif
+                            @if(isset($n1['postFailureInUtilPct'], $n1['postFailureOutUtilPct']))
+                                <br>In: {{ number_format((float) $n1['postFailureInUtilPct'], 1) }}% · Out: {{ number_format((float) $n1['postFailureOutUtilPct'], 1) }}%
+                            @endif
                         @else
-                            Need ≥2 active members
+                            Need ≥2 confirmed-UP members
                         @endif
                     </div>
                 </div>
@@ -103,7 +127,11 @@
                 <div class="akv-lag-row">
                     <div>
                         <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $m['port_id'], 'period' => $data['period'] ?? 60]) }}"><strong>{{ $m['ifName'] }}</strong></a>
-                        @unless($m['up'])<span class="label label-danger" style="font-size:9px">DOWN</span>@endunless
+                        @if(($m['oper_status'] ?? ($m['up'] ? 'up' : 'down')) === 'down')
+                            <span class="label label-danger" style="font-size:9px">DOWN</span>
+                        @elseif(($m['oper_status'] ?? 'up') === 'unknown')
+                            <span class="label label-warning" style="font-size:9px" title="Unverified capacity — excluded from confirmed N-1 failover">UNKNOWN</span>
+                        @endif
                     </div>
                     <div class="akv-lag-bar"><span class="{{ $m['saturated'] ? 'sat' : '' }}" style="width:{{ $m['rate_bps'] > 0 ? max(2, $barPct) : 0 }}%"></span></div>
                     <div style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">{{ $fmt::bitrate((float) $m['rate_bps']) }}</div>
@@ -112,6 +140,10 @@
                     </div>
                 </div>
             @endforeach
+
+            @if(!empty($n1['redistributionNote']))
+                <p class="text-muted" style="font-size:11px;margin:10px 0 0"><i class="fa fa-info-circle"></i> {{ $n1['redistributionNote'] }}</p>
+            @endif
 
             @if(!empty($lag['memberHealth']['flags']))
                 <div class="alert alert-warning" style="margin-top:12px;margin-bottom:0">

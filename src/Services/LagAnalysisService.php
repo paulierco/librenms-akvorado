@@ -9,16 +9,24 @@ use App\Models\Port;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use LibreNMS\Data\Source\DataSeries;
+use LibreNMS\Data\Source\RrdSeriesReader;
 
 /**
  * Advanced LAG Load Distribution & Imbalance Analysis.
  *
- * Combines LibreNMS IF-MIB member discovery & SNMP rates with Akvorado per-member
- * flow telemetry to compute distribution imbalance score, N-1 failover capacity,
- * logical vs. physical correlation, and concentrated elephant-flow polarization.
+ * Combines LibreNMS IF-MIB member discovery & directional SNMP rates (live or
+ * historical RRD when inspecting a past window) with Akvorado per-member flow
+ * telemetry to compute distribution imbalance score, full-duplex directional N-1
+ * failover capacity, 3-state operational member confidence, and elephant-flow
+ * polarization.
  */
 final class LagAnalysisService
 {
+    public const STATUS_UP = 'up';
+    public const STATUS_DOWN = 'down';
+    public const STATUS_UNKNOWN = 'unknown';
+
     public function __construct(
         private readonly AkvoradoClient $client,
         private readonly ExporterResolver $resolver,
@@ -26,9 +34,51 @@ final class LagAnalysisService
     ) {}
 
     /**
-     * Compute LAG distribution imbalance metrics across active member rates.
+     * Normalize LibreNMS `ifOperStatus` into three explicit capacity states:
+     * - 'up':      Confirmed available capacity
+     * - 'down':    Confirmed unavailable capacity
+     * - 'unknown': Missing/unpolled status — excluded from confirmed capacity (reduces confidence)
+     */
+    public static function normalizeOperStatus(mixed $raw): string
+    {
+        if (! is_string($raw)) {
+            return self::STATUS_UNKNOWN;
+        }
+        $val = strtolower(trim($raw));
+        if ($val === '' || in_array($val, ['unknown', 'notpresent', 'testing', 'dormant'], true)) {
+            return self::STATUS_UNKNOWN;
+        }
+        if ($val === 'up') {
+            return self::STATUS_UP;
+        }
+        if (in_array($val, ['down', 'lowerlayerdown'], true)) {
+            return self::STATUS_DOWN;
+        }
+
+        return self::STATUS_UNKNOWN;
+    }
+
+    /** Resolve a member array's 3-state operational status (backwards-compatible with boolean `up`). */
+    private static function memberStatus(array $member): string
+    {
+        if (isset($member['oper_status']) && is_string($member['oper_status'])) {
+            return self::normalizeOperStatus($member['oper_status']);
+        }
+        if (array_key_exists('up', $member)) {
+            if ($member['up'] === null) {
+                return self::STATUS_UNKNOWN;
+            }
+
+            return $member['up'] ? self::STATUS_UP : self::STATUS_DOWN;
+        }
+
+        return self::STATUS_UNKNOWN;
+    }
+
+    /**
+     * Compute LAG distribution imbalance metrics across confirmed-up member rates.
      *
-     * @param list<array{ifName:string,rate_bps:float,speed_bps:float,up:bool}> $members
+     * @param list<array{ifName:string,rate_bps:float,speed_bps:float,up?:?bool,oper_status?:string}> $members
      * @return array{
      *     imbalanceScore:float,
      *     maxToAvgRatio:float,
@@ -39,14 +89,14 @@ final class LagAnalysisService
      */
     public static function computeImbalance(array $members): array
     {
-        $active = array_values(array_filter($members, static fn (array $m): bool => ! empty($m['up'])));
+        $active = array_values(array_filter($members, static fn (array $m): bool => self::memberStatus($m) === self::STATUS_UP));
         if (count($active) < 2) {
             return [
                 'imbalanceScore' => 0.0,
                 'maxToAvgRatio' => 1.0,
                 'unevenDetected' => false,
                 'saturatedMember' => null,
-                'summary' => 'Need at least 2 operational members to evaluate LAG load distribution.',
+                'summary' => 'Need at least 2 confirmed-UP operational members to evaluate LAG load distribution.',
             ];
         }
 
@@ -105,31 +155,111 @@ final class LagAnalysisService
     }
 
     /**
-     * Compute N-1 failover capacity (remaining bandwidth & post-failure utilization if the largest member fails).
+     * Compute full-duplex directional N-1 failover capacity across confirmed-UP members.
      *
-     * @param list<array{rate_bps:float,speed_bps:float,up:bool}> $members
-     * @return array{activeMembers:int,totalCapacityBps:float,nMinusOneCapacityBps:float,totalLoadBps:float,postFailureUtilPct:?float,status:'safe'|'tight'|'oversubscribed'|'none'}
+     * Calculates ingress and egress totals independently so opposing traffic directions
+     * across members are never double-counted on full-duplex links, reports the worst
+     * directional utilization, identifies which member failure produces the worst outcome,
+     * and lowers assessment confidence whenever any member has `unknown` operational status.
+     *
+     * @param list<array{ifName?:string,rate_bps?:float,in_bps?:float,out_bps?:float,speed_bps:float,up?:?bool,oper_status?:string}> $members
+     * @return array<string,mixed>
      */
     public static function computeNMinusOne(array $members): array
     {
-        $active = array_values(array_filter($members, static fn (array $m): bool => ! empty($m['up'])));
-        $speeds = array_map(static fn (array $m): float => max(0.0, (float) $m['speed_bps']), $active);
+        $active = [];
+        $downCount = 0;
+        $unknownCount = 0;
+        foreach ($members as $m) {
+            $st = self::memberStatus($m);
+            if ($st === self::STATUS_UP) {
+                $active[] = $m;
+            } elseif ($st === self::STATUS_DOWN) {
+                $downCount++;
+            } else {
+                $unknownCount++;
+            }
+        }
+
+        $confidence = $unknownCount > 0 ? 'reduced' : 'high';
+        $confidenceNote = $unknownCount > 0
+            ? sprintf('%d member(s) have unknown operational status and were excluded from confirmed capacity (reduced confidence).', $unknownCount)
+            : 'All LAG member operational states are verified.';
+
+        $speeds = array_map(static fn (array $m): float => max(0.0, (float) ($m['speed_bps'] ?? 0.0)), $active);
         $totalCap = array_sum($speeds);
-        $totalLoad = array_sum(array_map(static fn (array $m): float => max(0.0, (float) $m['rate_bps']), $active));
+
+        $hasDirectional = false;
+        foreach ($active as $m) {
+            if (array_key_exists('in_bps', $m) || array_key_exists('out_bps', $m)) {
+                $hasDirectional = true;
+                break;
+            }
+        }
+
+        $totalIn = 0.0;
+        $totalOut = 0.0;
+        foreach ($active as $m) {
+            if ($hasDirectional) {
+                $totalIn += max(0.0, (float) ($m['in_bps'] ?? 0.0));
+                $totalOut += max(0.0, (float) ($m['out_bps'] ?? 0.0));
+            } else {
+                $r = max(0.0, (float) ($m['rate_bps'] ?? 0.0));
+                $totalIn += $r;
+                $totalOut += $r;
+            }
+        }
+        $worstLoad = max($totalIn, $totalOut);
+        $worstDirection = $totalIn >= $totalOut ? 'ingress' : 'egress';
 
         if (count($active) < 2 || $totalCap <= 0.0) {
             return [
                 'activeMembers' => count($active),
+                'downMembers' => $downCount,
+                'unknownMembers' => $unknownCount,
+                'confidence' => $confidence,
+                'confidenceNote' => $confidenceNote,
                 'totalCapacityBps' => $totalCap,
                 'nMinusOneCapacityBps' => 0.0,
-                'totalLoadBps' => $totalLoad,
+                'totalInBps' => $totalIn,
+                'totalOutBps' => $totalOut,
+                'totalLoadBps' => $worstLoad,
+                'postFailureInUtilPct' => null,
+                'postFailureOutUtilPct' => null,
                 'postFailureUtilPct' => null,
+                'worstDirection' => $worstDirection,
+                'worstCaseFailedMember' => null,
                 'status' => 'none',
+                'redistributionNote' => 'Theoretical full-duplex directional utilization assuming balanced hash redistribution across surviving members.',
             ];
         }
 
-        $nMinusOneCap = max(0.0, $totalCap - max($speeds));
-        $postPct = $nMinusOneCap > 0.0 ? round(100.0 * $totalLoad / $nMinusOneCap, 1) : null;
+        // Identify the member whose failure leaves the smallest remaining capacity
+        // (breaking speed ties by highest directional load).
+        $worstIdx = 0;
+        $bestLossSpeed = -1.0;
+        $bestLossLoad = -1.0;
+        foreach ($active as $idx => $m) {
+            $spd = max(0.0, (float) ($m['speed_bps'] ?? 0.0));
+            $mLoad = $hasDirectional
+                ? max((float) ($m['in_bps'] ?? 0.0), (float) ($m['out_bps'] ?? 0.0))
+                : max(0.0, (float) ($m['rate_bps'] ?? 0.0));
+            if ($spd > $bestLossSpeed || ($spd === $bestLossSpeed && $mLoad > $bestLossLoad)) {
+                $bestLossSpeed = $spd;
+                $bestLossLoad = $mLoad;
+                $worstIdx = $idx;
+            }
+        }
+
+        $worstMemberName = isset($active[$worstIdx]['ifName']) && is_string($active[$worstIdx]['ifName'])
+            ? $active[$worstIdx]['ifName']
+            : null;
+        $nMinusOneCap = max(0.0, $totalCap - max(0.0, $bestLossSpeed));
+
+        $postInPct = $nMinusOneCap > 0.0 ? round(100.0 * $totalIn / $nMinusOneCap, 1) : null;
+        $postOutPct = $nMinusOneCap > 0.0 ? round(100.0 * $totalOut / $nMinusOneCap, 1) : null;
+        $postPct = ($postInPct !== null && $postOutPct !== null) ? max($postInPct, $postOutPct) : null;
+
         $status = match (true) {
             $postPct === null => 'none',
             $postPct >= 95.0 => 'oversubscribed',
@@ -139,26 +269,38 @@ final class LagAnalysisService
 
         return [
             'activeMembers' => count($active),
+            'downMembers' => $downCount,
+            'unknownMembers' => $unknownCount,
+            'confidence' => $confidence,
+            'confidenceNote' => $confidenceNote,
             'totalCapacityBps' => $totalCap,
             'nMinusOneCapacityBps' => $nMinusOneCap,
-            'totalLoadBps' => $totalLoad,
+            'totalInBps' => $totalIn,
+            'totalOutBps' => $totalOut,
+            'totalLoadBps' => $worstLoad,
+            'postFailureInUtilPct' => $postInPct,
+            'postFailureOutUtilPct' => $postOutPct,
             'postFailureUtilPct' => $postPct,
+            'worstDirection' => $worstDirection,
+            'worstCaseFailedMember' => $worstMemberName,
             'status' => $status,
+            'redistributionNote' => 'Theoretical full-duplex directional utilization assuming balanced hash redistribution; actual L2/L3 hashing or elephant flows may saturate a single surviving member earlier.',
         ];
     }
 
     /**
      * Flag operational LAG member anomalies:
+     * - Confirmed down members or unknown operational status (unverified capacity)
      * - Active members receiving no traffic (while peers carry traffic)
      * - Members with unexpected/mismatched operational speeds
      * - Members with elevated error or discard rates
      *
-     * @param list<array{ifName:string,up:bool,speed_bps:float,rate_bps:float,errors_rate?:float,discards_rate?:float}> $members
-     * @return array{zeroTraffic:list<string>,speedMismatch:list<string>,errorsOrDiscards:list<string>,downMembers:list<string>,flags:list<array{type:string,member:string,message:string}>}
+     * @param list<array{ifName:string,up?:?bool,oper_status?:string,speed_bps:float,rate_bps:float,errors_rate?:float,discards_rate?:float}> $members
+     * @return array{zeroTraffic:list<string>,speedMismatch:list<string>,errorsOrDiscards:list<string>,downMembers:list<string>,unknownMembers:list<string>,flags:list<array{type:string,member:string,message:string}>}
      */
     public static function detectMemberHealthFlags(array $members): array
     {
-        $active = array_values(array_filter($members, static fn (array $m): bool => ! empty($m['up'])));
+        $active = array_values(array_filter($members, static fn (array $m): bool => self::memberStatus($m) === self::STATUS_UP));
         $activeSpeeds = array_values(array_filter(array_map(static fn (array $m): float => max(0.0, (float) ($m['speed_bps'] ?? 0.0)), $active), static fn (float $s): bool => $s > 0.0));
         $maxSpeed = $activeSpeeds !== [] ? max($activeSpeeds) : 0.0;
         $totalActiveRate = array_sum(array_map(static fn (array $m): float => max(0.0, (float) ($m['rate_bps'] ?? 0.0)), $active));
@@ -167,19 +309,25 @@ final class LagAnalysisService
         $speedMismatch = [];
         $errorsOrDiscards = [];
         $downMembers = [];
+        $unknownMembers = [];
         $flags = [];
 
         foreach ($members as $m) {
             $name = (string) ($m['ifName'] ?? 'unknown');
-            $up = ! empty($m['up']);
+            $st = self::memberStatus($m);
             $spd = max(0.0, (float) ($m['speed_bps'] ?? 0.0));
             $rate = max(0.0, (float) ($m['rate_bps'] ?? 0.0));
             $err = max(0.0, (float) ($m['errors_rate'] ?? 0.0));
             $disc = max(0.0, (float) ($m['discards_rate'] ?? 0.0));
 
-            if (! $up) {
+            if ($st === self::STATUS_DOWN) {
                 $downMembers[] = $name;
                 $flags[] = ['type' => 'member_down', 'member' => $name, 'message' => $name.' is operationally down (excluded from N-1 capacity).'];
+                continue;
+            }
+            if ($st === self::STATUS_UNKNOWN) {
+                $unknownMembers[] = $name;
+                $flags[] = ['type' => 'member_unknown', 'member' => $name, 'message' => $name.' has unknown operational status (unverified capacity — excluded from confirmed N-1 failover).'];
                 continue;
             }
             if ($totalActiveRate >= 1_000_000.0 && $rate <= 0.0) {
@@ -201,6 +349,7 @@ final class LagAnalysisService
             'speedMismatch' => $speedMismatch,
             'errorsOrDiscards' => $errorsOrDiscards,
             'downMembers' => $downMembers,
+            'unknownMembers' => $unknownMembers,
             'flags' => $flags,
         ];
     }
@@ -242,79 +391,165 @@ final class LagAnalysisService
     }
 
     /**
+     * Compute average ingress and egress bps over a historical RRD series read.
+     *
+     * @param array<string,mixed> $rrdData
+     * @return array{in_bps:?float,out_bps:?float}
+     */
+    public static function averageRrdDirectional(array $rrdData): array
+    {
+        $avgDir = static function (string $dir) use ($rrdData): ?float {
+            $vals = $rrdData['series'][$dir]['avg'] ?? null;
+            if (! is_array($vals) || $vals === []) {
+                return null;
+            }
+            $sum = 0.0;
+            $cnt = 0;
+            foreach ($vals as $v) {
+                if (is_numeric($v) && is_finite((float) $v) && (float) $v >= 0.0) {
+                    $sum += (float) $v;
+                    $cnt++;
+                }
+            }
+
+            return $cnt > 0 ? $sum / $cnt : null;
+        };
+
+        return [
+            'in_bps' => $avgDir('in'),
+            'out_bps' => $avgDir('out'),
+        ];
+    }
+
+    /**
+     * Read historical directional SNMP rates from LibreNMS RRD for a member port.
+     *
+     * @return array{in_bps:?float,out_bps:?float}
+     */
+    private function readMemberHistoricalRrd(Port $memberPort, int $from, int $to): array
+    {
+        if (! class_exists(RrdSeriesReader::class) || ! method_exists($memberPort, 'metricIdentity')) {
+            return ['in_bps' => null, 'out_bps' => null];
+        }
+        try {
+            $metric = $memberPort->metricIdentity('port');
+            $series = [
+                'in' => new DataSeries(metric: $metric, field: 'INOCTETS', description: 'in', unit: 'bps', scale: 8),
+                'out' => new DataSeries(metric: $metric, field: 'OUTOCTETS', description: 'out', unit: 'bps', scale: 8),
+            ];
+            $data = app(RrdSeriesReader::class)->read($series, $from, $to, 72);
+
+            return self::averageRrdDirectional(['timestamps' => $data->timestamps, 'series' => $data->series]);
+        } catch (\Throwable) {
+            return ['in_bps' => null, 'out_bps' => null];
+        }
+    }
+
+    /**
      * Run full LAG load distribution & imbalance analysis for a LAG port.
      *
      * @return array<string,mixed>
      */
-    public function forPort(Device $device, Port $lagPort, int $minutes = 60, ?User $viewer = null): array
-    {
+    public function forPort(
+        Device $device,
+        Port $lagPort,
+        int $minutes = 60,
+        ?User $viewer = null,
+        ?array $bounds = null
+    ): array {
         $minutes = FlowQuery::window($minutes);
         $discovered = LagMembers::forPort($lagPort);
         if ($discovered === []) {
             return [
                 'ok' => false,
-                'message' => 'No IF-MIB LAG member relationships were discovered by LibreNMS for this interface.',
+                'message' => 'No IF-MIB LAG member ports (ports_stack) found for this interface.',
             ];
         }
 
-        $memberIds = array_column($discovered, 'port_id');
+        $memberIds = array_map(static fn (array $m): int => (int) $m['port_id'], $discovered);
         $memberModels = Port::query()
             ->whereIn('port_id', $memberIds)
             ->where('deleted', 0)
-            ->get(['port_id', 'ifIndex', 'ifName', 'ifAlias', 'ifSpeed', 'ifOperStatus', 'ifInOctets_rate', 'ifOutOctets_rate'])
+            ->get([
+                'port_id', 'ifName', 'ifDescr', 'ifAlias', 'ifSpeed', 'ifHighSpeed', 'ifOperStatus',
+                'ifInOctets_rate', 'ifOutOctets_rate',
+                'ifInErrors_rate', 'ifOutErrors_rate',
+                'ifInDiscards_rate', 'ifOutDiscards_rate',
+            ])
             ->keyBy('port_id');
 
+        $isHistorical = $bounds !== null && isset($bounds['start'], $bounds['end']);
+        if ($isHistorical) {
+            $startTs = $bounds['start'] instanceof \DateTimeInterface ? $bounds['start']->getTimestamp() : (int) $bounds['start'];
+            $endTs = $bounds['end'] instanceof \DateTimeInterface ? $bounds['end']->getTimestamp() : (int) $bounds['end'];
+            $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
+            $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
+        } else {
+            $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+            $endTs = $now->getTimestamp();
+            $startTs = $now->sub(new \DateInterval('PT'.$minutes.'M'))->getTimestamp();
+            $endIso = $now->format('Y-m-d\TH:i:s\Z');
+            $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
+        }
+
         $resolved = $this->resolver->resolve($device);
-        $exporterIp = is_array($resolved) && ! empty($resolved['ip']) ? (string) $resolved['ip'] : null;
+        $exporterIp = ($resolved !== null && ! empty($resolved['ip'])) ? (string) $resolved['ip'] : null;
+        $logicalIf = is_string($lagPort->ifName) && trim($lagPort->ifName) !== '' ? trim($lagPort->ifName) : null;
 
         $logicalBps = 0.0;
+        $memberFlowInBps = [];
+        $memberFlowOutBps = [];
         $memberFlowBps = [];
         $memberConvs = [];
 
         if ($exporterIp !== null) {
-            $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-            $endIso = $now->format('Y-m-d\TH:i:s\Z');
-            $startIso = $now->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
-            $lagIfName = trim((string) ($lagPort->ifName ?? ''));
-
             $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-            $cacheKey = 'akvorado-flow-v0200-lag:'.hash('sha256', json_encode([
+            $cacheKey = 'akvorado-flow-v0272-lag:'.hash('sha256', json_encode([
                 'url' => (string) config('akvorado-flow.url', ''),
-                'exporter' => $exporterIp,
-                'lag' => $lagIfName,
+                'ip' => $exporterIp,
+                'lag' => $logicalIf,
                 'members' => array_column($discovered, 'ifName'),
-                'minutes' => $minutes,
+                'start' => $startIso,
+                'end' => $endIso,
             ]));
 
             try {
-                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $exporterIp, $lagIfName, $discovered): array {
+                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIp, $logicalIf, $discovered, $startIso, $endIso): array {
                     $requests = [];
-                    if ($lagIfName !== '') {
+                    if ($logicalIf !== null) {
                         $requests['logical'] = [
                             'endpoint' => 'graph/line',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => FlowQuery::filter($exporterIp, $lagIfName, 'both', []),
+                                'filter' => FlowQuery::filter($exporterIp, $logicalIf, 'both', []),
                                 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                             ],
                         ];
                     }
                     foreach ($discovered as $m) {
                         $mName = $m['ifName'];
-                        $mFilter = FlowQuery::filter($exporterIp, $mName, 'both', []);
-                        $requests['m_line_'.$mName] = [
+                        $requests['m_in_'.$mName] = [
                             'endpoint' => 'graph/line',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => $mFilter, 'dimensions' => [],
-                                'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                                'filter' => FlowQuery::filter($exporterIp, $mName, 'in', []),
+                                'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                            ],
+                        ];
+                        $requests['m_out_'.$mName] = [
+                            'endpoint' => 'graph/line',
+                            'payload' => [
+                                'start' => $startIso, 'end' => $endIso,
+                                'filter' => FlowQuery::filter($exporterIp, $mName, 'out', []),
+                                'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                             ],
                         ];
                         $requests['m_conv_'.$mName] = [
                             'endpoint' => 'graph/sankey',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => $mFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
+                                'filter' => FlowQuery::filter($exporterIp, $mName, 'both', []),
+                                'dimensions' => ['SrcAddr', 'DstAddr'],
                                 'limit' => 5, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                             ],
                         ];
@@ -329,13 +564,19 @@ final class LagAnalysisService
                 });
 
                 if (is_array($raw['logical'] ?? null)) {
-                    $logicalBps = (float) (FlowFormatter::line($raw['logical'], 'l3bps', $minutes)['avg'] ?? 0.0);
+                    $logicalBps = (float) (FlowFormatter::line($raw['logical'], 'l3bps', $minutes, $isHistorical)['avg'] ?? 0.0);
                 }
                 foreach ($discovered as $m) {
                     $mName = $m['ifName'];
-                    if (is_array($raw['m_line_'.$mName] ?? null)) {
-                        $memberFlowBps[$mName] = (float) (FlowFormatter::line($raw['m_line_'.$mName], 'l3bps', $minutes)['avg'] ?? 0.0);
-                    }
+                    $fIn = is_array($raw['m_in_'.$mName] ?? null)
+                        ? (float) (FlowFormatter::line($raw['m_in_'.$mName], 'l3bps', $minutes, $isHistorical)['avg'] ?? 0.0)
+                        : 0.0;
+                    $fOut = is_array($raw['m_out_'.$mName] ?? null)
+                        ? (float) (FlowFormatter::line($raw['m_out_'.$mName], 'l3bps', $minutes, $isHistorical)['avg'] ?? 0.0)
+                        : 0.0;
+                    $memberFlowInBps[$mName] = $fIn;
+                    $memberFlowOutBps[$mName] = $fOut;
+                    $memberFlowBps[$mName] = max($fIn, $fOut);
                     if (is_array($raw['m_conv_'.$mName] ?? null)) {
                         $memberConvs[$mName] = FlowFormatter::conversations($raw['m_conv_'.$mName], 5);
                     }
@@ -349,20 +590,45 @@ final class LagAnalysisService
         $calcInputs = [];
         $physicalFlowSum = 0.0;
         $ipsToEnrich = [];
+        $historicalRrdHits = 0;
+        $historicalRrdMisses = 0;
 
         foreach ($discovered as $m) {
             $model = $memberModels->get($m['port_id']);
             $ifName = $m['ifName'];
-            $speed = max(0.0, (float) ($model->ifSpeed ?? 0));
-            $up = strtolower((string) ($model->ifOperStatus ?? 'up')) === 'up';
-            $snmpIn = max(0.0, (float) ($model->ifInOctets_rate ?? 0)) * 8.0;
-            $snmpOut = max(0.0, (float) ($model->ifOutOctets_rate ?? 0)) * 8.0;
-            $snmpMax = max($snmpIn, $snmpOut);
+            $speed = $model !== null ? (float) (SnmpHistory::speedBps($model) ?? 0.0) : 0.0;
+            $operStatus = self::normalizeOperStatus($model?->ifOperStatus);
+            $up = $operStatus === self::STATUS_UP;
+
+            $flowIn = (float) ($memberFlowInBps[$ifName] ?? 0.0);
+            $flowOut = (float) ($memberFlowOutBps[$ifName] ?? 0.0);
             $flowBps = (float) ($memberFlowBps[$ifName] ?? 0.0);
             $physicalFlowSum += $flowBps;
 
-            // Use SNMP peak direction when available (exact hardware counters), falling back to Akvorado flow rate.
-            $effectiveRate = $snmpMax > 0.0 ? $snmpMax : $flowBps;
+            if ($isHistorical) {
+                // Never mix current SNMP poll counters into a historical incident window.
+                $rrd = $model !== null ? $this->readMemberHistoricalRrd($model, $startTs, $endTs) : ['in_bps' => null, 'out_bps' => null];
+                if ($rrd['in_bps'] !== null || $rrd['out_bps'] !== null) {
+                    $historicalRrdHits++;
+                    $snmpIn = (float) ($rrd['in_bps'] ?? 0.0);
+                    $snmpOut = (float) ($rrd['out_bps'] ?? 0.0);
+                    $effIn = $snmpIn;
+                    $effOut = $snmpOut;
+                } else {
+                    $historicalRrdMisses++;
+                    $snmpIn = 0.0;
+                    $snmpOut = 0.0;
+                    $effIn = $flowIn;
+                    $effOut = $flowOut;
+                }
+            } else {
+                $snmpIn = max(0.0, (float) ($model->ifInOctets_rate ?? 0)) * 8.0;
+                $snmpOut = max(0.0, (float) ($model->ifOutOctets_rate ?? 0)) * 8.0;
+                $effIn = ($snmpIn > 0.0 || $snmpOut > 0.0) ? $snmpIn : $flowIn;
+                $effOut = ($snmpIn > 0.0 || $snmpOut > 0.0) ? $snmpOut : $flowOut;
+            }
+
+            $effectiveRate = max($effIn, $effOut);
             $utilPct = $speed > 0.0 ? min(100.0, round(100.0 * $effectiveRate / $speed, 1)) : null;
 
             $convs = $memberConvs[$ifName] ?? [];
@@ -371,17 +637,20 @@ final class LagAnalysisService
                 $ipsToEnrich[] = $c['destination'];
             }
 
-            $errorsRate = max(0.0, (float) ($model->ifInErrors_rate ?? 0)) + max(0.0, (float) ($model->ifOutErrors_rate ?? 0));
-            $discardsRate = max(0.0, (float) ($model->ifInDiscards_rate ?? 0)) + max(0.0, (float) ($model->ifOutDiscards_rate ?? 0));
+            $errorsRate = $isHistorical ? 0.0 : (max(0.0, (float) ($model->ifInErrors_rate ?? 0)) + max(0.0, (float) ($model->ifOutErrors_rate ?? 0)));
+            $discardsRate = $isHistorical ? 0.0 : (max(0.0, (float) ($model->ifInDiscards_rate ?? 0)) + max(0.0, (float) ($model->ifOutDiscards_rate ?? 0)));
 
             $memberRows[] = [
                 'port_id' => $m['port_id'],
                 'ifName' => $ifName,
                 'ifAlias' => trim((string) ($model->ifAlias ?? '')),
                 'speed_bps' => $speed,
+                'oper_status' => $operStatus,
                 'up' => $up,
                 'snmp_in_bps' => $snmpIn,
                 'snmp_out_bps' => $snmpOut,
+                'in_bps' => $effIn,
+                'out_bps' => $effOut,
                 'flow_bps' => $flowBps,
                 'rate_bps' => $effectiveRate,
                 'util_pct' => $utilPct,
@@ -392,11 +661,31 @@ final class LagAnalysisService
             ];
             $calcInputs[] = [
                 'ifName' => $ifName,
+                'in_bps' => $effIn,
+                'out_bps' => $effOut,
                 'rate_bps' => $effectiveRate,
                 'speed_bps' => $speed,
+                'oper_status' => $operStatus,
                 'up' => $up,
             ];
         }
+
+        $snmpSource = ! $isHistorical
+            ? 'current_snmp'
+            : ($historicalRrdHits > 0 && $historicalRrdMisses === 0 ? 'historical_rrd' : ($historicalRrdHits > 0 ? 'historical_rrd_partial' : 'historical_unavailable'));
+        $snmpSourceLabel = match ($snmpSource) {
+            'historical_rrd' => 'Historical SNMP (RRD aligned to selected window)',
+            'historical_rrd_partial' => 'Partial Historical SNMP (RRD) + Akvorado flows',
+            'historical_unavailable' => 'Historical SNMP unavailable — Akvorado flows only',
+            default => 'Current SNMP (latest poll) + live flows',
+        };
+        $historicalWarning = ($isHistorical && $historicalRrdMisses > 0)
+            ? sprintf(
+                'Comparable historical SNMP RRD counters were unavailable for %d of %d member(s) in the selected window; Akvorado flow rates were used instead so current SNMP counters are not mixed into historical incident data.',
+                $historicalRrdMisses,
+                count($discovered)
+            )
+            : null;
 
         $imbalance = self::computeImbalance($calcInputs);
         $nMinusOne = self::computeNMinusOne($calcInputs);
@@ -417,6 +706,10 @@ final class LagAnalysisService
             'ok' => true,
             'lagName' => trim((string) ($lagPort->ifName ?: ($lagPort->ifDescr ?? 'LAG'))),
             'lagAlias' => trim((string) ($lagPort->ifAlias ?? '')),
+            'isHistorical' => $isHistorical,
+            'snmpSource' => $snmpSource,
+            'snmpSourceLabel' => $snmpSourceLabel,
+            'historicalWarning' => $historicalWarning,
             'memberCount' => count($memberRows),
             'members' => $memberRows,
             'imbalance' => $imbalance,

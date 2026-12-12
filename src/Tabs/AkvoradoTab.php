@@ -133,11 +133,11 @@ final class AkvoradoTab implements DeviceTab
 
         if ($section === 'lag-analysis' && $port !== null) {
             return [
-                'lagAnalysis' => app(LagAnalysisService::class)->forPort($device, $port, $minutes, $request->user()),
+                'lagAnalysis' => app(LagAnalysisService::class)->forPort($device, $port, $minutes, $request->user(), $bounds),
                 'exporterReady' => false,
                 'selectedPort' => $port,
                 'period' => $minutes,
-                'bounds' => null,
+                'bounds' => $bounds,
             ];
         }
 

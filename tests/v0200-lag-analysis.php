@@ -53,6 +53,44 @@ $n1Over = LagAnalysisService::computeNMinusOne([
 okLag($n1Over['nMinusOneCapacityBps'] === 10_000_000_000.0 && $n1Over['status'] === 'oversubscribed',
     'computeNMinusOne flags oversubscribed N-1 capacity when 11G load exceeds 10G surviving member');
 
+// 3b. Full-duplex directional N-1 regression test:
+// Two 10 Gbps members with opposing traffic directions (8G in / 1G out and 1G in / 8G out)
+// must return 90.0% theoretical directional post-failure utilization (not 160%).
+$n1Duplex = LagAnalysisService::computeNMinusOne([
+    ['ifName' => '1/1/1', 'in_bps' => 8_000_000_000.0, 'out_bps' => 1_000_000_000.0, 'rate_bps' => 8_000_000_000.0, 'speed_bps' => 10_000_000_000.0, 'oper_status' => 'up'],
+    ['ifName' => '1/1/2', 'in_bps' => 1_000_000_000.0, 'out_bps' => 8_000_000_000.0, 'rate_bps' => 8_000_000_000.0, 'speed_bps' => 10_000_000_000.0, 'oper_status' => 'up'],
+]);
+okLag($n1Duplex['postFailureInUtilPct'] === 90.0 && $n1Duplex['postFailureOutUtilPct'] === 90.0
+    && $n1Duplex['postFailureUtilPct'] === 90.0 && $n1Duplex['status'] === 'tight'
+    && $n1Duplex['worstCaseFailedMember'] === '1/1/1',
+    'Full-duplex opposing 8G/1G + 1G/8G on 2x10G LAG yields 90.0% theoretical N-1 utilization');
+
+// 3c. 3-state operational status: missing/unknown ifOperStatus must NOT default to up; reduces confidence.
+okLag(LagAnalysisService::normalizeOperStatus(null) === 'unknown'
+    && LagAnalysisService::normalizeOperStatus('') === 'unknown'
+    && LagAnalysisService::normalizeOperStatus('up') === 'up'
+    && LagAnalysisService::normalizeOperStatus('down') === 'down',
+    'normalizeOperStatus distinguishes up, down, and unknown without defaulting null to up');
+
+$n1Unknown = LagAnalysisService::computeNMinusOne([
+    ['ifName' => '1/1/1', 'in_bps' => 2_000_000_000.0, 'out_bps' => 1_000_000_000.0, 'speed_bps' => 10_000_000_000.0, 'oper_status' => 'up'],
+    ['ifName' => '1/1/2', 'in_bps' => 2_000_000_000.0, 'out_bps' => 1_000_000_000.0, 'speed_bps' => 10_000_000_000.0, 'oper_status' => 'up'],
+    ['ifName' => '1/1/3', 'in_bps' => 0.0, 'out_bps' => 0.0, 'speed_bps' => 10_000_000_000.0, 'oper_status' => 'unknown'],
+]);
+okLag($n1Unknown['activeMembers'] === 2 && $n1Unknown['unknownMembers'] === 1
+    && $n1Unknown['nMinusOneCapacityBps'] === 10_000_000_000.0 && $n1Unknown['confidence'] === 'reduced',
+    'Unknown member is excluded from confirmed N-1 capacity and sets confidence=reduced');
+
+// 3d. Historical RRD directional averaging skips nulls and computes directional mean.
+$rrdAvg = LagAnalysisService::averageRrdDirectional([
+    'series' => [
+        'in' => ['avg' => [1_000_000_000.0, null, 3_000_000_000.0]],
+        'out' => ['avg' => [500_000_000.0, 1_500_000_000.0]],
+    ],
+]);
+okLag($rrdAvg['in_bps'] === 2_000_000_000.0 && $rrdAvg['out_bps'] === 1_000_000_000.0,
+    'averageRrdDirectional computes clean directional averages while skipping missing RRD samples');
+
 // 4. Concentrated elephant flow detection.
 $elephants = LagAnalysisService::detectConcentratedFlows([
     '1/1/49' => [
