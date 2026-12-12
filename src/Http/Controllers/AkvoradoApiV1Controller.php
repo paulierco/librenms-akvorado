@@ -12,6 +12,7 @@ use InvalidArgumentException;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\CapacityForecastService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
 use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterHealthService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
@@ -238,6 +239,19 @@ final class AkvoradoApiV1Controller
         $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
 
         $data = $service->forPort($device, $port, $minutes, $request->user());
+
+        return $this->ok($data, ! empty($data['ok']) ? 200 : 422);
+    }
+
+    /** GET /api/v1/akvorado/capacity-forecast — Port/LAG P95, 30d/90d growth & threshold dates (Ops Hub feed) */
+    public function capacityForecast(Request $request, CapacityForecastService $service): JsonResponse
+    {
+        $this->guardEnabled();
+        $device = $this->resolveAuthorizedDevice($request);
+        $port = $this->resolveRequiredPort($device, $request);
+        $days = is_scalar($request->query('days')) ? (int) $request->query('days') : 30;
+
+        $data = $service->forPort($device, $port, $days);
 
         return $this->ok($data, ! empty($data['ok']) ? 200 : 422);
     }

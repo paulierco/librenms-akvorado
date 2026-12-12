@@ -12,6 +12,7 @@ use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\BroadcastMulticastService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\CapacityForecastService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowDiagnostics;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
 use LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationView;
@@ -158,6 +159,18 @@ final class AkvoradoTab implements DeviceTab
                 'selectedPort' => $port,
                 'period' => $minutes,
                 'bounds' => $bounds,
+            ];
+        }
+
+        if ($section === 'capacity' && $port !== null) {
+            $forecastDays = is_scalar($request->query('forecast_days')) ? (int) $request->query('forecast_days') : 30;
+
+            return [
+                'capacity' => app(CapacityForecastService::class)->forPort($device, $port, $forecastDays),
+                'exporterReady' => false,
+                'selectedPort' => $port,
+                'period' => $minutes,
+                'bounds' => null,
             ];
         }
 

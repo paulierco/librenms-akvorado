@@ -97,6 +97,129 @@ final class SpikeInvestigationService
     }
 
     /**
+     * Attribute an actual traffic increase across conversations, calculating each
+     * conversation's % contribution to the increase while explicitly accounting for
+     * conversations whose traffic decreased and any unattributed "Other" remainder.
+     *
+     * @param list<array{source:string,destination:string,bps:float}> $current
+     * @param list<array{source:string,destination:string,bps:float}> $previous
+     * @return array{
+     *     netChangeBps:float,
+     *     totalIncreaseBps:float,
+     *     totalDecreaseBps:float,
+     *     increases:list<array{label:string,source:?string,destination:?string,prev_bps:float,cur_bps:float,delta_bps:float,contribution_pct:float,is_other:bool}>,
+     *     decreases:list<array{label:string,source:string,destination:string,prev_bps:float,cur_bps:float,delta_bps:float}>
+     * }
+     */
+    public static function attributeTrafficChange(
+        array $current,
+        array $previous,
+        ?float $totalCurrentBps = null,
+        ?float $totalPreviousBps = null
+    ): array {
+        $curMap = [];
+        foreach ($current as $row) {
+            $s = (string) ($row['source'] ?? '');
+            $d = (string) ($row['destination'] ?? '');
+            if ($s === '' || $d === '') {
+                continue;
+            }
+            $k = $s.'->'.$d;
+            $curMap[$k] = ['source' => $s, 'destination' => $d, 'bps' => ($curMap[$k]['bps'] ?? 0.0) + max(0.0, (float) ($row['bps'] ?? 0.0))];
+        }
+        $prevMap = [];
+        foreach ($previous as $row) {
+            $s = (string) ($row['source'] ?? '');
+            $d = (string) ($row['destination'] ?? '');
+            if ($s === '' || $d === '') {
+                continue;
+            }
+            $k = $s.'->'.$d;
+            $prevMap[$k] = ['source' => $s, 'destination' => $d, 'bps' => ($prevMap[$k]['bps'] ?? 0.0) + max(0.0, (float) ($row['bps'] ?? 0.0))];
+        }
+
+        $allKeys = array_unique(array_merge(array_keys($curMap), array_keys($prevMap)));
+        $rawIncreases = [];
+        $decreases = [];
+        $sumCurKnown = 0.0;
+        $sumPrevKnown = 0.0;
+        $sumPosDelta = 0.0;
+        $sumNegDelta = 0.0;
+
+        foreach ($allKeys as $k) {
+            $c = $curMap[$k]['bps'] ?? 0.0;
+            $p = $prevMap[$k]['bps'] ?? 0.0;
+            $src = $curMap[$k]['source'] ?? $prevMap[$k]['source'];
+            $dst = $curMap[$k]['destination'] ?? $prevMap[$k]['destination'];
+            $sumCurKnown += $c;
+            $sumPrevKnown += $p;
+            $delta = $c - $p;
+            if ($delta > 0.0) {
+                $sumPosDelta += $delta;
+                $rawIncreases[] = [
+                    'label' => $src.' → '.$dst,
+                    'source' => $src,
+                    'destination' => $dst,
+                    'prev_bps' => $p,
+                    'cur_bps' => $c,
+                    'delta_bps' => $delta,
+                    'is_other' => false,
+                ];
+            } elseif ($delta < 0.0) {
+                $sumNegDelta += abs($delta);
+                $decreases[] = [
+                    'label' => $src.' → '.$dst,
+                    'source' => $src,
+                    'destination' => $dst,
+                    'prev_bps' => $p,
+                    'cur_bps' => $c,
+                    'delta_bps' => $delta,
+                ];
+            }
+        }
+
+        // Account for "Other" residual traffic when total interface rates are supplied.
+        $otherPrev = $totalPreviousBps !== null ? max(0.0, $totalPreviousBps - $sumPrevKnown) : 0.0;
+        $otherCur = $totalCurrentBps !== null ? max(0.0, $totalCurrentBps - $sumCurKnown) : 0.0;
+        $otherDelta = $otherCur - $otherPrev;
+        if ($otherDelta > 0.0) {
+            $sumPosDelta += $otherDelta;
+            $rawIncreases[] = [
+                'label' => 'Other traffic',
+                'source' => null,
+                'destination' => null,
+                'prev_bps' => $otherPrev,
+                'cur_bps' => $otherCur,
+                'delta_bps' => $otherDelta,
+                'is_other' => true,
+            ];
+        } elseif ($otherDelta < 0.0) {
+            $sumNegDelta += abs($otherDelta);
+        }
+
+        usort($rawIncreases, static fn (array $a, array $b): int => $b['delta_bps'] <=> $a['delta_bps']);
+        usort($decreases, static fn (array $a, array $b): int => $a['delta_bps'] <=> $b['delta_bps']);
+
+        $increases = [];
+        foreach (array_slice($rawIncreases, 0, 12) as $row) {
+            $row['contribution_pct'] = $sumPosDelta > 0.0 ? round(100.0 * $row['delta_bps'] / $sumPosDelta, 1) : 0.0;
+            $increases[] = $row;
+        }
+
+        $netChange = ($totalCurrentBps !== null && $totalPreviousBps !== null)
+            ? ($totalCurrentBps - $totalPreviousBps)
+            : ($sumPosDelta - $sumNegDelta);
+
+        return [
+            'netChangeBps' => $netChange,
+            'totalIncreaseBps' => $sumPosDelta,
+            'totalDecreaseBps' => $sumNegDelta,
+            'increases' => $increases,
+            'decreases' => array_slice($decreases, 0, 8),
+        ];
+    }
+
+    /**
      * Compare protocol/service distribution between current and previous windows.
      *
      * @param list<array{label:string,value:float,service:?string,proto:?string,port:string}> $current
@@ -322,6 +445,7 @@ final class SpikeInvestigationService
         $curConvs = $raw['cur_conv'] !== null ? FlowFormatter::conversations($raw['cur_conv'], 20) : [];
         $prevConvs = $raw['prev_conv'] !== null ? FlowFormatter::conversations($raw['prev_conv'], 30) : [];
         $convComparison = self::compareConversations($curConvs, $prevConvs);
+        $changeAttribution = self::attributeTrafficChange($curConvs, $prevConvs, $curAvg > 0.0 ? $curAvg : null, $prevAvg > 0.0 ? $prevAvg : null);
 
         $topSources = FlowFormatter::topTalkers($curConvs, 'source', 6);
         $topDestinations = FlowFormatter::topTalkers($curConvs, 'destination', 6);
@@ -372,6 +496,7 @@ final class SpikeInvestigationService
             'currentUtilPct' => $curUtilPct,
             'previousUtilPct' => $prevUtilPct,
             'contributors' => $convComparison['contributors'],
+            'changeAttribution' => $changeAttribution,
             'newPairs' => $convComparison['newPairs'],
             'topSources' => $topSources,
             'topDestinations' => $topDestinations,

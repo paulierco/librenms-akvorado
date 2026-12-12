@@ -117,6 +117,40 @@
                 <p style="margin:0;font-size:13px">{{ $spike['explanation'] }}</p>
             </div>
 
+            @php $attr = $spike['changeAttribution'] ?? null; @endphp
+            @if(is_array($attr) && (!empty($attr['increases']) || !empty($attr['decreases'])))
+                <h4 style="font-size:14px;font-weight:600;margin:16px 0 6px">Traffic Change Attribution (Contribution to Increase)</h4>
+                @if(!empty($attr['increases']))
+                    <div class="table-responsive"><table class="table table-condensed" style="font-size:12px;margin-bottom:8px">
+                        <thead><tr><th>Conversation</th><th style="text-align:right">Previous</th><th style="text-align:right">Current</th><th style="text-align:right">Increase</th><th style="text-align:right">Contribution</th></tr></thead>
+                        <tbody>
+                            @foreach($attr['increases'] as $inc)
+                                <tr>
+                                    <td>
+                                        @if(!empty($inc['is_other']))
+                                            <em>Other traffic</em>
+                                        @else
+                                            <a href="{{ route('akvorado.investigator', ['target' => $inc['source']]) }}">{{ $labelFor($inc['source']) }}</a>
+                                            →
+                                            <a href="{{ route('akvorado.investigator', ['target' => $inc['destination']]) }}">{{ $labelFor($inc['destination']) }}</a>
+                                        @endif
+                                    </td>
+                                    <td style="text-align:right">{{ $fmt::bitrate((float) $inc['prev_bps']) }}</td>
+                                    <td style="text-align:right">{{ $fmt::bitrate((float) $inc['cur_bps']) }}</td>
+                                    <td style="text-align:right;font-weight:600;color:#dc2626">+{{ $fmt::bitrate((float) $inc['delta_bps']) }}</td>
+                                    <td style="text-align:right;font-weight:700">{{ number_format((float) $inc['contribution_pct'], 1) }}%</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table></div>
+                @endif
+                @if(!empty($attr['decreases']))
+                    <p class="text-muted" style="font-size:11px;margin:0 0 12px">
+                        <strong>Offsetting decreases:</strong> {{ count($attr['decreases']) }} conversation{{ count($attr['decreases']) === 1 ? '' : 's' }} decreased by a combined {{ $fmt::bitrate((float) ($attr['totalDecreaseBps'] ?? 0)) }} (net change: {{ ($attr['netChangeBps'] >= 0 ? '+' : '−').$fmt::bitrate(abs((float) $attr['netChangeBps'])) }}).
+                    </p>
+                @endif
+            @endif
+
             <h4 style="font-size:14px;font-weight:600;margin:16px 0 6px">Largest contributing conversations</h4>
             <div class="akv-spk-contrib">
                 @forelse(array_slice($spike['contributors'] ?? [], 0, 6) as $c)

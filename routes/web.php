@@ -98,6 +98,7 @@ Route::middleware(['api'])->prefix('/api/v1/akvorado')->name('akvorado.v1.')->gr
     Route::get('/anomalies', [$ctrl, 'anomalies'])->name('anomalies');
     Route::get('/port-coverage', [$ctrl, 'portCoverage'])->name('port-coverage');
     Route::get('/lag-analysis', [$ctrl, 'lagAnalysis'])->name('lag-analysis');
+    Route::get('/capacity-forecast', [$ctrl, 'capacityForecast'])->name('capacity-forecast');
     Route::get('/incident', [$ctrl, 'incident'])->name('incident');
     Route::get('/ot-security', [$ctrl, 'otSecurity'])->name('ot-security');
     Route::get('/path', [$ctrl, 'path'])->name('path');
