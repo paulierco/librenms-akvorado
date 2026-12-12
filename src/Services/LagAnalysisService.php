@@ -391,6 +391,35 @@ final class LagAnalysisService
     }
 
     /**
+     * Distinguish confirmed-zero SNMP readings from unavailable (null) SNMP readings.
+     * A valid 0.0 SNMP reading MUST NOT fall back to flow telemetry (otherwise a stale
+     * exporter or attribution mismatch can make an idle interface appear active).
+     *
+     * @return array{in_bps:float,out_bps:float,rate_source:'snmp'|'flow_fallback',snmp_state:'valid'|'confirmed_zero'|'unavailable'}
+     */
+    public static function resolveMemberRates(?float $snmpIn, ?float $snmpOut, float $flowIn, float $flowOut): array
+    {
+        if ($snmpIn !== null || $snmpOut !== null) {
+            $in = max(0.0, (float) ($snmpIn ?? 0.0));
+            $out = max(0.0, (float) ($snmpOut ?? 0.0));
+
+            return [
+                'in_bps' => $in,
+                'out_bps' => $out,
+                'rate_source' => 'snmp',
+                'snmp_state' => ($in === 0.0 && $out === 0.0) ? 'confirmed_zero' : 'valid',
+            ];
+        }
+
+        return [
+            'in_bps' => max(0.0, $flowIn),
+            'out_bps' => max(0.0, $flowOut),
+            'rate_source' => 'flow_fallback',
+            'snmp_state' => 'unavailable',
+        ];
+    }
+
+    /**
      * Compute average ingress and egress bps over a historical RRD series read.
      *
      * @param array<string,mixed> $rrdData
@@ -610,24 +639,26 @@ final class LagAnalysisService
                 $rrd = $model !== null ? $this->readMemberHistoricalRrd($model, $startTs, $endTs) : ['in_bps' => null, 'out_bps' => null];
                 if ($rrd['in_bps'] !== null || $rrd['out_bps'] !== null) {
                     $historicalRrdHits++;
-                    $snmpIn = (float) ($rrd['in_bps'] ?? 0.0);
-                    $snmpOut = (float) ($rrd['out_bps'] ?? 0.0);
-                    $effIn = $snmpIn;
-                    $effOut = $snmpOut;
                 } else {
                     $historicalRrdMisses++;
-                    $snmpIn = 0.0;
-                    $snmpOut = 0.0;
-                    $effIn = $flowIn;
-                    $effOut = $flowOut;
                 }
+                $resolvedRates = self::resolveMemberRates($rrd['in_bps'], $rrd['out_bps'], $flowIn, $flowOut);
+                $snmpIn = (float) ($rrd['in_bps'] ?? 0.0);
+                $snmpOut = (float) ($rrd['out_bps'] ?? 0.0);
             } else {
-                $snmpIn = max(0.0, (float) ($model->ifInOctets_rate ?? 0)) * 8.0;
-                $snmpOut = max(0.0, (float) ($model->ifOutOctets_rate ?? 0)) * 8.0;
-                $effIn = ($snmpIn > 0.0 || $snmpOut > 0.0) ? $snmpIn : $flowIn;
-                $effOut = ($snmpIn > 0.0 || $snmpOut > 0.0) ? $snmpOut : $flowOut;
+                $rawIn = ($model !== null && is_numeric($model->ifInOctets_rate ?? null) && is_finite((float) $model->ifInOctets_rate))
+                    ? max(0.0, (float) $model->ifInOctets_rate) * 8.0
+                    : null;
+                $rawOut = ($model !== null && is_numeric($model->ifOutOctets_rate ?? null) && is_finite((float) $model->ifOutOctets_rate))
+                    ? max(0.0, (float) $model->ifOutOctets_rate) * 8.0
+                    : null;
+                $resolvedRates = self::resolveMemberRates($rawIn, $rawOut, $flowIn, $flowOut);
+                $snmpIn = (float) ($rawIn ?? 0.0);
+                $snmpOut = (float) ($rawOut ?? 0.0);
             }
 
+            $effIn = $resolvedRates['in_bps'];
+            $effOut = $resolvedRates['out_bps'];
             $effectiveRate = max($effIn, $effOut);
             $utilPct = $speed > 0.0 ? min(100.0, round(100.0 * $effectiveRate / $speed, 1)) : null;
 
@@ -651,6 +682,8 @@ final class LagAnalysisService
                 'snmp_out_bps' => $snmpOut,
                 'in_bps' => $effIn,
                 'out_bps' => $effOut,
+                'rate_source' => $resolvedRates['rate_source'],
+                'snmp_state' => $resolvedRates['snmp_state'],
                 'flow_bps' => $flowBps,
                 'rate_bps' => $effectiveRate,
                 'util_pct' => $utilPct,

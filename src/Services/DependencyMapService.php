@@ -1,0 +1,357 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use App\Models\Device;
+use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use InvalidArgumentException;
+
+/**
+ * Application Dependency Mapping & Missing-Communication Detection.
+ *
+ * Builds a historical communication profile for a source IP, CIDR subnet, or
+ * LibreNMS device and compares it against recent flow activity to classify
+ * dependencies as Expected, Newly observed, or Missing communication
+ * (e.g. a production machine that suddenly stopped talking to its Historian).
+ */
+final class DependencyMapService
+{
+    public const CLASS_EXPECTED = 'expected';
+    public const CLASS_NEW = 'newly_observed';
+    public const CLASS_MISSING = 'missing';
+
+    /** @var array<string,string> */
+    public const CLASS_LABELS = [
+        self::CLASS_EXPECTED => 'Expected',
+        self::CLASS_NEW => 'Newly observed',
+        self::CLASS_MISSING => 'Missing communication',
+    ];
+
+    public function __construct(
+        private readonly AkvoradoClient $client,
+        private readonly ExporterResolver $resolver,
+        private readonly IpEnricher $enricher,
+    ) {}
+
+    /**
+     * Extract (destination, protocol, port, bps) tuples from a 3-dimension Sankey payload
+     * (`['DstAddr', 'Proto', 'DstPort']`).
+     *
+     * @param array<string,mixed> $payload
+     * @return list<array{destination:string,protocol:string,port:string,bps:float}>
+     */
+    public static function extractDependencies(array $payload, int $limit = 60): array
+    {
+        $rows = $payload['rows'] ?? [];
+        $rates = $payload['xps'] ?? [];
+        if (! is_array($rows) || ! is_array($rates)) {
+            return [];
+        }
+
+        $agg = [];
+        foreach ($rows as $i => $row) {
+            if (! is_array($row) || count($row) < 3 || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $dst = trim((string) ($row[0] ?? ''));
+            $rawProto = trim((string) ($row[1] ?? ''));
+            $port = trim((string) ($row[2] ?? ''));
+            $bps = is_numeric($rates[$i] ?? null) ? max(0.0, (float) $rates[$i]) : 0.0;
+
+            if ($dst === '' || strtolower($dst) === 'other' || $bps <= 0.0) {
+                continue;
+            }
+            if ($port === '' || $port === '0' || strtolower($port) === 'other') {
+                continue;
+            }
+
+            $proto = match (strtolower($rawProto)) {
+                '6', 'tcp' => 'TCP',
+                '17', 'udp' => 'UDP',
+                '1', 'icmp' => 'ICMP',
+                '58', 'icmpv6' => 'ICMPv6',
+                default => strtoupper($rawProto),
+            };
+            $key = $dst.'|'.$proto.'|'.$port;
+            if (! isset($agg[$key])) {
+                $agg[$key] = ['destination' => $dst, 'protocol' => $proto, 'port' => $port, 'bps' => 0.0];
+            }
+            $agg[$key]['bps'] += $bps;
+        }
+
+        $list = array_values($agg);
+        usort($list, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+
+        return array_slice($list, 0, max(1, min(100, $limit)));
+    }
+
+    /**
+     * Compare historical baseline dependencies against recent active dependencies to
+     * classify each service relationship as Expected, Newly observed, or Missing communication.
+     *
+     * @param ?list<array{destination:string,protocol:string,port:string,bps:float}> $baseline Null if baseline query failed
+     * @param list<array{destination:string,protocol:string,port:string,bps:float}> $recent
+     * @param float $minBps Minimum bitrate noise floor
+     * @return array{
+     *     dependencies:list<array<string,mixed>>,
+     *     expectedCount:int,
+     *     newCount:int,
+     *     missingCount:int,
+     *     baselineAvailable:bool
+     * }
+     */
+    public static function classifyDependencies(
+        ?array $baseline,
+        array $recent,
+        float $minBps = 10_000.0,
+        int $recentMinutes = 60
+    ): array {
+        $baseMap = [];
+        if ($baseline !== null) {
+            foreach ($baseline as $row) {
+                $k = $row['destination'].'|'.$row['protocol'].'|'.$row['port'];
+                $baseMap[$k] = $row;
+            }
+        }
+
+        $recentMap = [];
+        foreach ($recent as $row) {
+            $k = $row['destination'].'|'.$row['protocol'].'|'.$row['port'];
+            $recentMap[$k] = $row;
+        }
+
+        $allKeys = array_unique(array_merge(array_keys($baseMap), array_keys($recentMap)));
+        $deps = [];
+        $expectedCount = 0;
+        $newCount = 0;
+        $missingCount = 0;
+
+        foreach ($allKeys as $k) {
+            $b = $baseMap[$k] ?? null;
+            $r = $recentMap[$k] ?? null;
+            $baseBps = $b !== null ? (float) $b['bps'] : 0.0;
+            $recBps = $r !== null ? (float) $r['bps'] : 0.0;
+            if (max($baseBps, $recBps) < $minBps) {
+                continue;
+            }
+
+            $ref = $r ?? $b;
+            $dst = (string) $ref['destination'];
+            $proto = (string) $ref['protocol'];
+            $port = (string) $ref['port'];
+            $service = FlowFormatter::serviceName($proto, $port);
+
+            if ($baseline === null) {
+                $class = self::CLASS_EXPECTED;
+                $lastSeen = 'Active (baseline unavailable)';
+                $expectedCount++;
+            } elseif ($b !== null && $r !== null) {
+                $class = self::CLASS_EXPECTED;
+                $lastSeen = 'Active in last '.$recentMinutes.'m';
+                $expectedCount++;
+            } elseif ($b === null && $r !== null) {
+                $class = self::CLASS_NEW;
+                $lastSeen = 'Now';
+                $newCount++;
+            } else {
+                $class = self::CLASS_MISSING;
+                $lastSeen = 'Absent for >'.$recentMinutes.'m';
+                $missingCount++;
+            }
+
+            $deps[] = [
+                'key' => $k,
+                'destination' => $dst,
+                'protocol' => $proto,
+                'port' => $port,
+                'service' => $service,
+                'serviceLabel' => $service !== null ? $service.' ('.$proto.' '.$port.')' : $proto.' '.$port,
+                'typicalBps' => $baseBps > 0.0 ? $baseBps : $recBps,
+                'recentBps' => $recBps,
+                'lastSeen' => $lastSeen,
+                'classification' => $class,
+                'classificationLabel' => self::CLASS_LABELS[$class],
+            ];
+        }
+
+        // Order: Missing communication first, then Newly observed, then Expected (by bitrate desc).
+        $order = [self::CLASS_MISSING => 0, self::CLASS_NEW => 1, self::CLASS_EXPECTED => 2];
+        usort($deps, static function (array $a, array $b) use ($order): int {
+            $oa = $order[$a['classification']] ?? 9;
+            $ob = $order[$b['classification']] ?? 9;
+            if ($oa !== $ob) {
+                return $oa <=> $ob;
+            }
+
+            return $b['typicalBps'] <=> $a['typicalBps'];
+        });
+
+        return [
+            'dependencies' => array_slice($deps, 0, 50),
+            'expectedCount' => $expectedCount,
+            'newCount' => $newCount,
+            'missingCount' => $missingCount,
+            'baselineAvailable' => $baseline !== null,
+        ];
+    }
+
+    /**
+     * Resolve a source target (IP, CIDR subnet, or LibreNMS device hostname/ID) and build
+     * its historical application dependency map across authorized exporters.
+     *
+     * @return array<string,mixed>
+     */
+    public function profile(
+        User $viewer,
+        string $rawTarget,
+        int $recentMinutes = 60,
+        int $baselineDays = 7,
+        ?int $locationId = null,
+        ?int $groupId = null
+    ): array {
+        $trimmed = trim($rawTarget);
+        if ($trimmed === '') {
+            throw new InvalidArgumentException('Enter a source IP address, CIDR subnet, or LibreNMS device hostname.');
+        }
+
+        $recentMinutes = in_array($recentMinutes, [15, 30, 60, 180, 360], true) ? $recentMinutes : 60;
+        $baselineDays = in_array($baselineDays, [1, 3, 7, 14], true) ? $baselineDays : 7;
+
+        // Resolve source target: IP / CIDR directly, or look up authorized LibreNMS device hostname/ID.
+        $srcFilterValue = null;
+        $targetDisplay = $trimmed;
+        $resolvedDevice = null;
+
+        if (IpEnricher::normalizeIp($trimmed) !== null) {
+            $srcFilterValue = IpEnricher::normalizeIp($trimmed);
+            $targetDisplay = $srcFilterValue;
+        } elseif (str_contains($trimmed, '/')) {
+            $parsed = IpInvestigatorService::parseTarget($trimmed);
+            $srcFilterValue = $parsed['value'];
+            $targetDisplay = $parsed['display'];
+        } else {
+            $devQuery = Device::query()->hasAccess($viewer);
+            if (ctype_digit($trimmed)) {
+                $devQuery->where('device_id', (int) $trimmed);
+            } else {
+                $devQuery->where(static function ($q) use ($trimmed): void {
+                    $q->where('hostname', $trimmed)->orWhere('display', $trimmed);
+                });
+            }
+            $dev = $devQuery->first(['device_id', 'hostname', 'display', 'ip', 'location_id']);
+            if ($dev === null) {
+                throw new InvalidArgumentException('Target must be a valid IPv4/IPv6 address, CIDR subnet, or an authorized LibreNMS device hostname.');
+            }
+            $devIp = IpEnricher::normalizeIp($dev->ip ?? $dev->hostname ?? null);
+            if ($devIp === null) {
+                throw new InvalidArgumentException('Could not determine a valid IP address for device "'.$trimmed.'".');
+            }
+            $srcFilterValue = $devIp;
+            $targetDisplay = trim((string) ($dev->display ?: $dev->hostname)).' ('.$devIp.')';
+            $resolvedDevice = ['device_id' => (int) $dev->device_id, 'name' => trim((string) ($dev->display ?: $dev->hostname))];
+        }
+
+        // Collect authorized exporter IPs in scope.
+        $deviceQuery = Device::query()->hasAccess($viewer);
+        DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, null, null);
+        $devices = $deviceQuery->limit(500)->get(['device_id', 'hostname', 'ip', 'sysName']);
+        $exporterIps = [];
+        foreach ($devices as $d) {
+            $res = $this->resolver->resolve($d);
+            if ($res !== null && ! empty($res['ip'])) {
+                $exporterIps[] = (string) $res['ip'];
+            }
+        }
+        $exporterIps = array_values(array_unique($exporterIps));
+        if ($exporterIps === []) {
+            return ['ok' => false, 'message' => 'No mapped Akvorado exporters found in the selected LibreNMS scope.'];
+        }
+
+        $scopeFilter = FlowQuery::multiExporterFilter(array_slice($exporterIps, 0, 50), []);
+        $fullFilter = '('.$scopeFilter.') AND SrcAddr = '.$srcFilterValue;
+
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $endIso = $now->format('Y-m-d\TH:i:s\Z');
+        $recentStartDt = $now->sub(new \DateInterval('PT'.$recentMinutes.'M'));
+        $recentStartIso = $recentStartDt->format('Y-m-d\TH:i:s\Z');
+        $baseStartIso = $recentStartDt->sub(new \DateInterval('P'.$baselineDays.'D'))->format('Y-m-d\TH:i:s\Z');
+
+        $cacheTtl = max(30, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
+        $cacheKey = 'akvorado-flow-v0280-deps:'.hash('sha256', json_encode([
+            'url' => (string) config('akvorado-flow.url', ''),
+            'filter' => $fullFilter,
+            'recent' => $recentMinutes,
+            'baseDays' => $baselineDays,
+        ]));
+
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                $raw = $cached;
+            } else {
+                $res = $this->client->postPool([
+                    'baseline' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $baseStartIso, 'end' => $recentStartIso,
+                            'filter' => $fullFilter, 'dimensions' => ['DstAddr', 'Proto', 'DstPort'],
+                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ],
+                    'recent' => [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $recentStartIso, 'end' => $endIso,
+                            'filter' => $fullFilter, 'dimensions' => ['DstAddr', 'Proto', 'DstPort'],
+                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ],
+                ]);
+                $raw = [
+                    'baseline' => ! empty($res['baseline']['ok']) ? $res['baseline']['data'] : null,
+                    'recent' => ! empty($res['recent']['ok']) ? $res['recent']['data'] : null,
+                ];
+                $ttl = in_array(null, $raw, true) ? AnomalyDetectionService::NEGATIVE_CACHE_TTL : $cacheTtl;
+                if ($ttl > 0) {
+                    Cache::put($cacheKey, $raw, $ttl);
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: dependency map query failed', ['exception_type' => get_class($e)]);
+
+            return ['ok' => false, 'message' => 'Could not reach Akvorado for application dependency mapping.'];
+        }
+
+        if ($raw['baseline'] === null && $raw['recent'] === null) {
+            return ['ok' => false, 'message' => 'Akvorado returned neither historical nor recent flow data for this target.'];
+        }
+
+        $baseRows = $raw['baseline'] !== null ? self::extractDependencies($raw['baseline'], 60) : null;
+        $recentRows = $raw['recent'] !== null ? self::extractDependencies($raw['recent'], 60) : [];
+
+        $classified = self::classifyDependencies($baseRows, $recentRows, 10_000.0, $recentMinutes);
+
+        $dstIps = array_values(array_unique(array_column($classified['dependencies'], 'destination')));
+        $ipDevices = $this->enricher->resolve($dstIps, $viewer, $locationId);
+
+        return [
+            'ok' => true,
+            'targetDisplay' => $targetDisplay,
+            'sourceFilter' => $srcFilterValue,
+            'resolvedDevice' => $resolvedDevice,
+            'recentMinutes' => $recentMinutes,
+            'baselineDays' => $baselineDays,
+            'dependencies' => $classified['dependencies'],
+            'expectedCount' => $classified['expectedCount'],
+            'newCount' => $classified['newCount'],
+            'missingCount' => $classified['missingCount'],
+            'baselineAvailable' => $classified['baselineAvailable'],
+            'ipDevices' => $ipDevices,
+            'generatedAt' => $now->format('Y-m-d H:i').' UTC',
+        ];
+    }
+}

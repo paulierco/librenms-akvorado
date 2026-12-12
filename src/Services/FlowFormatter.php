@@ -238,7 +238,7 @@ final class FlowFormatter
                 '389' => 'LDAP', '443' => 'HTTPS', '445' => 'SMB', '465' => 'SMTPS', '502' => 'Modbus-TCP',
                 '587' => 'Submission', '636' => 'LDAPS', '853' => 'DoT', '993' => 'IMAPS', '995' => 'POP3S',
                 '1433' => 'MSSQL', '1521' => 'Oracle', '1723' => 'PPTP', '1883' => 'MQTT', '2404' => 'IEC-104',
-                '3306' => 'MySQL', '3389' => 'RDP', '4840' => 'OPC-UA', '5060' => 'SIP', '5061' => 'SIPS',
+                '3200' => 'SAP-Dispatcher', '3300' => 'SAP-Gateway', '3306' => 'MySQL', '3389' => 'RDP', '4840' => 'OPC-UA', '5060' => 'SIP', '5061' => 'SIPS',
                 '5432' => 'PostgreSQL', '5900' => 'VNC', '6379' => 'Redis', '8080' => 'HTTP-Alt',
                 '8443' => 'HTTPS-Alt', '8883' => 'MQTTS', '9100' => 'JetDirect', '20000' => 'DNP3',
                 '34962' => 'PROFINET-RT', '34963' => 'PROFINET-RT', '34964' => 'PROFINET-CM',

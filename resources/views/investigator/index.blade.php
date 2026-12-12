@@ -239,6 +239,7 @@
                             </div>
                         </div>
                         <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <a href="{{ route('akvorado.dependencies', ['target' => $result['target']['display']]) }}" class="btn btn-default btn-xs"><i class="fa fa-sitemap"></i> Dependency map</a>
                             @if($ep && ($ep['device_id'] ?? null) !== null)
                                 <a href="{{ url('/device/'.$ep['device_id']) }}" class="btn btn-default btn-xs"><i class="fa fa-server"></i> LibreNMS device</a>
                             @endif
