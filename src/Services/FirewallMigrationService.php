@@ -1,0 +1,458 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use App\Models\Device;
+use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use InvalidArgumentException;
+
+/**
+ * 6. Firewall Migration Readiness Report (Palo Alto / FortiGate rollout support).
+ *
+ * Builds an evidence-based communication matrix from Akvorado flow observations
+ * with source VLAN/subnet labeling, optional destination subnet grouping, internal
+ * DNS/LibreNMS enrichment, Nautobot ownership links, infrequent-flow flagging,
+ * before-vs-after migration comparison, and CSV/PDF review export.
+ */
+final class FirewallMigrationService
+{
+    public function __construct(
+        private readonly AkvoradoClient $client,
+        private readonly ExporterResolver $resolver,
+        private readonly IpEnricher $enricher,
+    ) {}
+
+    /**
+     * Parse source/destination network definitions from comma- or newline-separated input.
+     * Supports bare IP/CIDR (`10.65.20.0/24`) or labeled entries (`Production VLAN=10.65.20.0/24`).
+     *
+     * @return list<array{label:string,cidr:string}>
+     */
+    public static function parseNetworkSpec(string $raw): array
+    {
+        $lines = preg_split('/[\r\n,]+/', trim($raw)) ?: [];
+        $out = [];
+        foreach ($lines as $entry) {
+            $entry = trim($entry);
+            if ($entry === '') {
+                continue;
+            }
+            $label = $entry;
+            $cidr = $entry;
+            if (str_contains($entry, '=')) {
+                [$lhs, $rhs] = explode('=', $entry, 2);
+                $label = trim($lhs) !== '' ? trim($lhs) : trim($rhs);
+                $cidr = trim($rhs);
+            }
+            $parts = explode('/', $cidr, 2);
+            $ip = filter_var($parts[0], FILTER_VALIDATE_IP);
+            $maxPfx = ($ip !== false && str_contains($ip, ':')) ? 128 : 32;
+            $pfx = $parts[1] ?? null;
+            if ($ip === false || ($pfx !== null && (! ctype_digit($pfx) || (int) $pfx < 0 || (int) $pfx > $maxPfx))) {
+                throw new InvalidArgumentException('Invalid IP/CIDR network specification: "'.$entry.'".');
+            }
+            $normalizedCidr = $pfx !== null ? $ip.'/'.(int) $pfx : $ip;
+            $out[] = ['label' => substr($label, 0, 64), 'cidr' => $normalizedCidr];
+            if (count($out) >= 25) {
+                break;
+            }
+        }
+
+        return $out;
+    }
+
+    /** Group an IPv4 address into its /24 subnet or IPv6 into its /64 subnet. */
+    public static function subnetOf(string $ip, int $v4Prefix = 24, int $v6Prefix = 64): string
+    {
+        $norm = IpEnricher::normalizeIp($ip);
+        if ($norm === null) {
+            return $ip;
+        }
+        if (str_contains($norm, ':')) {
+            $bin = @inet_pton($norm);
+            if ($bin === false || strlen($bin) !== 16) {
+                return $norm;
+            }
+            $masked = substr($bin, 0, 8).str_repeat("\x00", 8);
+
+            return inet_ntop($masked).'/'.$v6Prefix;
+        }
+        $long = ip2long($norm);
+        if ($long === false) {
+            return $norm;
+        }
+        $mask = $v4Prefix === 0 ? 0 : (~0 << (32 - $v4Prefix));
+
+        return long2ip($long & $mask).'/'.$v4Prefix;
+    }
+
+    /** Match an IP against labeled network specs, returning the first matching label or the IP itself. */
+    private static function labelForSource(string $ip, array $sourceSpecs): string
+    {
+        foreach ($sourceSpecs as $spec) {
+            if (OtSecurityService::ipInCidr($ip, $spec['cidr'])) {
+                return $spec['label'];
+            }
+        }
+
+        return $ip;
+    }
+
+    /**
+     * Build the firewall migration readiness table from multi-slice historical flows,
+     * with optional destination subnet grouping, infrequent-flow flagging, and
+     * before-vs-after migration delta classification.
+     *
+     * @param list<array{sliceIndex:int,daysAgo:int,flows:list<array{source:string,destination:string,protocol:string,port:string,bps:float}>}> $slices
+     * @param list<array{label:string,cidr:string}> $sourceSpecs
+     * @param ?list<array{source:string,destination:string,protocol:string,port:string,bps:float}> $postMigrationFlows
+     * @return array{rows:list<array<string,mixed>>,infrequentCount:int,droppedAfterCount:int,newAfterCount:int}
+     */
+    public static function buildReadinessMatrix(
+        array $slices,
+        array $sourceSpecs,
+        int $observationDays,
+        bool $groupBySubnet = false,
+        ?array $postMigrationFlows = null
+    ): array {
+        $observationDays = max(1, $observationDays);
+        $sliceCount = max(1, count($slices));
+        $agg = [];
+
+        foreach ($slices as $slice) {
+            $sIdx = (int) ($slice['sliceIndex'] ?? 0);
+            $daysAgo = max(0, (int) ($slice['daysAgo'] ?? 0));
+            foreach ((array) ($slice['flows'] ?? []) as $f) {
+                $src = (string) ($f['source'] ?? '');
+                $dst = (string) ($f['destination'] ?? '');
+                $proto = strtoupper(trim((string) ($f['protocol'] ?? '')));
+                $port = trim((string) ($f['port'] ?? ''));
+                $bps = max(0.0, (float) ($f['bps'] ?? 0.0));
+                if ($src === '' || $dst === '' || $port === '' || $port === '0' || $bps <= 0.0) {
+                    continue;
+                }
+
+                $srcLabel = self::labelForSource($src, $sourceSpecs);
+                $dstKey = $groupBySubnet ? self::subnetOf($dst) : $dst;
+                $k = $srcLabel.'|'.$dstKey.'|'.$proto.'|'.$port;
+
+                if (! isset($agg[$k])) {
+                    $agg[$k] = [
+                        'sourceLabel' => $srcLabel,
+                        'destination' => $dstKey,
+                        'sampleDstIp' => $dst,
+                        'protocol' => $proto,
+                        'port' => $port,
+                        'service' => FlowFormatter::serviceName($proto, $port),
+                        'slicesSeen' => [],
+                        'minDaysAgo' => $daysAgo,
+                        'bpsSum' => 0.0,
+                        'bpsSamples' => 0,
+                    ];
+                }
+                $agg[$k]['slicesSeen'][$sIdx] = true;
+                if ($daysAgo < $agg[$k]['minDaysAgo']) {
+                    $agg[$k]['minDaysAgo'] = $daysAgo;
+                }
+                $agg[$k]['bpsSum'] += $bps;
+                $agg[$k]['bpsSamples']++;
+            }
+        }
+
+        // Index optional post-migration flows for before-vs-after comparison.
+        $postMap = null;
+        if ($postMigrationFlows !== null) {
+            $postMap = [];
+            foreach ($postMigrationFlows as $pf) {
+                $src = (string) ($pf['source'] ?? '');
+                $dst = (string) ($pf['destination'] ?? '');
+                $proto = strtoupper(trim((string) ($pf['protocol'] ?? '')));
+                $port = trim((string) ($pf['port'] ?? ''));
+                $bps = max(0.0, (float) ($pf['bps'] ?? 0.0));
+                if ($src === '' || $dst === '' || $port === '' || $port === '0' || $bps <= 0.0) {
+                    continue;
+                }
+                $srcLabel = self::labelForSource($src, $sourceSpecs);
+                $dstKey = $groupBySubnet ? self::subnetOf($dst) : $dst;
+                $k = $srcLabel.'|'.$dstKey.'|'.$proto.'|'.$port;
+                $postMap[$k] = ($postMap[$k] ?? 0.0) + $bps;
+            }
+        }
+
+        $rows = [];
+        $infrequentCount = 0;
+        $droppedAfterCount = 0;
+        $newAfterCount = 0;
+
+        foreach ($agg as $k => $item) {
+            $seenSlices = count($item['slicesSeen']);
+            $estDays = (int) max(1, min($observationDays, round($observationDays * ($seenSlices / $sliceCount))));
+            $infrequent = ($seenSlices === 1 && $sliceCount >= 3) || (($estDays / $observationDays) <= 0.25);
+            if ($infrequent) {
+                $infrequentCount++;
+            }
+
+            $lastSeen = match (true) {
+                $item['minDaysAgo'] === 0 => 'Today',
+                $item['minDaysAgo'] === 1 => 'Yesterday',
+                default => $item['minDaysAgo'].' days ago',
+            };
+
+            $migrationDelta = null;
+            if ($postMap !== null) {
+                if (isset($postMap[$k])) {
+                    $migrationDelta = 'preserved';
+                } else {
+                    $migrationDelta = 'dropped_after';
+                    $droppedAfterCount++;
+                }
+            }
+
+            $rows[] = [
+                'sourceLabel' => $item['sourceLabel'],
+                'destination' => $item['destination'],
+                'sampleDstIp' => $item['sampleDstIp'],
+                'protocol' => $item['protocol'],
+                'port' => $item['port'],
+                'service' => $item['service'],
+                'daysObserved' => $estDays,
+                'observationDays' => $observationDays,
+                'daysLabel' => $estDays.'/'.$observationDays,
+                'lastSeen' => $lastSeen,
+                'infrequent' => $infrequent,
+                'avgBps' => $item['bpsSum'] / max(1, $item['bpsSamples']),
+                'migrationDelta' => $migrationDelta,
+            ];
+        }
+
+        // Surface any brand-new communications seen only after migration.
+        if ($postMap !== null) {
+            foreach ($postMap as $k => $bps) {
+                if (isset($agg[$k])) {
+                    continue;
+                }
+                [$srcLabel, $dstKey, $proto, $port] = explode('|', $k, 4);
+                $newAfterCount++;
+                $rows[] = [
+                    'sourceLabel' => $srcLabel,
+                    'destination' => $dstKey,
+                    'sampleDstIp' => $dstKey,
+                    'protocol' => $proto,
+                    'port' => $port,
+                    'service' => FlowFormatter::serviceName($proto, $port),
+                    'daysObserved' => 1,
+                    'observationDays' => $observationDays,
+                    'daysLabel' => 'Post-only',
+                    'lastSeen' => 'Today',
+                    'infrequent' => false,
+                    'avgBps' => $bps,
+                    'migrationDelta' => 'new_after',
+                ];
+            }
+        }
+
+        usort($rows, static fn (array $a, array $b): int => $b['avgBps'] <=> $a['avgBps']);
+
+        return [
+            'rows' => array_slice($rows, 0, 150),
+            'infrequentCount' => $infrequentCount,
+            'droppedAfterCount' => $droppedAfterCount,
+            'newAfterCount' => $newAfterCount,
+        ];
+    }
+
+    /** Export the readiness report as RFC-4180 CSV with spreadsheet formula-injection protection. */
+    public static function toCsv(array $report): string
+    {
+        $safe = static function (string $val): string {
+            if ($val !== '' && in_array($val[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+                $val = "'".$val;
+            }
+
+            return '"'.str_replace('"', '""', $val).'"';
+        };
+
+        $lines = [
+            '# Firewall Migration Readiness Report (Evidence for Review — Sampled Flow Telemetry)',
+            '# Generated: '.(string) ($report['generatedAt'] ?? gmdate('Y-m-d H:i').' UTC'),
+            '# Observation period: '.(int) ($report['observationDays'] ?? 7).' days · Exporters: '.(int) ($report['includedExporters'] ?? 0).'/'.(int) ($report['totalExporters'] ?? 0),
+            'Source,Destination,Resolved Name,Protocol,Port,Service,Days Observed,Last Seen,Infrequent,Avg Bitrate (bps),Migration Status',
+        ];
+
+        $ipDevices = $report['ipDevices'] ?? [];
+        foreach ((array) ($report['rows'] ?? []) as $r) {
+            $dev = $ipDevices[$r['sampleDstIp']] ?? null;
+            $resolvedName = is_array($dev) && ! empty($dev['name']) ? (string) $dev['name'] : '';
+            $lines[] = implode(',', [
+                $safe((string) $r['sourceLabel']),
+                $safe((string) $r['destination']),
+                $safe($resolvedName),
+                $safe((string) $r['protocol']),
+                $safe((string) $r['port']),
+                $safe((string) ($r['service'] ?? '')),
+                $safe((string) $r['daysLabel']),
+                $safe((string) $r['lastSeen']),
+                $safe(! empty($r['infrequent']) ? 'Yes' : 'No'),
+                $safe((string) round((float) $r['avgBps'])),
+                $safe((string) ($r['migrationDelta'] ?? 'baseline')),
+            ]);
+        }
+
+        return implode("\r\n", $lines)."\r\n";
+    }
+
+    /**
+     * Generate the full Firewall Migration Readiness Report across authorized exporters.
+     *
+     * @return array<string,mixed>
+     */
+    public function generate(
+        User $viewer,
+        string $rawSources,
+        string $rawDestinations = '',
+        int $observationDays = 7,
+        bool $groupBySubnet = false,
+        ?int $locationId = null,
+        ?int $groupId = null,
+        bool $compareAfterMigration = false
+    ): array {
+        $sourceSpecs = self::parseNetworkSpec($rawSources);
+        if ($sourceSpecs === []) {
+            throw new InvalidArgumentException('Specify at least one source VLAN or CIDR network (e.g. Production VLAN=10.65.20.0/24).');
+        }
+        $destSpecs = trim($rawDestinations) !== '' ? self::parseNetworkSpec($rawDestinations) : [];
+
+        $retentionDays = max(1, min(365, (int) config('akvorado-flow.retention_days', 8)));
+        $observationDays = max(1, min($retentionDays, $observationDays));
+
+        $deviceQuery = Device::query()->hasAccess($viewer);
+        DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, null, null);
+        $devices = $deviceQuery->limit(500)->get(['device_id', 'hostname', 'ip', 'sysName']);
+
+        $exporterIps = [];
+        foreach ($devices as $d) {
+            $res = $this->resolver->resolve($d);
+            if ($res !== null && ! empty($res['ip'])) {
+                $exporterIps[] = (string) $res['ip'];
+            }
+        }
+        $exporterIps = array_values(array_unique($exporterIps));
+        if ($exporterIps === []) {
+            return ['ok' => false, 'message' => 'No mapped Akvorado exporters found in the selected scope.'];
+        }
+
+        $selectedExporters = array_slice($exporterIps, 0, 50);
+        $scopeFilter = FlowQuery::multiExporterFilter($selectedExporters, []);
+        $srcClauses = array_map(static fn (array $s): string => 'SrcAddr = '.$s['cidr'], $sourceSpecs);
+        $filter = '('.$scopeFilter.') AND ('.implode(' OR ', $srcClauses).')';
+        if ($destSpecs !== []) {
+            $dstClauses = array_map(static fn (array $d): string => 'DstAddr = '.$d['cidr'], $destSpecs);
+            $filter .= ' AND ('.implode(' OR ', $dstClauses).')';
+        }
+
+        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $endTs = $now->getTimestamp();
+        $numSlices = min(4, max(1, $observationDays));
+        $sliceSeconds = (int) floor(($observationDays * 86400) / $numSlices);
+
+        $cacheTtl = max(60, min(600, (int) config('akvorado-flow.cache_seconds', 60) * 3));
+        $cacheKey = 'akvorado-flow-v0290-fw:'.hash('sha256', json_encode([
+            'url' => (string) config('akvorado-flow.url', ''),
+            'filter' => $filter,
+            'days' => $observationDays,
+            'cmp' => $compareAfterMigration,
+        ]));
+
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                $raw = $cached;
+            } else {
+                $requests = [];
+                for ($i = 0; $i < $numSlices; $i++) {
+                    $sEnd = $endTs - ($i * $sliceSeconds);
+                    $sStart = $sEnd - $sliceSeconds;
+                    $requests['slice_'.$i] = [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => gmdate('Y-m-d\TH:i:s\Z', $sStart),
+                            'end' => gmdate('Y-m-d\TH:i:s\Z', $sEnd),
+                            'filter' => $filter,
+                            'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
+                            'limit' => 80, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ];
+                }
+                if ($compareAfterMigration) {
+                    $requests['post_mig'] = [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => gmdate('Y-m-d\TH:i:s\Z', $endTs - 86400),
+                            'end' => gmdate('Y-m-d\TH:i:s\Z', $endTs),
+                            'filter' => $filter,
+                            'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
+                            'limit' => 80, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ];
+                }
+                $responses = $this->client->postPool($requests);
+                $raw = [];
+                foreach ($responses as $k => $r) {
+                    $raw[$k] = ! empty($r['ok']) ? $r['data'] : null;
+                }
+                $ttl = in_array(null, $raw, true) ? AnomalyDetectionService::NEGATIVE_CACHE_TTL : $cacheTtl;
+                if ($ttl > 0) {
+                    Cache::put($cacheKey, $raw, $ttl);
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: firewall migration report query failed', ['exception_type' => get_class($e)]);
+
+            return ['ok' => false, 'message' => 'Could not reach Akvorado for firewall readiness report.'];
+        }
+
+        $slices = [];
+        for ($i = 0; $i < $numSlices; $i++) {
+            $payload = $raw['slice_'.$i] ?? null;
+            $flows = is_array($payload) ? FlowFormatter::detailedFlows($payload, 80) : [];
+            $slices[] = [
+                'sliceIndex' => $i,
+                'daysAgo' => (int) floor(($i * $sliceSeconds) / 86400),
+                'flows' => $flows,
+            ];
+        }
+        $postFlows = $compareAfterMigration && is_array($raw['post_mig'] ?? null)
+            ? FlowFormatter::detailedFlows($raw['post_mig'], 80)
+            : null;
+
+        $matrix = self::buildReadinessMatrix($slices, $sourceSpecs, $observationDays, $groupBySubnet, $postFlows);
+
+        $ips = array_values(array_unique(array_column($matrix['rows'], 'sampleDstIp')));
+        $ipDevices = $this->enricher->resolve($ips, $viewer, $locationId);
+
+        $hasNautobot = class_exists(\App\View\Components\Device\PageTabs::class)
+            && isset(\App\View\Components\Device\PageTabs::$tabsClasses['nautobot']);
+
+        return [
+            'ok' => true,
+            'observationDays' => $observationDays,
+            'retentionDays' => $retentionDays,
+            'groupBySubnet' => $groupBySubnet,
+            'compareAfterMigration' => $compareAfterMigration,
+            'totalExporters' => count($exporterIps),
+            'includedExporters' => count($selectedExporters),
+            'rows' => $matrix['rows'],
+            'infrequentCount' => $matrix['infrequentCount'],
+            'droppedAfterCount' => $matrix['droppedAfterCount'],
+            'newAfterCount' => $matrix['newAfterCount'],
+            'ipDevices' => $ipDevices,
+            'hasNautobot' => $hasNautobot,
+            'caveat' => 'Observed communication is presented as evidence for firewall engineering review, not a complete rule guarantee. Sampled flow telemetry may miss infrequent scheduled tasks, failover heartbeats, or L2-only protocols.',
+            'generatedAt' => $now->format('Y-m-d H:i').' UTC',
+        ];
+    }
+}

@@ -1,0 +1,1 @@
+<a href="{{ route('akvorado.firewall') }}"><i class="fa fa-shield fa-fw fa-lg" aria-hidden="true"></i> Akvorado — Firewall Readiness</a>

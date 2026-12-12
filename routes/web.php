@@ -53,6 +53,12 @@ Route::middleware(['web', 'auth'])
 Route::middleware(['web', 'auth'])
     ->get('/plugin/akvorado/dependencies', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\DependencyMapController::class)
     ->name('akvorado.dependencies');
+Route::middleware(['web', 'auth'])
+    ->get('/plugin/akvorado/firewall-readiness', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\FirewallMigrationController::class, 'index'])
+    ->name('akvorado.firewall');
+Route::middleware(['web', 'auth'])
+    ->get('/plugin/akvorado/firewall-readiness/csv', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\FirewallMigrationController::class, 'csv'])
+    ->name('akvorado.firewall.csv');
 // Opt-in advanced filter syntax validation & autocomplete (off unless AKVORADO_FLOW_ADVANCED_FILTER=true).
 Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/akvorado/filter/validate', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoFilterAssistController::class, 'validateFilter'])

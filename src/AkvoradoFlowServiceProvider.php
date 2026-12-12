@@ -14,6 +14,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\AkvoradoFlow\Console\CheckExporterHealthCommand;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoDependenciesMenu;
+use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoFirewallMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoGlobalMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoHealthMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoInventoryMenu;
@@ -87,6 +88,7 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInvestigatorMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoDependenciesMenu::class);
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoFirewallMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoPathMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoHealthMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoOtSecurityMenu::class);
