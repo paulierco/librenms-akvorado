@@ -150,8 +150,57 @@ assertEq(AnomalyDetectionService::parseReferenceTime(''), null, 'Blank reference
 // 2.9: README consistency checks
 // -----------------------------------------------------------------------------
 $readme = file_get_contents(__DIR__.'/../README.md');
-assertTrue(is_string($readme) && (bool) preg_match('/0\.2[5-9]\.\d+/', $readme), 'README references v0.25+ release');
+assertTrue(is_string($readme) && (bool) preg_match('/0\.(?:2[5-9]|3\d)\.\d+/', $readme), 'README references v0.25+ release');
 assertTrue(! str_contains($readme, '0.24.0'), 'README no longer has outdated 0.24.0 install command');
 assertTrue(! str_contains($readme, 'When those dates expire, the saved view opens using its saved rolling lookback'), 'README no longer claims expired fixed views fall back to rolling');
 
-echo "ALL v0.25.0 ANOMALY AUDIT TESTS PASSED\n";
+// -----------------------------------------------------------------------------
+// 7: Production shift-aware calendar baselines (Tuesday 03:00 vs Sunday 03:00)
+// -----------------------------------------------------------------------------
+$factorySched = AnomalyDetectionService::resolveSchedule('Arad-Plant', json_encode([
+    'Arad-Plant' => [
+        'timezone' => 'Europe/Bucharest',
+        'mode' => 'shifts',
+        'weekdays' => [1, 2, 3, 4, 5],
+        'shifts' => [
+            ['name' => 'Shift 1', 'start' => 6, 'end' => 14],
+            ['name' => 'Shift 2', 'start' => 14, 'end' => 22],
+            ['name' => 'Shift 3', 'start' => 22, 'end' => 6],
+        ],
+        'weekend_production' => false,
+        'holidays' => ['2026-12-25'],
+        'shutdown_periods' => [['start' => '2026-12-24', 'end' => '2027-01-02', 'label' => 'Winter shutdown']],
+        'backup_windows' => [['day' => null, 'start' => 1, 'end' => 2]],
+    ],
+], JSON_THROW_ON_ERROR));
+
+// Historical baseline: weekday 03:00 local = ~500 Mbps (Shift 3), weekend 03:00 local = ~10 Mbps (idle)
+$factoryBase = [
+    ['ts' => strtotime('2026-11-17 03:00:00 Europe/Bucharest'), 'value' => 490_000_000.0], // Tue
+    ['ts' => strtotime('2026-11-24 03:00:00 Europe/Bucharest'), 'value' => 510_000_000.0], // Tue
+    ['ts' => strtotime('2026-12-01 03:00:00 Europe/Bucharest'), 'value' => 500_000_000.0], // Tue
+    ['ts' => strtotime('2026-11-22 03:00:00 Europe/Bucharest'), 'value' => 10_000_000.0],  // Sun
+    ['ts' => strtotime('2026-11-29 03:00:00 Europe/Bucharest'), 'value' => 11_000_000.0],  // Sun
+    ['ts' => strtotime('2026-12-06 03:00:00 Europe/Bucharest'), 'value' => 9_000_000.0],   // Sun
+];
+// Observe 500 Mbps on Tuesday 03:00 (normal Shift 3) AND 500 Mbps on Sunday 03:00 (anomalous weekend!)
+$factoryObs = [
+    ['ts' => strtotime('2026-12-08 03:00:00 Europe/Bucharest'), 'value' => 500_000_000.0], // Tue 03:00 -> normal
+    ['ts' => strtotime('2026-12-13 03:00:00 Europe/Bucharest'), 'value' => 500_000_000.0], // Sun 03:00 -> ANOMALY
+];
+$factoryRes = AnomalyDetectionService::detectSeriesAnomalies($factoryBase, $factoryObs, 1_000_000.0, 3.5, $factorySched);
+assertEq(count($factoryRes['anomalies']), 1, 'Only Sunday 03:00 (500 Mbps) is flagged anomalous; Tuesday 03:00 Shift 3 is normal');
+assertEq($factoryRes['series'][0]['anomalous'], false, 'Tuesday 03:00 500 Mbps is normal during Shift 3');
+assertEq($factoryRes['series'][0]['calendar_profile'], 'Shift 3 · Weekday', 'Tuesday 03:00 tagged Shift 3 · Weekday');
+assertEq($factoryRes['series'][1]['anomalous'], true, 'Sunday 03:00 500 Mbps is flagged anomalous against weekend baseline');
+assertEq($factoryRes['series'][1]['calendar_profile'], 'Weekend', 'Sunday 03:00 tagged Weekend');
+
+// Verify holiday, shutdown, and backup window calendar classifications
+$shut = AnomalyDetectionService::classifyActivityPeriod(strtotime('2026-12-28 10:00:00 Europe/Bucharest'), $factorySched);
+assertEq($shut['in_shutdown'], true, 'Dec 28 falls inside Winter shutdown period');
+assertEq($shut['calendar_profile'], 'Winter shutdown', 'Shutdown label preserved');
+$bkp = AnomalyDetectionService::classifyActivityPeriod(strtotime('2026-12-08 01:30:00 Europe/Bucharest'), $factorySched);
+assertEq($bkp['in_backup'], true, '01:30 local classified inside scheduled backup window');
+assertEq($bkp['calendar_profile'], 'Scheduled backup', 'Backup window tagged Scheduled backup');
+
+echo "ALL v0.25.0+ ANOMALY AUDIT & SHIFT CALENDAR TESTS PASSED\n";

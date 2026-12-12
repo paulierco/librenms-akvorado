@@ -83,7 +83,7 @@
             <div class="form-group">
                 <label for="akv-anom-days" style="display:block;font-size:11px">Learning baseline</label>
                 <select id="akv-anom-days" name="learning_days" class="form-control input-sm">
-                    @foreach([3 => '3 days', 5 => '5 days', 7 => '7 days (recommended)', 14 => '14 days', 28 => '28 days'] as $d => $lbl)
+                    @foreach([3 => '3 days', 5 => '5 days', 7 => '7 days (1 week)', 14 => '14 days (2 weeks)', 28 => '28 days (4 weeks)', 56 => '56 days (8 weeks)', 84 => '84 days (12 weeks)'] as $d => $lbl)
                         <option value="{{ $d }}" @selected($learningDays === $d)>{{ $lbl }}</option>
                     @endforeach
                 </select>
@@ -209,6 +209,7 @@
                                     <tr>
                                         <td>
                                             {{ $a['full_label'] }}
+                                            @if(!empty($a['calendar_profile']))<span class="akv-anom-badge svc">{{ $a['calendar_profile'] }}</span>@endif
                                             @if(!empty($a['in_maintenance']))<span class="akv-anom-badge svc">Maintenance</span>@elseif($a['off_hours'])<span class="akv-anom-badge off">Off-hours</span>@endif
                                         </td>
                                         <td><span class="akv-anom-badge crit">L3 Bitrate</span></td>
@@ -226,6 +227,7 @@
                                     <tr>
                                         <td>
                                             {{ $a['full_label'] }}
+                                            @if(!empty($a['calendar_profile']))<span class="akv-anom-badge svc">{{ $a['calendar_profile'] }}</span>@endif
                                             @if(!empty($a['in_maintenance']))<span class="akv-anom-badge svc">Maintenance</span>@elseif($a['off_hours'])<span class="akv-anom-badge off">Off-hours</span>@endif
                                         </td>
                                         <td><span class="akv-anom-badge crit">Packet rate</span></td>

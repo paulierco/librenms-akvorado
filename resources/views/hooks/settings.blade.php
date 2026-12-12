@@ -277,13 +277,13 @@
         </div>
 
         <div class="panel panel-default">
-            <div class="panel-heading"><strong>Site Timezones, Shifts &amp; Maintenance Schedules</strong></div>
+            <div class="panel-heading"><strong>Site Timezones, Production Shifts &amp; Calendar Schedules</strong></div>
             <div class="panel-body">
                 <div class="form-group" style="margin-bottom:0">
-                    <label for="akv-set-site-schedules">Per-Location Anomaly Schedules (JSON) <small class="text-muted"><code>AKVORADO_FLOW_SITE_SCHEDULES</code></small></label>
+                    <label for="akv-set-site-schedules">Per-Location Production Calendars (JSON) <small class="text-muted"><code>AKVORADO_FLOW_SITE_SCHEDULES</code></small></label>
                     <textarea id="akv-set-site-schedules" class="form-control" name="settings[site_schedules]" rows="4" style="font-family:monospace;font-size:12px"
-                              placeholder='{"default":{"timezone":"UTC","mode":"business","weekdays":[1,2,3,4,5],"start_hour":8,"end_hour":18},"Arad-Plant":{"timezone":"Europe/Bucharest","mode":"24x7"},"Munich":{"timezone":"Europe/Berlin","shifts":[{"start":6,"end":14},{"start":14,"end":22}],"maintenance_windows":[{"day":7,"start":2,"end":5}]}}'>{{ $val('site_schedules', '{}') }}</textarea>
-                    <p class="help-block">Map LibreNMS location names (or <code>default</code>) to local <code>timezone</code>, <code>mode</code> (<code>business</code>, <code>24x7</code>, or <code>shifts</code>), <code>shifts</code>, <code>weekdays</code>, <code>weekend_hours</code>, and <code>maintenance_windows</code> so off-hours anomaly badges match local operations.</p>
+                              placeholder='{"Arad-Plant":{"timezone":"Europe/Bucharest","mode":"shifts","weekdays":[1,2,3,4,5],"shifts":[{"name":"Shift 1","start":6,"end":14},{"name":"Shift 2","start":14,"end":22},{"name":"Shift 3","start":22,"end":6}],"weekend_production":false,"holidays":["2026-12-25"],"shutdown_periods":[{"start":"2026-12-24","end":"2027-01-02","label":"Winter shutdown"}],"backup_windows":[{"day":null,"start":1,"end":3}],"maintenance_windows":[{"day":7,"start":2,"end":5}]}}'>{{ $val('site_schedules', '{}') }}</textarea>
+                    <p class="help-block">Map LibreNMS locations (or <code>default</code>) to local <code>timezone</code>, <code>mode</code> (<code>business</code>, <code>24x7</code>, <code>shifts</code>), named <code>shifts</code>, <code>weekend_production</code>, <code>holidays</code>, <code>shutdown_periods</code>, <code>backup_windows</code>, and <code>maintenance_windows</code>. Baselines are bucketed separately by calendar profile (e.g. weekday 3rd shift vs. Sunday 03:00).</p>
                 </div>
             </div>
         </div>

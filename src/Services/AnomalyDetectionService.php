@@ -259,15 +259,20 @@ final class AnomalyDetectionService
             'end_hour' => isset($matched['end_hour']) ? max(1, min(24, (int) $matched['end_hour'])) : self::BUSINESS_HOUR_END,
             'shifts' => is_array($matched['shifts'] ?? null) ? $matched['shifts'] : [],
             'weekend_hours' => is_array($matched['weekend_hours'] ?? null) ? $matched['weekend_hours'] : null,
+            'weekend_production' => ! empty($matched['weekend_production']),
+            'holidays' => is_array($matched['holidays'] ?? null) ? array_values(array_filter(array_map('strval', $matched['holidays']))) : [],
+            'shutdown_periods' => is_array($matched['shutdown_periods'] ?? null) ? $matched['shutdown_periods'] : [],
+            'backup_windows' => is_array($matched['backup_windows'] ?? null) ? $matched['backup_windows'] : [],
             'maintenance_windows' => is_array($matched['maintenance_windows'] ?? null) ? $matched['maintenance_windows'] : [],
         ];
     }
 
     /**
-     * Classify a unix timestamp against a site's local timezone, 24/7 mode,
-     * shift windows, weekday/weekend hours, and maintenance windows.
+     * Classify a unix timestamp against a site's local timezone, production shifts,
+     * weekday/weekend calendars, local holidays, factory shutdown periods, scheduled
+     * backup windows, and planned maintenance windows.
      *
-     * @return array{off_hours:bool,in_maintenance:bool,timezone:string,local_label:string,local_hour:int,mode:string}
+     * @return array{off_hours:bool,in_maintenance:bool,in_backup:bool,is_holiday:bool,in_shutdown:bool,day_type:string,shift_name:?string,calendar_key:string,calendar_profile:string,timezone:string,local_label:string,local_hour:int,mode:string}
      */
     public static function classifyActivityPeriod(int $timestamp, ?array $schedule = null): array
     {
@@ -283,9 +288,10 @@ final class AnomalyDetectionService
         $dt = (new \DateTimeImmutable('@'.$timestamp))->setTimezone($tz);
         $dow = (int) $dt->format('N'); // 1=Mon .. 7=Sun
         $hour = (int) $dt->format('G'); // 0..23
+        $dateStr = $dt->format('Y-m-d');
         $mode = (string) ($sched['mode'] ?? 'business');
 
-        // 1. Maintenance windows take precedence over off-hours classification.
+        // 1. Maintenance windows
         $inMaintenance = false;
         foreach ((array) ($sched['maintenance_windows'] ?? []) as $mw) {
             if (! is_array($mw)) {
@@ -295,49 +301,119 @@ final class AnomalyDetectionService
             if ($mwDay !== null && $mwDay !== $dow) {
                 continue;
             }
-            $mwStart = isset($mw['start']) ? (int) $mw['start'] : 0;
-            $mwEnd = isset($mw['end']) ? (int) $mw['end'] : 0;
-            if (self::hourInRange($hour, $mwStart, $mwEnd)) {
+            if (self::hourInRange($hour, (int) ($mw['start'] ?? 0), (int) ($mw['end'] ?? 0))) {
                 $inMaintenance = true;
                 break;
             }
         }
 
-        // 2. Determine whether the local hour is within active operating hours.
-        if ($mode === '24x7') {
-            $isActive = true;
-        } else {
-            $weekdays = is_array($sched['weekdays'] ?? null) && $sched['weekdays'] !== []
-                ? array_map('intval', $sched['weekdays'])
-                : [1, 2, 3, 4, 5];
-            $isWorkday = in_array($dow, $weekdays, true);
-
-            if (! $isWorkday) {
-                $wk = is_array($sched['weekend_hours'] ?? null) ? $sched['weekend_hours'] : null;
-                $isActive = $wk !== null && isset($wk['start'], $wk['end'])
-                    ? self::hourInRange($hour, (int) $wk['start'], (int) $wk['end'])
-                    : false;
-            } elseif (! empty($sched['shifts']) && is_array($sched['shifts'])) {
-                $isActive = false;
-                foreach ($sched['shifts'] as $shift) {
-                    if (is_array($shift) && isset($shift['start'], $shift['end'])
-                        && self::hourInRange($hour, (int) $shift['start'], (int) $shift['end'])) {
-                        $isActive = true;
-                        break;
-                    }
-                }
-            } else {
-                $startHour = (int) ($sched['start_hour'] ?? self::BUSINESS_HOUR_START);
-                $endHour = (int) ($sched['end_hour'] ?? self::BUSINESS_HOUR_END);
-                $isActive = self::hourInRange($hour, $startHour, $endHour);
+        // 2. Scheduled backup windows
+        $inBackup = false;
+        foreach ((array) ($sched['backup_windows'] ?? []) as $bw) {
+            if (! is_array($bw)) {
+                continue;
+            }
+            $bwDay = isset($bw['day']) && $bw['day'] !== null ? (int) $bw['day'] : null;
+            if ($bwDay !== null && $bwDay !== $dow) {
+                continue;
+            }
+            if (self::hourInRange($hour, (int) ($bw['start'] ?? 0), (int) ($bw['end'] ?? 0))) {
+                $inBackup = true;
+                break;
             }
         }
+
+        // 3. Local holidays & factory shutdown periods
+        $isHoliday = in_array($dateStr, (array) ($sched['holidays'] ?? []), true);
+        $inShutdown = false;
+        $shutdownLabel = null;
+        foreach ((array) ($sched['shutdown_periods'] ?? []) as $sp) {
+            if (! is_array($sp) || empty($sp['start']) || empty($sp['end'])) {
+                continue;
+            }
+            if ($dateStr >= (string) $sp['start'] && $dateStr <= (string) $sp['end']) {
+                $inShutdown = true;
+                $shutdownLabel = is_string($sp['label'] ?? null) && trim($sp['label']) !== '' ? trim($sp['label']) : 'Factory shutdown';
+                break;
+            }
+        }
+
+        // 4. Determine day type, active shift, and whether the local hour is within active operating hours.
+        $weekdays = is_array($sched['weekdays'] ?? null) && $sched['weekdays'] !== []
+            ? array_map('intval', $sched['weekdays'])
+            : [1, 2, 3, 4, 5];
+        $isWorkday = in_array($dow, $weekdays, true);
+        $weekendProd = ! empty($sched['weekend_production']);
+        $shiftName = null;
+
+        if ($inShutdown) {
+            $isActive = false;
+            $dayType = 'shutdown';
+        } elseif ($isHoliday) {
+            $isActive = false;
+            $dayType = 'holiday';
+        } elseif ($mode === '24x7') {
+            $isActive = true;
+            $dayType = $isWorkday ? 'weekday' : 'weekend_production';
+        } elseif (! $isWorkday) {
+            $wk = is_array($sched['weekend_hours'] ?? null) ? $sched['weekend_hours'] : null;
+            if ($weekendProd) {
+                $isActive = true;
+                $dayType = 'weekend_production';
+            } elseif ($wk !== null && isset($wk['start'], $wk['end'])) {
+                $isActive = self::hourInRange($hour, (int) $wk['start'], (int) $wk['end']);
+                $dayType = $isActive ? 'weekend_production' : 'weekend';
+            } else {
+                $isActive = false;
+                $dayType = 'weekend';
+            }
+        } elseif (! empty($sched['shifts']) && is_array($sched['shifts'])) {
+            $isActive = false;
+            $dayType = 'weekday';
+            foreach ($sched['shifts'] as $idx => $shift) {
+                if (is_array($shift) && isset($shift['start'], $shift['end'])
+                    && self::hourInRange($hour, (int) $shift['start'], (int) $shift['end'])) {
+                    $isActive = true;
+                    $shiftName = is_string($shift['name'] ?? null) && trim($shift['name']) !== ''
+                        ? trim($shift['name'])
+                        : 'Shift '.($idx + 1);
+                    break;
+                }
+            }
+        } else {
+            $startHour = (int) ($sched['start_hour'] ?? self::BUSINESS_HOUR_START);
+            $endHour = (int) ($sched['end_hour'] ?? self::BUSINESS_HOUR_END);
+            $isActive = self::hourInRange($hour, $startHour, $endHour);
+            $dayType = 'weekday';
+        }
+
+        // Calendar baseline key separates weekday vs. weekend vs. holiday vs. shutdown vs. backup windows.
+        $bucketType = $inBackup ? 'backup' : $dayType;
+        $calendarKey = $bucketType.'|'.$hour;
+
+        $profile = match (true) {
+            $inMaintenance => 'Planned maintenance',
+            $inBackup => 'Scheduled backup',
+            $inShutdown => $shutdownLabel ?? 'Factory shutdown',
+            $isHoliday => 'Local holiday',
+            $shiftName !== null => $shiftName.' · Weekday',
+            $dayType === 'weekend_production' => 'Weekend production',
+            $dayType === 'weekend' => 'Weekend',
+            default => 'Weekday',
+        };
 
         $tzAbbr = $dt->format('T');
 
         return [
-            'off_hours' => ! $isActive && ! $inMaintenance,
+            'off_hours' => ! $isActive && ! $inMaintenance && ! $inBackup,
             'in_maintenance' => $inMaintenance,
+            'in_backup' => $inBackup,
+            'is_holiday' => $isHoliday,
+            'in_shutdown' => $inShutdown,
+            'day_type' => $dayType,
+            'shift_name' => $shiftName,
+            'calendar_key' => $calendarKey,
+            'calendar_profile' => $profile,
             'timezone' => $tzName,
             'local_label' => $dt->format('Y-m-d H:i').' '.$tzAbbr,
             'local_hour' => $hour,
@@ -440,6 +516,7 @@ final class AnomalyDetectionService
             $tzName = 'UTC';
         }
 
+        $byCalendar = [];
         $byHour = [];
         $allBaseline = [];
         foreach ($baselinePoints as $pt) {
@@ -449,8 +526,9 @@ final class AnomalyDetectionService
                 continue;
             }
             $v = max(0.0, (float) $val);
-            $hour = (int) (new \DateTimeImmutable('@'.$ts))->setTimezone($tz)->format('G');
-            $byHour[$hour][] = $v;
+            $bp = self::classifyActivityPeriod($ts, $sched);
+            $byCalendar[$bp['calendar_key']][] = $v;
+            $byHour[$bp['local_hour']][] = $v;
             $allBaseline[] = $v;
         }
 
@@ -486,10 +564,16 @@ final class AnomalyDetectionService
             $obs = max(0.0, (float) $val);
             $period = self::classifyActivityPeriod($ts, $sched);
             $hour = $period['local_hour'];
-            // For daily resolution, compare against the full daily baseline; for sub-daily, use hour-of-day buckets.
-            $bucketSamples = ($spec['key'] !== '1d' && isset($byHour[$hour]) && count($byHour[$hour]) >= 3)
-                ? $byHour[$hour]
-                : $allBaseline;
+            $calKey = $period['calendar_key'];
+            // Prefer production-calendar bucket (e.g. weekday 03:00 vs. weekend 03:00) when >= 2 samples exist;
+            // fall back to hour-of-day (>= 3 samples) and finally full baseline.
+            if ($spec['key'] !== '1d' && isset($byCalendar[$calKey]) && count($byCalendar[$calKey]) >= 2) {
+                $bucketSamples = $byCalendar[$calKey];
+            } elseif ($spec['key'] !== '1d' && isset($byHour[$hour]) && count($byHour[$hour]) >= 3) {
+                $bucketSamples = $byHour[$hour];
+            } else {
+                $bucketSamples = $allBaseline;
+            }
 
             $expected = $bucketSamples !== [] ? self::median($bucketSamples) : $globalMed;
             $mad = $bucketSamples !== [] ? self::mad($bucketSamples, $expected) : $globalMad;
@@ -522,6 +606,9 @@ final class AnomalyDetectionService
                 'anomalous' => $isAnomalous,
                 'off_hours' => $period['off_hours'],
                 'in_maintenance' => $period['in_maintenance'],
+                'in_backup' => $period['in_backup'],
+                'calendar_profile' => $period['calendar_profile'],
+                'day_type' => $period['day_type'],
                 'util_pct' => $opSev['util_pct'],
                 'operational_severity' => $opSev['severity'],
                 'operational_label' => $opSev['label'],
@@ -709,7 +796,7 @@ final class AnomalyDetectionService
         bool $forceRefresh = false
     ): array {
         $retentionDays = max(1, min(365, (int) config('akvorado-flow.retention_days', 8)));
-        $learningDays = in_array($learningDays, [3, 5, 7, 14, 28], true) ? $learningDays : self::DEFAULT_LEARNING_DAYS;
+        $learningDays = in_array($learningDays, [3, 5, 7, 14, 28, 56, 84], true) ? $learningDays : self::DEFAULT_LEARNING_DAYS;
         $learningDays = min($learningDays, max(1, $retentionDays - 1));
         $minMbps = max(0.1, min(10000.0, $minMbps));
         $minBps = $minMbps * 1_000_000.0;
