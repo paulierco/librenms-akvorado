@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
+use App\Data\Graphing\DataSeries;
+use App\Graphs\Rrd\RrdSeriesReader;
 use App\Models\Device;
 use App\Models\Port;
 use Illuminate\Support\Facades\Log;
-use LibreNMS\Data\Source\DataSeries;
-use LibreNMS\Data\Source\RrdSeriesReader;
 
 /**
  * 9. Interface & LAG Capacity Forecasting (also exposed to Ops Hub via REST API v1).
@@ -193,7 +193,7 @@ final class CapacityForecastService
         if ($lagMembers !== []) {
             $memberIds = array_map(static fn (array $m): int => (int) $m['port_id'], $lagMembers);
             $models = Port::query()->whereIn('port_id', $memberIds)->where('deleted', 0)
-                ->get(['port_id', 'ifName', 'ifSpeed', 'ifHighSpeed', 'ifOperStatus', 'ifInOctets_rate', 'ifOutOctets_rate']);
+                ->get(['port_id', 'ifName', 'ifSpeed', 'ifOperStatus', 'ifInOctets_rate', 'ifOutOctets_rate']);
             $calc = [];
             foreach ($models as $m) {
                 $calc[] = [
@@ -219,7 +219,7 @@ final class CapacityForecastService
         $dataSource = 'rrd';
 
         // 1. Prefer LibreNMS RRD (stores long 30–90d directional history at zero Akvorado load).
-        if (class_exists(RrdSeriesReader::class) && method_exists($port, 'metricIdentity')) {
+        if (class_exists(RrdSeriesReader::class) && class_exists(DataSeries::class) && method_exists($port, 'metricIdentity')) {
             try {
                 $metric = $port->metricIdentity('port');
                 $series = [
@@ -259,10 +259,8 @@ final class CapacityForecastService
                         'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps',
                         'points' => min(240, max(24, $akvDays * 6)),
                     ]);
-                    if (! empty($res['ok']) && is_array($res['data'] ?? null)) {
-                        foreach (AnomalyDetectionService::extractLinePoints($res['data']) as $pt) {
-                            $samples[] = ['ts' => $pt['ts'], 'bps' => $pt['value']];
-                        }
+                    foreach (AnomalyDetectionService::extractLinePoints($res) as $pt) {
+                        $samples[] = ['ts' => $pt['ts'], 'bps' => $pt['value']];
                     }
                 } catch (\Throwable) {
                     // Handled by forecastFromSamples below.

@@ -12,7 +12,10 @@ use InvalidArgumentException;
 final class InvestigationView
 {
     private const TRAFFIC_SECTIONS = ['traffic', 'talkers', 'flows', 'health', 'sankey'];
-    private const DEVICE_SECTIONS = ['diagnostics', 'port-visibility', 'historical-overlay', 'port-comparison', 'traffic-heatmap'];
+    private const DEVICE_SECTIONS = [
+        'diagnostics', 'port-visibility', 'historical-overlay', 'port-comparison', 'traffic-heatmap',
+        'anomalies', 'spike-report', 'lan-port', 'capacity', 'timeline', 'bum', 'qos', 'lag-analysis',
+    ];
 
     /** Keep only query parameters understood by the investigation route. */
     public static function query(array $input, ?array $bounds = null): array
@@ -41,6 +44,23 @@ final class InvestigationView
         }
         if ($section === 'port-comparison' && ($second = self::portId($input['compare_port'] ?? null)) !== null) {
             $params['compare_port'] = $second;
+        }
+        if ($section === 'capacity' && isset($input['forecast_days']) && is_scalar($input['forecast_days'])) {
+            $fd = (int) $input['forecast_days'];
+            if (in_array($fd, [7, 14, 30, 60, 90], true)) {
+                $params['forecast_days'] = $fd;
+            }
+        }
+        if ($section === 'anomalies') {
+            if (isset($input['learning_days']) && is_scalar($input['learning_days'])) {
+                $ld = (int) $input['learning_days'];
+                if ($ld >= 1 && $ld <= 30) {
+                    $params['learning_days'] = $ld;
+                }
+            }
+            if (isset($input['resolution']) && is_string($input['resolution']) && in_array($input['resolution'], ['5m', '15m', '1h', '1d'], true)) {
+                $params['resolution'] = $input['resolution'];
+            }
         }
         if (in_array($section, self::TRAFFIC_SECTIONS, true)) {
             $params += [

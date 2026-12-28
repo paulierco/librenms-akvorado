@@ -29,7 +29,8 @@
     $deltaClass = $delta === null ? 'text-muted' : ($delta >= 0 ? 'akv-ov-up' : 'akv-ov-down');
     $groupLabel = $groupByOptions[$groupBy] ?? ucfirst($groupBy);
 @endphp
-<div class="container-fluid akv-ov" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-ov" style="max-width:1380px;margin:18px auto">
+    @include('akvorado-flow::partials.subnav', ['active' => 'overview'])
     <style>
         .akv-ov { --akv-o-border:rgba(128,128,128,.25); --akv-o-muted:#6c757d; --akv-o-bar:#0ea5a4; --akv-o-bar-bg:rgba(14,165,164,.14); --akv-o-stripe:rgba(128,128,128,.045); --akv-o-hover:rgba(14,165,164,.08); --akv-o-rule:rgba(128,128,128,.16); }
         html.dark .akv-ov, body.dark .akv-ov, [data-bs-theme="dark"] .akv-ov { --akv-o-border:rgba(255,255,255,.14); --akv-o-muted:#9ca3af; --akv-o-bar:#2dd4bf; --akv-o-bar-bg:rgba(45,212,191,.18); --akv-o-stripe:rgba(255,255,255,.035); --akv-o-hover:rgba(45,212,191,.10); --akv-o-rule:rgba(255,255,255,.12); }
@@ -70,6 +71,13 @@
             </div>
         </div>
         <div class="panel-body">
+            @if($boundary !== 'external' && (int) ($overview['activeExporters'] ?? 0) > 1)
+                <div class="akv-caveat-bar" role="note" style="margin-top:0">
+                    <i class="fa fa-info-circle" aria-hidden="true"></i>
+                    Multi-exporter totals sum per-exporter flow observations; a flow crossing multiple exporting switches is counted at each hop.
+                    @if(!empty($overview['supportsExternalBoundary']))Switch <strong>Observation boundary</strong> to <em>External boundary only</em> for edge-deduplicated totals.@endif
+                </div>
+            @endif
             <form method="GET" action="{{ route('akvorado.overview') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
                 <input type="hidden" name="period" value="{{ $period }}">
                 <div class="form-group">

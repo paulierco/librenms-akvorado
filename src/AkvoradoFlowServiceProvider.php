@@ -82,18 +82,21 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             $plugins->publishHook(self::NAME, \App\Plugins\Hooks\PortTabHook::class, PortTabMenu::class);
         }
 
-        // Top-bar Plugins menu entries for network-wide views and admin settings.
+        // Top-bar Plugins menu: publish one unified "Akvorado" entry by default (every standalone
+        // page renders a shared sub-navigation bar). Legacy 10-item flat menus remain opt-in.
         if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
             $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoOverviewMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInvestigatorMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoDependenciesMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoFirewallMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoPathMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoHealthMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoOtSecurityMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInventoryMenu::class);
-            $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoSettingsMenu::class);
+            if (config('akvorado-flow.legacy_flat_menus', false)) {
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInvestigatorMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoDependenciesMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoFirewallMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoPathMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoHealthMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoOtSecurityMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInventoryMenu::class);
+                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoSettingsMenu::class);
+            }
         }
 
         if ($this->app->runningInConsole() && class_exists(CheckExporterHealthCommand::class)) {

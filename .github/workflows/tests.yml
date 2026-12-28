@@ -19,6 +19,8 @@ jobs:
         with:
           php-version: ${{ matrix.php-version }}
           extensions: json, mbstring
+      - name: PHP syntax lint
+        run: find src config routes tests -name '*.php' -exec php -l {} + >/dev/null
       - name: Run PHP test suites
         run: |
           for suite in tests/*.php; do
@@ -26,6 +28,21 @@ jobs:
             echo "=== $suite ==="
             php -d zend.assertions=1 -d assert.exception=1 "$suite"
           done
+
+  phpstan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: json, mbstring
+          tools: composer
+      - name: Install dev dependencies (PHPStan)
+        run: composer install --no-interaction --no-progress --prefer-dist
+      - name: Run PHPStan static analysis
+        run: vendor/bin/phpstan analyse --no-progress
 
   js:
     runs-on: ubuntu-latest
@@ -35,8 +52,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Run frontend renderer tests
+      - name: Run inline Blade JS syntax check and frontend renderer tests
         run: |
+          node tests/inline-js-syntax.mjs
           node tests/sankey-render.js
           node tests/incident-sharing.js
           node tests/historical-overlay-render.js

@@ -39,11 +39,8 @@ final class GlobalTopTalkersController
             abort(422, 'Invalid Akvorado filter parameter.');
         }
 
-        if (isset($focus['raw_filter'])) {
-            abort_unless(config('akvorado-flow.advanced_filter', false), 422, 'Advanced Akvorado filters are disabled.');
-            $validation = $client->validateFilter($focus['raw_filter']);
-            abort_unless($validation['valid'], 422, $validation['error'] ?? 'Invalid Akvorado filter expression.');
-        }
+        $rawCheck = $client->validateFocusRawFilter($focus);
+        abort_unless($rawCheck['valid'], 422, $rawCheck['error'] ?? 'Invalid Akvorado filter expression.');
 
         $allowedFocus = FlowQuery::filterLabels($dimensions);
         abort_unless(array_diff_key($focus, $allowedFocus) === [], 422, 'Filter is not advertised by this Akvorado schema.');

@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\Log;
  */
 final class OtSecurityService
 {
-    /** @var array<string,array{protocol:string,application:string}> */
+    /** @var array<int,array{protocol:string,application:string}> */
     public const OT_PORTS = [
         '502' => ['protocol' => 'Modbus TCP', 'application' => 'Industrial communication'],
         '102' => ['protocol' => 'S7comm', 'application' => 'Siemens PLC communication'],
@@ -38,7 +38,7 @@ final class OtSecurityService
         '8883' => ['protocol' => 'MQTTS', 'application' => 'Encrypted IoT messaging'],
     ];
 
-    /** @var array<string,string> */
+    /** @var array<int,string> */
     public const REMOTE_ACCESS_PORTS = [
         '22' => 'SSH',
         '23' => 'Telnet',
@@ -197,14 +197,17 @@ final class OtSecurityService
         $likelyResponses = [];
         $otInternet = [];
         $remoteAccess = [];
+        $unzonedOt = [];
 
-        // First pass: record observed approved well-known/OT-port sessions so ordinary
-        // return/response traffic to ephemeral ports (>= 1024) is not falsely flagged as
-        // a separate unauthorized policy violation.
+        // First pass: record observed approved well-known/OT-port sessions keyed by
+        // src->dst|proto so ONLY true high ephemeral-port (>= 32768) return packets on
+        // the SAME transport protocol are separated as likely response traffic.
+        // Well-known/registered service ports (e.g. RDP 3389, SSH 22, SMB 445) are NEVER hidden.
         $approvedInitiatedPairs = [];
         foreach ($flows as $flow) {
             $src = (string) ($flow['source'] ?? '');
             $dst = (string) ($flow['destination'] ?? '');
+            $proto = self::normalizeProto((string) ($flow['protocol'] ?? ''));
             $port = trim((string) ($flow['port'] ?? ''));
             $bps = max(0.0, (float) ($flow['bps'] ?? 0.0));
             if ($src === '' || $dst === '' || $bps <= 0.0) {
@@ -215,15 +218,39 @@ final class OtSecurityService
             if ($sz !== $dz && in_array($dz, $policy[$sz] ?? [], true)) {
                 $isServicePort = (ctype_digit($port) && (int) $port > 0 && (int) $port < 1024) || isset(self::OT_PORTS[$port]);
                 if ($isServicePort) {
-                    $approvedInitiatedPairs[$src.'->'.$dst] = $port;
+                    $approvedInitiatedPairs[$src.'->'.$dst.'|'.$proto] = $port;
                 }
+            }
+        }
+
+        // Check whether any unzoned private IP ('Other') communicates with OT so we surface it in the matrix.
+        $hasOtherOt = false;
+        foreach ($flows as $flow) {
+            $src = (string) ($flow['source'] ?? '');
+            $dst = (string) ($flow['destination'] ?? '');
+            $bps = max(0.0, (float) ($flow['bps'] ?? 0.0));
+            if ($src === '' || $dst === '' || $bps <= 0.0) {
+                continue;
+            }
+            $sz = self::classifyIp($src, $zones);
+            $dz = self::classifyIp($dst, $zones);
+            if (($sz === 'Other' && $dz === 'OT') || ($sz === 'OT' && $dz === 'Other')) {
+                $hasOtherOt = true;
+                break;
+            }
+        }
+        if ($hasOtherOt && ! in_array('Other', $zoneOrder, true)) {
+            $zoneOrder[] = 'Other';
+            foreach ($zoneOrder as $z) {
+                $cells['Other'][$z] = ['state' => 'none', 'bps' => 0.0, 'flows' => 0];
+                $cells[$z]['Other'] = ['state' => 'none', 'bps' => 0.0, 'flows' => 0];
             }
         }
 
         foreach ($flows as $flow) {
             $src = (string) ($flow['source'] ?? '');
             $dst = (string) ($flow['destination'] ?? '');
-            $proto = strtoupper(trim((string) ($flow['protocol'] ?? '')));
+            $proto = self::normalizeProto((string) ($flow['protocol'] ?? ''));
             $port = trim((string) ($flow['port'] ?? ''));
             $bps = max(0.0, (float) ($flow['bps'] ?? 0.0));
             if ($src === '' || $dst === '' || $bps <= 0.0) {
@@ -235,9 +262,12 @@ final class OtSecurityService
 
             if (isset($cells[$sz][$dz]) && $sz !== $dz) {
                 $allowed = in_array($dz, $policy[$sz] ?? [], true);
+                $portNum = ctype_digit($port) ? (int) $port : 0;
                 $isEphemeralReturn = ! $allowed
-                    && ctype_digit($port) && (int) $port >= 1024
-                    && isset($approvedInitiatedPairs[$dst.'->'.$src]);
+                    && $portNum >= 32768
+                    && ! isset(self::REMOTE_ACCESS_PORTS[$port])
+                    && ! isset(self::OT_PORTS[$port])
+                    && isset($approvedInitiatedPairs[$dst.'->'.$src.'|'.$proto]);
 
                 if ($isEphemeralReturn) {
                     $likelyResponses[] = [
@@ -247,9 +277,9 @@ final class OtSecurityService
                         'dstZone' => $dz,
                         'protocol' => $proto,
                         'port' => $port,
-                        'matchedRequestPort' => $approvedInitiatedPairs[$dst.'->'.$src],
+                        'matchedRequestPort' => $approvedInitiatedPairs[$dst.'->'.$src.'|'.$proto],
                         'bps' => $bps,
-                        'directionNote' => 'Likely return/response traffic to approved session (stateless flow — initiation uncertain).',
+                        'directionNote' => 'Likely return/response traffic to approved session on ephemeral port (>=32768; stateless flow — initiation uncertain).',
                     ];
                     continue;
                 }
@@ -272,10 +302,13 @@ final class OtSecurityService
                     if (($sz === 'OT' && $dz === 'Internet') || ($sz === 'Internet' && $dz === 'OT')) {
                         $otInternet[] = $vRow;
                     }
+                    if (($sz === 'OT' && $dz === 'Other') || ($sz === 'Other' && $dz === 'OT')) {
+                        $unzonedOt[] = $vRow;
+                    }
                 }
             }
 
-            // Highlight possible unauthorized remote access targeting OT zone or OT ports.
+            // Highlight possible unauthorized remote access targeting OT zone or originating from OT.
             if (isset(self::REMOTE_ACCESS_PORTS[$port]) && ($dz === 'OT' || $sz === 'OT')) {
                 $remoteAccess[] = [
                     'source' => $src,
@@ -293,16 +326,29 @@ final class OtSecurityService
         usort($likelyResponses, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
         usort($otInternet, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
         usort($remoteAccess, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+        usort($unzonedOt, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
 
         return [
             'zoneOrder' => $zoneOrder,
             'cells' => $cells,
-            'violations' => array_slice($violations, 0, 20),
+            'violations' => array_slice($violations, 0, 30),
             'likelyResponses' => array_slice($likelyResponses, 0, 20),
             'otInternetAlerts' => array_slice($otInternet, 0, 15),
+            'unzonedOtAlerts' => array_slice($unzonedOt, 0, 15),
             'remoteAccessAlerts' => array_slice($remoteAccess, 0, 15),
-            'statelessCaveat' => 'Stateless flow telemetry cannot always prove which endpoint initiated a session. Ephemeral-port return flows matching an observed approved session are separated as likely response traffic.',
+            'statelessCaveat' => 'Stateless flow telemetry cannot always prove session initiation. Only protocol-matched ephemeral-port (>=32768) return flows matching an observed approved session are separated as likely response traffic; well-known/remote-access ports and unzoned private IPs talking to OT are always flagged.',
         ];
+    }
+
+    private static function normalizeProto(string $raw): string
+    {
+        return match (strtolower(trim($raw))) {
+            '6', 'tcp' => 'TCP',
+            '17', 'udp' => 'UDP',
+            '1', 'icmp' => 'ICMP',
+            '58', 'icmpv6' => 'ICMPV6',
+            default => strtoupper(trim($raw)),
+        };
     }
 
     /**
@@ -391,7 +437,7 @@ final class OtSecurityService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $scopeFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => 100, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'ot_flows' => [
@@ -399,7 +445,7 @@ final class OtSecurityService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $otPortFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'prev_ot_flows' => [
@@ -407,7 +453,7 @@ final class OtSecurityService
                         'payload' => [
                             'start' => $prevStartIso, 'end' => $startIso,
                             'filter' => $otPortFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 40, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ];
@@ -427,12 +473,13 @@ final class OtSecurityService
             return ['ok' => false, 'empty' => false, 'message' => 'Could not reach Akvorado for OT security telemetry.', 'zonesConfigured' => $zones !== [], 'zones' => $zones];
         }
 
-        $detailed = $raw['detailed'] !== null ? FlowFormatter::detailedFlows($raw['detailed'], 50) : [];
-        $otFlows = $raw['ot_flows'] !== null ? FlowFormatter::detailedFlows($raw['ot_flows'], 30) : [];
-        $prevOtConvs = $raw['prev_ot_flows'] !== null ? FlowFormatter::conversations($raw['prev_ot_flows'], 40) : [];
+        $detailed = $raw['detailed'] !== null ? FlowFormatter::detailedFlows($raw['detailed'], 100) : [];
+        $otFlows = $raw['ot_flows'] !== null ? FlowFormatter::detailedFlows($raw['ot_flows'], 60) : [];
+        $prevOtConvs = $raw['prev_ot_flows'] !== null ? FlowFormatter::conversations($raw['prev_ot_flows'], 60) : [];
 
         // Combine general + OT flows for zone matrix & policy evaluation.
         $allFlows = array_merge($detailed, $otFlows);
+        $truncated = count($detailed) >= 100 || count($otFlows) >= 60;
         $matrix = self::evaluateFlows($allFlows, $zones, $approvedMatrix);
 
         // Summarize observed OT protocols (port-based estimate).
@@ -575,6 +622,11 @@ final class OtSecurityService
             'zones' => $zones,
             'totalMapped' => $totalMapped,
             'includedCount' => count($selected),
+            'experimental' => true,
+            'truncated' => $truncated,
+            'evaluatedFlowCount' => count($allFlows),
+            'generalLimit' => 100,
+            'otPortLimit' => 60,
             'matrix' => $matrix,
             'otProtocols' => $otProtocolSummary,
             'otAssets' => array_slice($otAssets, 0, 20, true),

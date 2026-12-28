@@ -16,6 +16,10 @@
     "illuminate/support": "^11.0 || ^12.0 || ^13.0",
     "illuminate/http": "^11.0 || ^12.0 || ^13.0"
   },
+  "require-dev": {
+    "laravel/framework": "^11.0 || ^12.0 || ^13.0",
+    "phpstan/phpstan": "^2.0"
+  },
   "autoload": {
     "psr-4": {
       "LibreNMS\\Plugins\\AkvoradoFlow\\": "src/"
@@ -29,8 +33,10 @@
     }
   },
   "scripts": {
+    "analyse": "vendor/bin/phpstan analyse --no-progress",
     "test": [
       "for suite in tests/*.php; do case \"$suite\" in *diagnose-port.php) continue ;; esac; php -d zend.assertions=1 -d assert.exception=1 \"$suite\" || exit 1; done",
+      "node tests/inline-js-syntax.mjs",
       "node tests/sankey-render.js",
       "node tests/incident-sharing.js",
       "node tests/historical-overlay-render.js"

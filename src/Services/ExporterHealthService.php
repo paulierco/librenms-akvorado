@@ -262,8 +262,9 @@ final class ExporterHealthService
         $startIso = $now->sub(new \DateInterval('PT60M'))->format('Y-m-d\TH:i:s\Z');
 
         // 1. Collector health & per-exporter flow telemetry (3 parallel cached queries).
+        $exporterLimit = max(50, min(250, $this->client->dimensionsLimit()));
         $cacheTtl = max(15, min(120, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0160-health:'.hash('sha256', (string) config('akvorado-flow.url', ''));
+        $cacheKey = 'akvorado-flow-v0330-health:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
 
         $collectorLastTs = null;
         $collectorLag = null;
@@ -273,7 +274,7 @@ final class ExporterHealthService
         $unkStats = [];
 
         try {
-            $probe = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso): array {
+            $probe = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): array {
                 $flowLast = $this->client->flowLastTimestamp();
                 $responses = $this->client->postPool([
                     'bps' => [
@@ -281,7 +282,7 @@ final class ExporterHealthService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => '', 'dimensions' => ['ExporterAddress'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                            'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                         ],
                     ],
                     'fps' => [
@@ -289,7 +290,7 @@ final class ExporterHealthService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => '', 'dimensions' => ['ExporterAddress'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'fps', 'points' => 60,
+                            'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'fps', 'points' => 60,
                         ],
                     ],
                     'unknown_in' => [
@@ -297,7 +298,7 @@ final class ExporterHealthService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => 'InIfName = ""', 'dimensions' => ['ExporterAddress'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                            'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                         ],
                     ],
                 ]);
@@ -364,6 +365,7 @@ final class ExporterHealthService
             'no_flows' => 0,
             'idle' => 0,
             'device_down' => 0,
+            'not_configured' => 0,
             'unknown' => 0,
         ];
         $seenCanonicals = [];
@@ -396,6 +398,9 @@ final class ExporterHealthService
             $snmpBps = $snmpRatesByDevice[(int) $device->device_id] ?? 0.0;
             $deviceUp = (int) ($device->status ?? 1) === 1;
             $knownExporter = isset($knownAddresses[$canonical]);
+            // Under IP auto-match (confirmed === false), switches that have never exported to
+            // Akvorado are NOT expected exporters and must not fire CRITICAL no_flows alerts.
+            $expectedToExport = ! empty($resolved['confirmed']) || $knownExporter || $ageSeconds !== null;
 
             $classification = self::classify(
                 $deviceUp,
@@ -407,7 +412,8 @@ final class ExporterHealthService
                 $knownExporter,
                 self::DEFAULT_DELAYED_SECONDS,
                 $silentSeconds,
-                $unknownPctWarn
+                $unknownPctWarn,
+                $expectedToExport
             );
 
             $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
@@ -444,10 +450,11 @@ final class ExporterHealthService
         });
 
         $totalEvaluated = count($rows);
-        $eligibleForScore = max(0, $totalEvaluated - $counts['device_down'] - $counts['idle']);
+        $expectedCount = max(0, $totalEvaluated - $counts['not_configured']);
+        $eligibleForScore = max(0, $expectedCount - $counts['device_down'] - $counts['idle']);
         $healthyPct = $eligibleForScore > 0
             ? round(100.0 * $counts['healthy'] / $eligibleForScore, 1)
-            : ($totalEvaluated > 0 ? 100.0 : 0.0);
+            : ($expectedCount > 0 ? 100.0 : 0.0);
 
         $unknownMappingCount = 0;
         $disagreementCount = 0;
@@ -456,7 +463,7 @@ final class ExporterHealthService
             if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn) {
                 $unknownMappingCount++;
             }
-            if (! empty($r['flow_snmp_disagreement']) && $r['status'] !== 'device_down' && $r['status'] !== 'idle') {
+            if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured'], true)) {
                 $disagreementCount++;
             }
             if ($r['age_seconds'] !== null && ($freshestAge === null || $r['age_seconds'] < $freshestAge)) {
@@ -464,14 +471,18 @@ final class ExporterHealthService
             }
         }
 
+        $exportersTruncated = count($bpsStats) >= $exporterLimit;
         $coverage = [
-            'expectedExporters' => $totalEvaluated,
+            'expectedExporters' => $expectedCount,
             'activeExporters' => $counts['healthy'] + $counts['delayed'],
             'silentExporters' => $counts['no_flows'],
+            'notConfiguredExporters' => $counts['not_configured'],
             'unknownMappingCount' => $unknownMappingCount,
             'disagreementCount' => $disagreementCount,
             'lastSuccessfulCollectionAge' => $freshestAge,
             'lastSuccessfulCollectionLabel' => self::formatAge($freshestAge),
+            'exporterQueryLimit' => $exporterLimit,
+            'exportersTruncated' => $exportersTruncated,
         ];
 
         $overallSeverity = 0;

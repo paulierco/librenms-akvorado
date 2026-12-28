@@ -19,7 +19,8 @@
         return route('akvorado.path', $q);
     };
 @endphp
-<div class="container-fluid akv-pth" style="max-width:1280px;margin:18px auto">
+<div class="container-fluid akv-page akv-pth" style="max-width:1280px;margin:18px auto">
+    @include('akvorado-flow::partials.subnav', ['active' => 'path'])
     <style>
         .akv-pth { --akv-p-border:rgba(128,128,128,.25); --akv-p-muted:#6c757d; --akv-p-ep-bg:rgba(128,128,128,.09); --akv-p-hop-bg:rgba(14,165,164,.10); --akv-p-hop-border:#0ea5a4; --akv-p-inf-bg:rgba(128,128,128,.07); --akv-p-inf-border:rgba(128,128,128,.45); --akv-p-stripe:rgba(128,128,128,.045); --akv-p-rule:rgba(128,128,128,.16); }
         html.dark .akv-pth, body.dark .akv-pth, [data-bs-theme="dark"] .akv-pth { --akv-p-border:rgba(255,255,255,.14); --akv-p-muted:#9ca3af; --akv-p-ep-bg:rgba(255,255,255,.06); --akv-p-hop-bg:rgba(45,212,191,.12); --akv-p-hop-border:#2dd4bf; --akv-p-inf-bg:rgba(255,255,255,.04); --akv-p-inf-border:rgba(255,255,255,.25); --akv-p-stripe:rgba(255,255,255,.035); --akv-p-rule:rgba(255,255,255,.12); }

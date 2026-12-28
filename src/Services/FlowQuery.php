@@ -210,13 +210,60 @@ final class FlowQuery
             }
             $expr = trim($expr);
             if ($expr !== '') {
-                if (strlen($expr) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expr)) {
+                if (strlen($expr) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expr) || ! self::hasBalancedRawFilter($expr)) {
                     throw new InvalidArgumentException('Invalid advanced filter');
                 }
                 $result['raw_filter'] = $expr;
             }
         }
         return $result;
+    }
+
+    /**
+     * Verify that an advanced filter expression cannot break out of an outer `(...)`
+     * scope wrapper: rejects SQL/Akvorado comments (`--`, `/*`), unmatched quotes,
+     * and unbalanced parentheses (including premature `)` that drops nesting below 0).
+     */
+    public static function hasBalancedRawFilter(string $expression): bool
+    {
+        $len = strlen($expression);
+        $depth = 0;
+        $quote = null;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $expression[$i];
+            if ($quote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i++;
+                    continue;
+                }
+                if ($ch === $quote) {
+                    $quote = null;
+                }
+                continue;
+            }
+
+            if ($ch === '"' || $ch === "'") {
+                $quote = $ch;
+                continue;
+            }
+            if ($ch === '-' && $i + 1 < $len && $expression[$i + 1] === '-') {
+                return false;
+            }
+            if ($ch === '/' && $i + 1 < $len && $expression[$i + 1] === '*') {
+                return false;
+            }
+            if ($ch === '(') {
+                $depth++;
+            } elseif ($ch === ')') {
+                $depth--;
+                if ($depth < 0) {
+                    return false;
+                }
+            }
+        }
+
+        return $quote === null && $depth === 0;
     }
 
     public static function addressOrPrefix(string $value): ?string
@@ -274,8 +321,9 @@ final class FlowQuery
             $parts[] = '(SrcAddr != :: AND DstAddr != ::)';
         }
         if (isset($safe['raw_filter'])) {
-            // Always parenthesize so OR expressions inside raw_filter cannot escape ExporterAddress scope.
-            $parts[] = '('.$safe['raw_filter'].')';
+            // Always parenthesize with a trailing newline so OR expressions or line
+            // comments inside raw_filter can never escape the outer ExporterAddress scope.
+            $parts[] = '('.$safe['raw_filter']."\n)";
         }
         return $parts;
     }

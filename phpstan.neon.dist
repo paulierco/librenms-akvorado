@@ -1,0 +1,13 @@
+parameters:
+    level: 2
+    paths:
+        - src
+    scanFiles:
+        - phpstan-stubs.php
+    reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        - '#Access to an undefined property App\\Models\\#'
+        - '#Call to an undefined method Illuminate\\Database\\Eloquent\\.*::(hasAccess|with)\(\)#'
+        - '#Call to an undefined method Illuminate\\Database\\Query\\Builder::with\(\)#'
+        - '#Call to an undefined static method App\\Models\\Device::findOrFail\(\)#'
+        - '#Call to an undefined method Illuminate\\Contracts\\Auth\\Factory::user\(\)#'

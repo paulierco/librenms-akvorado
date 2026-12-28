@@ -233,6 +233,9 @@ final class GlobalTrafficService
             'message' => '',
             'totalMapped' => $totalMapped,
             'includedCount' => count($selected),
+            'multiExporterCaveat' => count($selected) > 1
+                ? 'Multi-exporter totals sum observations across '.count($selected).' exporters; a flow crossing multiple exporting switches is counted at each hop.'
+                : null,
             'exporterMap' => $exporterMap,
             'rankings' => $rankings,
             'exporters' => $exporters,

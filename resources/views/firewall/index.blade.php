@@ -17,7 +17,8 @@
         'group' => $groupId,
     ], static fn (mixed $v): bool => $v !== null && $v !== '');
 @endphp
-<div class="container-fluid akv-fw">
+<div class="container-fluid akv-page akv-fw">
+    @include('akvorado-flow::partials.subnav', ['active' => 'firewall'])
     <style>
         .akv-fw { --akv-f-border:rgba(128,128,128,.24); --akv-f-muted:#6c757d; --akv-f-stripe:rgba(128,128,128,.045); }
         html.dark .akv-fw, body.dark .akv-fw, [data-bs-theme="dark"] .akv-fw { --akv-f-border:rgba(255,255,255,.14); --akv-f-muted:#9ca3af; --akv-f-stripe:rgba(255,255,255,.035); }
@@ -32,6 +33,7 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Firewall Migration Readiness Report</strong>
+                <span class="akv-badge-exp" title="Experimental evidence report — capped per time slice and based on sampled flows; verify manually before enforcing deny-all firewall policies">Experimental</span>
                 <small class="text-muted"> · Palo Alto / FortiGate policy evidence review</small>
             </div>
             @if(!empty($report['ok']))
@@ -96,14 +98,17 @@
             @elseif(empty($report['ok']))
                 <div class="alert alert-warning">{{ $report['message'] ?? 'Firewall readiness report unavailable.' }}</div>
             @else
-                <div class="alert alert-info" style="margin-bottom:10px;font-size:12px">
+                <div class="akv-caveat-bar" role="status">
                     <strong>Evidence &amp; Coverage:</strong>
-                    {{ $report['includedExporters'] }}/{{ $report['totalExporters'] }} authorized exporters queried over {{ $report['observationDays'] }} days ·
+                    {{ $report['includedExporters'] }}/{{ $report['totalExporters'] }} authorized exporters queried over {{ $report['observationDays'] }} days ({{ (int) ($report['sliceCount'] ?? 1) }} slices, top {{ (int) ($report['sliceLimit'] ?? 80) }} flows/slice) ·
                     {{ count($rows) }} unique flows · {{ (int) $report['infrequentCount'] }} infrequent ·
                     @if(!empty($report['compareAfterMigration']))
                         {{ (int) $report['droppedAfterCount'] }} dropped post-migration · {{ (int) $report['newAfterCount'] }} new post-migration ·
                     @endif
-                    {{ $report['caveat'] }}
+                    @if(!empty($report['truncated']))
+                        <strong>Truncated: {{ (int) $report['truncatedSlices'] }} slice(s) reached the top-{{ (int) ($report['sliceLimit'] ?? 80) }} cap</strong> (lower-volume flows may be omitted).
+                    @endif
+                    <span class="akv-help-tip" title="{{ $report['caveat'] }}">?</span>
                 </div>
 
                 @if(count($rows) > 0)
@@ -114,7 +119,7 @@
                                 <th>Destination</th>
                                 <th>Protocol</th>
                                 <th>Port / Service</th>
-                                <th>Days observed</th>
+                                <th>Observed windows</th>
                                 <th>Last seen</th>
                                 @if(!empty($report['compareAfterMigration']))<th>Migration status</th>@endif
                                 <th style="text-align:right">Avg bitrate</th>

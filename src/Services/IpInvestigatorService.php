@@ -96,8 +96,8 @@ final class IpInvestigatorService
     {
         $scope = FlowQuery::multiExporterFilter($exporterIps, []);
         $isMac = $queryTarget['type'] === 'mac';
-        $srcField = $isMac ? 'SrcMac' : 'SrcAddr';
-        $dstField = $isMac ? 'DstMac' : 'DstAddr';
+        $srcField = $isMac ? 'SrcMAC' : 'SrcAddr';
+        $dstField = $isMac ? 'DstMAC' : 'DstAddr';
         $val = $queryTarget['value'];
 
         $clause = match ($direction) {
@@ -370,12 +370,12 @@ final class IpInvestigatorService
             return $this->emptyResult($target, $context, 0, 0, 'No authorized LibreNMS devices in this scope have an Akvorado exporter mapping.');
         }
 
-        // 3. For MAC targets, check whether Akvorado advertises SrcMac/DstMac or fall back to LibreNMS ARP IP.
+        // 3. For MAC targets, check whether Akvorado advertises SrcMAC/DstMAC or fall back to LibreNMS ARP IP.
         $queryTarget = $target;
         $resolvedViaArp = null;
         if ($target['type'] === 'mac') {
             $advertised = $this->client->advertisedDimensions() ?? [];
-            $hasMacDims = in_array('SrcMac', $advertised, true) && in_array('DstMac', $advertised, true);
+            $hasMacDims = in_array('SrcMAC', $advertised, true) && in_array('DstMAC', $advertised, true);
             if (! $hasMacDims) {
                 $arpIp = $context['arpIps'][0] ?? null;
                 if (is_string($arpIp) && $arpIp !== '') {
@@ -387,7 +387,7 @@ final class IpInvestigatorService
                         $context,
                         $totalMapped,
                         0,
-                        'Akvorado does not advertise L2 MAC dimensions (SrcMac/DstMac) and no ARP IP mapping was found in LibreNMS for this MAC.'
+                        'Akvorado does not advertise L2 MAC dimensions (SrcMAC/DstMAC) and no ARP IP mapping was found in LibreNMS for this MAC.'
                     );
                 }
             }
@@ -794,15 +794,32 @@ final class IpInvestigatorService
             }
         }
 
-        // Optional LibreNMS NAC (`ports_nac`) lookup for primary MAC or port.
+        // Optional LibreNMS NAC (`ports_nac`) lookup strictly scoped to devices the viewer is authorized to view.
         try {
             $macHexList = array_keys($macHexes);
-            if ($macHexList !== [] && class_exists(\Illuminate\Support\Facades\DB::class)) {
-                $nacRow = \Illuminate\Support\Facades\DB::table('ports_nac')
-                    ->whereIn('mac_address', array_slice($macHexList, 0, 5))
+            if ($macHexList !== [] && class_exists(\Illuminate\Support\Facades\DB::class) && class_exists(Device::class)) {
+                $nacLookupMacs = [];
+                foreach (array_slice($macHexList, 0, 5) as $hex) {
+                    $nacLookupMacs[] = $hex;
+                    if (strlen($hex) === 12) {
+                        $nacLookupMacs[] = implode(':', str_split($hex, 2));
+                    }
+                }
+                $nacRows = \Illuminate\Support\Facades\DB::table('ports_nac')
+                    ->whereIn('mac_address', $nacLookupMacs)
+                    ->whereIn('device_id', Device::query()->hasAccess($viewer)->select('device_id'))
                     ->orderByDesc('ports_nac_id')
-                    ->first(['authc_status', 'authz_status', 'method', 'username', 'domain', 'vlan']);
-                if ($nacRow !== null) {
+                    ->limit(10)
+                    ->get(['device_id', 'authc_status', 'authz_status', 'method', 'username', 'domain', 'vlan']);
+                foreach ($nacRows as $nacRow) {
+                    $nacDeviceId = (int) ($nacRow->device_id ?? 0);
+                    if ($nacDeviceId <= 0) {
+                        continue;
+                    }
+                    $nacDev = Device::query()->select(['device_id', 'hostname'])->find($nacDeviceId);
+                    if ($nacDev === null || ! Gate::forUser($viewer)->allows('view', $nacDev)) {
+                        continue;
+                    }
                     $nac = [
                         'authc_status' => (string) ($nacRow->authc_status ?? ''),
                         'authz_status' => (string) ($nacRow->authz_status ?? ''),
@@ -811,6 +828,7 @@ final class IpInvestigatorService
                         'domain' => (string) ($nacRow->domain ?? ''),
                         'vlan' => $nacRow->vlan ?? null,
                     ];
+                    break;
                 }
             }
         } catch (\Throwable) {

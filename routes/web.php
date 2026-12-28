@@ -29,42 +29,36 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
 // Paginated inventory and network-wide top talkers. Only the logged-in user's
 // authorized LibreNMS devices are included; never expose unfiltered Akvorado data.
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/exporters', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterInventoryController::class)
-    ->name('akvorado.exporters');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/top-talkers', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\GlobalTopTalkersController::class)
-    ->name('akvorado.global');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/ip-investigator', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\IpInvestigatorController::class)
-    ->name('akvorado.investigator');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/overview', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\SiteRegionalOverviewController::class)
-    ->name('akvorado.overview');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/health', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterHealthController::class, 'index'])
-    ->name('akvorado.health');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/ot-security', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\OtSecurityController::class)
-    ->name('akvorado.ot');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/path-investigator', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\PathInvestigationController::class)
-    ->name('akvorado.path');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/dependencies', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\DependencyMapController::class)
-    ->name('akvorado.dependencies');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/firewall-readiness', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\FirewallMigrationController::class, 'index'])
-    ->name('akvorado.firewall');
-Route::middleware(['web', 'auth'])
-    ->get('/plugin/akvorado/firewall-readiness/csv', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\FirewallMigrationController::class, 'csv'])
-    ->name('akvorado.firewall.csv');
+Route::middleware(['web', 'auth', 'throttle:30,1'])->group(function (): void {
+    Route::get('/plugin/akvorado/exporters', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterInventoryController::class)
+        ->name('akvorado.exporters');
+    Route::get('/plugin/akvorado/top-talkers', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\GlobalTopTalkersController::class)
+        ->name('akvorado.global');
+    Route::get('/plugin/akvorado/ip-investigator', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\IpInvestigatorController::class)
+        ->name('akvorado.investigator');
+    Route::get('/plugin/akvorado/overview', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\SiteRegionalOverviewController::class)
+        ->name('akvorado.overview');
+    Route::get('/plugin/akvorado/health', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterHealthController::class, 'index'])
+        ->name('akvorado.health');
+    Route::get('/plugin/akvorado/ot-security', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\OtSecurityController::class)
+        ->name('akvorado.ot');
+    Route::get('/plugin/akvorado/path-investigator', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\PathInvestigationController::class)
+        ->name('akvorado.path');
+    Route::get('/plugin/akvorado/dependencies', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\DependencyMapController::class)
+        ->name('akvorado.dependencies');
+    Route::get('/plugin/akvorado/firewall-readiness', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\FirewallMigrationController::class, 'index'])
+        ->name('akvorado.firewall');
+    Route::get('/plugin/akvorado/firewall-readiness/csv', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\FirewallMigrationController::class, 'csv'])
+        ->name('akvorado.firewall.csv');
+});
 // Opt-in advanced filter syntax validation & autocomplete (off unless AKVORADO_FLOW_ADVANCED_FILTER=true).
-Route::middleware(['web', 'auth'])->group(function (): void {
+Route::middleware(['web', 'auth', 'throttle:30,1'])->group(function (): void {
     Route::post('/plugin/akvorado/filter/validate', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoFilterAssistController::class, 'validateFilter'])
         ->name('akvorado.filter.validate');
     Route::post('/plugin/akvorado/filter/complete', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoFilterAssistController::class, 'completeFilter'])
         ->name('akvorado.filter.complete');
+});
+Route::middleware(['web', 'auth'])->group(function (): void {
     // Admin-only UI settings persistence & connection test (backed by LibreNMS plugins.settings).
     Route::post('/plugin/akvorado/settings', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'update'])
         ->name('akvorado.settings.update');
@@ -76,19 +70,19 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 // LibreNMS -> Akvorado metadata feed. Uses LibreNMS's `api` middleware group, which carries
 // `auth:sanctum` (bearer token) plus JSON enforcement, so no anonymous caller can read it.
 // The controller applies per-device `view` authorization on every row it emits.
-Route::middleware(['api'])
+Route::middleware(['api', 'throttle:60,1'])
     ->get('/plugin/akvorado/metadata/exporters', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMetadataController::class)
     ->name('akvorado.metadata.exporters');
-Route::middleware(['api'])
+Route::middleware(['api', 'throttle:60,1'])
     ->get('/plugin/akvorado/api/health', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterHealthController::class, 'api'])
     ->name('akvorado.api.health');
-Route::middleware(['api'])
+Route::middleware(['api', 'throttle:60,1'])
     ->get('/plugin/akvorado/api/device/{device}/port/{portId}/spike-report', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\SpikeInvestigationApiController::class)
     ->whereNumber(['device', 'portId'])
     ->name('akvorado.api.spike');
 
 // Stable, read-only REST API v1 for automation, dashboards, and MCP / LLM integrations.
-Route::middleware(['api'])->prefix('/api/v1/akvorado')->name('akvorado.v1.')->group(function (): void {
+Route::middleware(['api', 'throttle:60,1'])->prefix('/api/v1/akvorado')->name('akvorado.v1.')->group(function (): void {
     $ctrl = \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoApiV1Controller::class;
     Route::get('/exporters', [$ctrl, 'exporters'])->name('exporters');
     Route::get('/traffic', [$ctrl, 'traffic'])->name('traffic');

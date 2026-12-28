@@ -167,7 +167,7 @@ final class ExporterInventory
      * Device status: mapping, widget membership and observed activity.
      * Never merges the three into a single claim.
      * @param array{ok:bool,addresses:array<string,bool>,names:array<string,bool>,message:string} $inventory
-     * @param array{ok:bool,addresses:array<string,bool>,minutes:int,message:string} $observed
+     * @param array{ok:bool,addresses:array<string,bool>,rates?:array<string,float>,minutes:int,message:string} $observed
      */
     public function status(object $device, array $inventory, array $observed): array
     {

@@ -135,6 +135,11 @@ final class AkvoradoClient
 
     /**
      * Validate an Akvorado filter expression server-side via /api/v0/console/filter/validate.
+     *
+     * Akvorado returns HTTP 200 with `{"message":"ok"}` for valid expressions and HTTP 200
+     * with `{"message":"...","errors":[...]}` for invalid ones — only `message === "ok"`
+     * with empty `errors` is accepted.
+     *
      * @return array{valid:bool,error:?string}
      */
     public function validateFilter(string $expression): array
@@ -143,19 +148,23 @@ final class AkvoradoClient
         if ($expr === '' || strlen($expr) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expr)) {
             return ['valid' => false, 'error' => 'Filter expression must be 1–256 printable characters.'];
         }
+        if (! FlowQuery::hasBalancedRawFilter($expr)) {
+            return ['valid' => false, 'error' => 'Filter expression has unbalanced parentheses, unclosed quotes, or disallowed comments.'];
+        }
         try {
             $response = $this->httpRequest()->post($this->baseUrl().'/api/v0/console/filter/validate', ['filter' => $expr]);
-            if ($response->successful()) {
-                $json = $response->json();
-                if (is_array($json) && isset($json['error']) && is_string($json['error']) && $json['error'] !== '') {
-                    return ['valid' => false, 'error' => substr($json['error'], 0, 200)];
+            $json = $response->json();
+            if ($response->successful() && is_array($json)) {
+                $message = $json['message'] ?? null;
+                $errors = $json['errors'] ?? [];
+                if ($message === 'ok' && (! is_array($errors) || $errors === [])) {
+                    return ['valid' => true, 'error' => null];
                 }
 
-                return ['valid' => true, 'error' => null];
+                return ['valid' => false, 'error' => self::extractFilterValidationError($json)];
             }
-            $body = $response->json();
-            $msg = is_array($body) && is_string($body['error'] ?? ($body['message'] ?? null))
-                ? (string) ($body['error'] ?? $body['message'])
+            $msg = is_array($json)
+                ? self::extractFilterValidationError($json)
                 : 'Akvorado rejected this filter expression (HTTP '.$response->status().').';
 
             return ['valid' => false, 'error' => substr($msg, 0, 200)];
@@ -165,26 +174,133 @@ final class AkvoradoClient
     }
 
     /**
+     * Enforce the advanced-filter feature flag and server-side validation for any `raw_filter`
+     * present in a parsed focus array. Shared across Web UI and REST API v1 controllers.
+     *
+     * @param array<string,string> $focus
+     * @return array{valid:bool,error:?string}
+     */
+    public function validateFocusRawFilter(array $focus): array
+    {
+        if (! isset($focus['raw_filter']) || $focus['raw_filter'] === '') {
+            return ['valid' => true, 'error' => null];
+        }
+        if (! config('akvorado-flow.advanced_filter', false)) {
+            return ['valid' => false, 'error' => 'Advanced Akvorado filters are disabled.'];
+        }
+
+        return $this->validateFilter($focus['raw_filter']);
+    }
+
+    /**
+     * Extract a human-readable error message from an Akvorado `/filter/validate` JSON body.
+     *
+     * @param array<string,mixed> $json
+     */
+    public static function extractFilterValidationError(array $json): string
+    {
+        if (isset($json['errors']) && is_array($json['errors']) && $json['errors'] !== []) {
+            $first = $json['errors'][0];
+            if (is_string($first) && trim($first) !== '') {
+                return substr(trim($first), 0, 200);
+            }
+            if (is_array($first) && is_string($first['message'] ?? null) && trim($first['message']) !== '') {
+                return substr(trim($first['message']), 0, 200);
+            }
+        }
+        if (is_string($json['error'] ?? null) && trim($json['error']) !== '') {
+            return substr(trim($json['error']), 0, 200);
+        }
+        if (is_string($json['message'] ?? null) && trim($json['message']) !== '' && $json['message'] !== 'ok') {
+            return substr(trim($json['message']), 0, 200);
+        }
+
+        return 'Akvorado rejected this filter expression.';
+    }
+
+    /**
+     * Build the structured payload expected by Akvorado's `/api/v0/console/filter/complete` endpoint:
+     * `{ what: "column"|"operator"|"value", column?: string, operator?: string, prefix: string }`.
+     *
+     * @return array{payload:array<string,string>,basePrefix:string}
+     */
+    public static function buildCompletePayload(string $expression): array
+    {
+        $expr = ltrim($expression);
+
+        // 1. Value completion: "... <Column> <Operator> <valuePrefix>"
+        if (preg_match('/^(.*?)([A-Za-z][A-Za-z0-9_]*)\s*(=|!=|<=|>=|<|>|=~|!~|\bIN\b|\bNOT\s+IN\b)\s*([^\s()]*)$/i', $expr, $m) === 1) {
+            $base = $m[1].$m[2].' '.strtoupper(preg_replace('/\s+/', ' ', $m[3]) ?? $m[3]).' ';
+            return [
+                'payload' => [
+                    'what' => 'value',
+                    'column' => $m[2],
+                    'operator' => strtoupper(preg_replace('/\s+/', ' ', $m[3]) ?? $m[3]),
+                    'prefix' => $m[4],
+                ],
+                'basePrefix' => $base,
+            ];
+        }
+
+        // 2. Operator completion: "... <Column> <partialOperator>"
+        if (preg_match('/^(.*?)([A-Za-z][A-Za-z0-9_]*)\s+([=!<>~]{0,2})$/', $expr, $m) === 1
+            && ! in_array(strtoupper($m[2]), ['AND', 'OR', 'NOT'], true)) {
+            $base = $m[1].$m[2].' ';
+            return [
+                'payload' => [
+                    'what' => 'operator',
+                    'column' => $m[2],
+                    'prefix' => $m[3],
+                ],
+                'basePrefix' => $base,
+            ];
+        }
+
+        // 3. Column completion: "... <partialColumn>"
+        if (preg_match('/^(.*?)([A-Za-z0-9_]*)$/', $expr, $m) === 1) {
+            return [
+                'payload' => [
+                    'what' => 'column',
+                    'prefix' => $m[2],
+                ],
+                'basePrefix' => $m[1],
+            ];
+        }
+
+        return [
+            'payload' => ['what' => 'column', 'prefix' => ''],
+            'basePrefix' => $expr,
+        ];
+    }
+
+    /**
      * Fetch bounded autocomplete suggestions for an Akvorado filter expression.
      * @return list<string>
      */
     public function completeFilter(string $expression): array
     {
-        $expr = trim($expression);
-        if (strlen($expr) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expr)) {
+        if (strlen($expression) > 256 || preg_match('/[\x00-\x1F\x7F]/', $expression)) {
             return [];
         }
+        $spec = self::buildCompletePayload($expression);
         try {
-            $raw = $this->post('filter/complete', ['filter' => $expr]);
+            $raw = $this->post('filter/complete', $spec['payload']);
             $items = $raw['completions'] ?? ($raw['suggestions'] ?? (array_is_list($raw) ? $raw : []));
             if (! is_array($items)) {
                 return [];
             }
             $out = [];
             foreach ($items as $item) {
-                $val = is_string($item) ? $item : (is_array($item) && is_string($item['value'] ?? ($item['label'] ?? null)) ? (string) ($item['value'] ?? $item['label']) : null);
-                if ($val !== null && $val !== '' && strlen($val) <= 120) {
-                    $out[] = $val;
+                $token = is_string($item)
+                    ? $item
+                    : (is_array($item) && is_string($item['label'] ?? ($item['value'] ?? null))
+                        ? (string) ($item['label'] ?? $item['value'])
+                        : null);
+                if ($token !== null && $token !== '' && strlen($token) <= 120) {
+                    $full = $spec['basePrefix'].$token;
+                    if (strlen($full) <= 256) {
+                        $out[] = $full;
+                    }
                 }
                 if (count($out) >= 20) {
                     break;

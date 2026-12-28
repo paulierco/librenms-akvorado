@@ -230,8 +230,10 @@ final class LanPortInvestigationService
             $exporterIp = (string) $resolved['ip'];
             $filter = FlowQuery::filter($exporterIp, trim($port->ifName), 'both', []);
             if ($bounds !== null && isset($bounds['start'], $bounds['end'])) {
-                $startIso = gmdate('Y-m-d\TH:i:s\Z', (int) $bounds['start']);
-                $endIso = gmdate('Y-m-d\TH:i:s\Z', (int) $bounds['end']);
+                $startTs = $bounds['start'] instanceof \DateTimeInterface ? $bounds['start']->getTimestamp() : (int) $bounds['start'];
+                $endTs = $bounds['end'] instanceof \DateTimeInterface ? $bounds['end']->getTimestamp() : (int) $bounds['end'];
+                $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
+                $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
             } else {
                 $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
                 $endIso = $now->format('Y-m-d\TH:i:s\Z');

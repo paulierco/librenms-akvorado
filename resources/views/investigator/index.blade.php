@@ -34,7 +34,8 @@
     $periodPresets = [15 => '15m', 60 => '1h', 360 => '6h', 1440 => '24h', 10080 => '7d'];
     $newPeers = is_array($result['newPeers'] ?? null) ? $result['newPeers'] : [];
 @endphp
-<div class="container-fluid akv-inv" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-inv" style="max-width:1380px;margin:18px auto">
+    @include('akvorado-flow::partials.subnav', ['active' => 'investigator'])
     <style>
         .akv-inv { --akv-i-border:rgba(128,128,128,.25); --akv-i-muted:#6c757d; --akv-i-bar:#2b7de9; --akv-i-bar-bg:rgba(43,125,233,.12); --akv-i-chip-bg:rgba(43,125,233,.10); --akv-i-chip-ink:#1a5fb4; --akv-i-stripe:rgba(128,128,128,.045); --akv-i-hover:rgba(43,125,233,.075); --akv-i-rule:rgba(128,128,128,.16); --akv-i-hero:rgba(43,125,233,.055); --akv-i-node:#f3f4f6; --akv-i-node-stroke:rgba(128,128,128,.35); --akv-i-target-fill:rgba(16,128,100,.10); --akv-i-target-stroke:#108064; --akv-i-ink:#1f2937; }
         html.dark .akv-inv, body.dark .akv-inv, [data-bs-theme="dark"] .akv-inv { --akv-i-border:rgba(255,255,255,.14); --akv-i-muted:#9ca3af; --akv-i-bar:#60a5fa; --akv-i-bar-bg:rgba(96,165,250,.18); --akv-i-chip-bg:rgba(96,165,250,.18); --akv-i-chip-ink:#bfdbfe; --akv-i-stripe:rgba(255,255,255,.035); --akv-i-hover:rgba(96,165,250,.12); --akv-i-rule:rgba(255,255,255,.12); --akv-i-hero:rgba(96,165,250,.08); --akv-i-node:#23272f; --akv-i-node-stroke:rgba(255,255,255,.16); --akv-i-target-fill:rgba(20,184,166,.16); --akv-i-target-stroke:#2dd4bf; --akv-i-ink:#f3f4f6; }

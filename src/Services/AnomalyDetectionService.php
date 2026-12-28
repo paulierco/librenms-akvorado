@@ -394,7 +394,7 @@ final class AnomalyDetectionService
         $profile = match (true) {
             $inMaintenance => 'Planned maintenance',
             $inBackup => 'Scheduled backup',
-            $inShutdown => $shutdownLabel ?? 'Factory shutdown',
+            $inShutdown => $shutdownLabel,
             $isHoliday => 'Local holiday',
             $shiftName !== null => $shiftName.' · Weekday',
             $dayType === 'weekend_production' => 'Weekend production',

@@ -210,4 +210,24 @@ final class DeviceScope
             return [];
         }
     }
+
+    /**
+     * Alias of locationsForUser() used by Dependency Map and Firewall Readiness controllers.
+     *
+     * @return array<int,string> [location_id => location_name]
+     */
+    public static function locationOptions(?User $viewer): array
+    {
+        return self::locationsForUser($viewer);
+    }
+
+    /**
+     * Alias of groupsForUser() used by Dependency Map and Firewall Readiness controllers.
+     *
+     * @return array<int,string> [group_id => group_name]
+     */
+    public static function groupOptions(?User $viewer): array
+    {
+        return self::groupsForUser($viewer);
+    }
 }

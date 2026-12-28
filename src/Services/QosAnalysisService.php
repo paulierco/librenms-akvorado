@@ -179,8 +179,8 @@ final class QosAnalysisService
         $baseFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
 
         if ($bounds !== null && isset($bounds['start'], $bounds['end'])) {
-            $startTs = (int) $bounds['start'];
-            $endTs = (int) $bounds['end'];
+            $startTs = $bounds['start'] instanceof \DateTimeInterface ? $bounds['start']->getTimestamp() : (int) $bounds['start'];
+            $endTs = $bounds['end'] instanceof \DateTimeInterface ? $bounds['end']->getTimestamp() : (int) $bounds['end'];
         } else {
             $endTs = time();
             $startTs = $endTs - (max(5, $minutes) * 60);

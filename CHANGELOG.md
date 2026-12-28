@@ -1,5 +1,145 @@
 # Changelog
 
+## v0.33.0
+
+Comprehensive security, reliability, accuracy, UX consolidation, and static-analysis hardening release addressing every finding from the v0.32.0 code audit.
+
+### Security
+- **Block `raw_filter` device-scope escape across Web UI and REST API v1:** Added lexer-aware `FlowQuery::hasBalancedRawFilter()` (rejecting unbalanced parentheses, unmatched quotes, `--` line comments, and `/*` block comments), appended a trailing newline before the closing `)` in `FlowQuery::focusClauses()`, fixed `AkvoradoClient::validateFilter()` to require HTTP 200 with `message === "ok"` and empty `errors`, and enforced the shared `AkvoradoClient::validateFocusRawFilter()` guard (including the `advanced_filter` feature flag) across `/api/v1/akvorado/traffic`, `/top-talkers`, `/conversations`, global top talkers, and the device tab.
+- **Fix NAC authorization leak in IP Investigator:** Scoped `ports_nac` queries strictly to `Device::query()->hasAccess($viewer)` plus per-row `Gate::forUser($viewer)->allows('view', $device)` verification so restricted users cannot see usernames or domains from unauthorized switches.
+- **Add rate limiting & admin gate on cache bypass:** Added `throttle:30,1` on heavy global analytics & filter-assist endpoints, `throttle:60,1` on `/api/v1/akvorado/*` and `/plugin/akvorado/api/*`, and restricted anomaly `refresh=1` cache bypass to `plugin.admin` users.
+
+### Broken Features Fixed
+- **Dependency Map & Firewall Readiness pages:** Implemented missing `DeviceScope::locationOptions()` and `DeviceScope::groupOptions()` helpers.
+- **LAG Analysis & Capacity Forecast SQL/RRD fixes:** Removed dropped `ports.ifHighSpeed` (and moved `ifInDiscards_rate`/`ifOutDiscards_rate` reads to the `ports_statistics` relation), updated RRD imports to `App\Data\Graphing\DataSeries` and `App\Graphs\Rrd\RrdSeriesReader` (guarded with `class_exists`), and fixed `CapacityForecastService` + `IncidentTimelineService` to consume the raw array returned by `AkvoradoClient::post()` instead of expecting an `{ok, data}` wrapper.
+- **REST API v1 `/port-coverage` & `/traffic`:** Fixed swapped arguments in `AkvoradoApiV1Controller::portCoverage()` (`forDevice($device, $viewer, $minutes, $bounds)`) and populated `line`, `traffic_in`, and `traffic_out` in `/traffic`.
+- **Fixed-window `DateTimeImmutable` crash:** Fixed `DateTimeImmutable`-to-`int` casts on `$bounds['start']` / `$bounds['end']` across `AkvoradoTab`, `LanPortInvestigationService`, `QosAnalysisService`, and `BroadcastMulticastService`.
+- **Device tab inline JS syntax error:** Replaced `{{ json_encode(...) }}` inside `<script>` with `@json(...)`, restoring the interface filter (`#akv-port-filter`), filter validation (`#akv-raw-filter-check`), autocomplete, and Recent devices list.
+- **MAC search & filter autocomplete:** Fixed `SrcMac`/`DstMac` → `SrcMAC`/`DstMAC` in `IpInvestigatorService` and updated `AkvoradoClient::completeFilter()` (`buildCompletePayload()`) to send Akvorado's structured `{what, column, operator, prefix}` payload.
+
+### Analytics Accuracy & Honest Caveats
+- **OT Security (marked Experimental):** Restricted likely-response separation to protocol-matched high ephemeral ports (`>= 32768`, never hiding remote-access ports such as RDP `3389` or OT ports), explicitly flagged unzoned private RFC1918 traffic talking to OT (`Other` zone + `unzonedOtAlerts`), raised `FlowFormatter` conversation/flow clamps from `30` to `200`, queried top 100 general + top 60 OT-port flows, and surfaced truncation warnings whenever top-N limits are reached.
+- **Firewall Migration Readiness (marked Experimental):** Preserved portless protocols (`ICMP`, `ICMPv6`, `ESP`, `GRE`, `OSPF`, `VRRP`), replaced extrapolated `"8/30 days"` labels with honest `"X/Y windows"` counts for coarse slices, ended pre-migration baselines strictly before the last 24h when comparing post-migration traffic so new flows classify as `new_after`, and exposed per-slice truncation warnings.
+- **Exporter Health:** Classified unconfirmed auto-matched devices never seen by Akvorado as `not_configured` (severity 0, excluded from `expectedExporters` and health score) instead of CRITICAL `no_flows`, and replaced the hardcoded top-50 exporter limit with Akvorado's advertised `dimensions-limit` (clamped `50–250`) with truncation disclosure.
+- **Dependency Map & Global Totals:** Filtered probable server-to-client ephemeral reply flows (`TCP`/`UDP`, `DstPort >= 32768`) by default with opt-in `include_ephemeral=1`, and added a multi-exporter double-counting caveat on network-wide aggregates when more than one exporter is included.
+
+### Navigation, Design, Saved Views & CI
+- **Consolidated Navigation & Shared Stylesheet:** Replaced 10 flat **Plugins** menu entries with a single **Akvorado** entry and shared top sub-navigation bar (`partials/subnav.blade.php` + `partials/shared-style.blade.php`, with opt-in `AKVORADO_FLOW_LEGACY_FLAT_MENUS=true`), and grouped the ~18 device-tab buttons into four dropdowns (`Traffic`, `Port`, `Security & QoS`, `Diagnostics`).
+- **Saved Views:** Preserved all newer device sections (`anomalies`, `spike-report`, `lan-port`, `capacity`, `timeline`, `bum`, `qos`, `lag-analysis`) and view parameters (`forecast_days`, `learning_days`, `resolution`) instead of silently saving them as `traffic`.
+- **Static Analysis & Integration Tests:** Added `phpstan.neon.dist` + `phpstan-stubs.php`, `tests/inline-js-syntax.mjs` (verifying all inline Blade `<script>` blocks), `tests/integration-v0330.php` (36 execution-based regression checks), and PHPStan + inline JS syntax jobs in `.github/workflows/tests.yml`.
+
+## v0.32.0
+
+- Add Traffic Investigation Timeline (`section=timeline`) correlating Akvorado traffic events with LibreNMS alerts/syslog/eventlog and Fleet-Wide Exporter Coverage summary on Exporter Health.
+
+## v0.31.0
+
+- Add Traffic Change Attribution to the Spike Investigation Dossier and Interface/LAG Capacity Forecasting (`section=capacity` + `/api/v1/akvorado/capacity-forecast`).
+
+## v0.30.0
+
+- Add production shift-aware and calendar-bucketed anomaly baselines supporting per-site timezones, weekday/weekend shifts, holidays, factory shutdowns, planned maintenance, and scheduled backup windows.
+
+## v0.29.0
+
+- Add Firewall Migration Readiness Report (`/plugin/akvorado/firewall-readiness`) with CIDR/VLAN profiling, `/24` destination grouping, before/after comparison, and CSV/print export.
+
+## v0.28.0
+
+- Distinguish confirmed-zero vs. unavailable SNMP counters in LAG analysis and add Application Dependency Mapping (`/plugin/akvorado/dependencies`).
+
+## v0.27.2
+
+- Fix full-duplex directional LAG N−1 failover math, introduce explicit 3-state operational status (`up`/`down`/`unknown`), and add historical RRD window alignment.
+
+## v0.27.1
+
+- Fix missing service imports (`BroadcastMulticastService`, `QosAnalysisService`, `LanPortInvestigationService`) in `AkvoradoTab`.
+
+## v0.27.0
+
+- Add Broadcast/Multicast (`section=bum`) and QoS/DSCP (`section=qos`) troubleshooting views, shared cross-plugin `InvestigationContext` JSON copy/links, and P0/P1 security & resilience tests.
+
+## v0.26.0
+
+- Add Unified LAN Port Investigation (`section=lan-port`), endpoint identification confidence scoring, operational severity separation, LAG health flags, OT response separation, and explicit path evidence labels.
+
+## v0.25.1
+
+- Apply verified 4-status conversation novelty checks and negative-cache TTL to the OT Security dashboard.
+
+## v0.25.0
+
+- Harden anomaly detection: guard unavailable baselines/observations separately, add bounded targeted historical novelty rechecks, per-location timezones, and selectable `5m`/`15m`/`1h`/`1d` resolutions.
+
+## v0.24.3
+
+- Enforce `overview_panel` setting inside the `DeviceOverview` hook and clarify the settings label.
+
+## v0.24.2
+
+- Pass explicit `'both'` direction argument to `FlowQuery::filter()` across Anomaly, Spike, and LAG services.
+
+## v0.24.1
+
+- Add `AkvoradoClient::advertisedDimensions()` and `flowLastTimestamp()` helpers.
+
+## v0.24.0
+
+- Add read-only REST API v1 (`/api/v1/akvorado/*`), OpenAPI 3.1 specification (`docs/openapi-v1.yaml`), and MCP tool manifest (`docs/mcp-tools.json`).
+
+## v0.23.0
+
+- Add one-click Investigation Presets, Application Categories, Packet Size profile, Full-Screen Sankey, Recent Investigations history, and query execution timing.
+
+## v0.22.0
+
+- Add configurable retention-aware time limits (`retention_days`, `max_range_days`, `heatmap_max_days`) for fixed windows, custom ranges, and heatmaps.
+
+## v0.21.0
+
+- Add Network Traffic Path Investigator (`/plugin/akvorado/path-investigator`) with LLDP/CDP hop ordering, inferred hops, and asymmetric routing detection.
+
+## v0.20.0
+
+- Add Advanced LAG Load Distribution (`section=lag-analysis`) with imbalance score, N−1 capacity simulation, and elephant-flow concentration analysis.
+
+## v0.19.0
+
+- Add OT Security Dashboard (`/plugin/akvorado/ot-security`) and Approved vs. Observed Zone Communication Matrix.
+
+## v0.18.0
+
+- Add Automatic Traffic Spike Investigation Dossier (`section=spike-report`), alert template links, and Sanctum JSON endpoint.
+
+## v0.17.0
+
+- Add deterministic Traffic Anomaly Detection (`section=anomalies`) using Median + MAD hour-of-day baselines, novelty detection, and off-hours tagging.
+
+## v0.16.0
+
+- Add proactive Exporter Health dashboard (`/plugin/akvorado/health`), Nagios-compatible `akvorado:check-health` Artisan command, and JSON API.
+
+## v0.15.0
+
+- Add Site & Regional Traffic Overview dashboard (`/plugin/akvorado/overview`) and OS/Device Role scoping.
+
+## v0.14.0
+
+- Enrich Global IP Investigator with hub-and-spoke flow diagram, new peers, first/last seen timestamps, estimated volume, site/VLAN context, and external tool links.
+
+## v0.13.1
+
+- Halt expired fixed-window saved investigations with an explicit warning instead of silently falling back to live rolling traffic.
+
+## v0.13.0
+
+- Add Global IP Investigator (`/plugin/akvorado/ip-investigator`), Location/Device Group scoping, and OT/ICS service labels.
+
+## v0.12.2
+
+- Harden settings bearer-token encryption (3-state `inherit`/`stored`/`disabled`), bounded non-blocking UDP PTR timeouts, duplicate-IP disambiguation, and expired saved view protection.
+
 ## v0.12.1
 
 - Fix **Akvorado — Settings** menu item and Plugin Admin settings page not appearing for admins: LibreNMS's `PluginManager::call()` injects an empty `App\Models\User` into `authorize(User $user)` when called without explicit user args, so `AkvoradoSettings` and `AkvoradoSettingsMenu` now check `Gate::allows('plugin.admin')` against the authenticated user.

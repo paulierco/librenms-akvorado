@@ -23,6 +23,9 @@ return [
     'window_minutes' => 60,
     'max_conversations' => 10,
     'inventory_enabled' => (bool) env('AKVORADO_FLOW_INVENTORY_ENABLED', true),
+    // Default false: publish a single unified "Akvorado" menu item with shared sub-navigation.
+    // Set true to restore all 10 separate top-level Plugins menu entries.
+    'legacy_flat_menus' => (bool) env('AKVORADO_FLOW_LEGACY_FLAT_MENUS', false),
     'inventory_cache_seconds' => 300,
     // Window for the single cached ExporterAddress probe that answers "is this exporter
     // sending flows now". Clamped in code to 5–1440 minutes; one probe, not per device.

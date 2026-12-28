@@ -2,6 +2,7 @@
 
 @section('content')
     <x-device.page :device="$device">
+        @include('akvorado-flow::partials.shared-style')
         <div class="row" data-akv-device-tab><div class="col-md-12">
             <div class="panel panel-default" style="margin-top:12px">
                 <div class="panel-heading"><strong>Akvorado — Traffic Investigation</strong> <small class="text-muted">{{ $device->hostname }}</small></div>
@@ -25,74 +26,145 @@
                         if ($data['bounds']) {
                             $windowParams += ['start' => $data['bounds']['start']->getTimestamp(), 'end' => $data['bounds']['end']->getTimestamp()];
                         }
+                        $invCtx = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::build(
+                            (int) $device->device_id,
+                            $selectedPort ? (int) $selectedPort->port_id : null,
+                            is_string(request()->query('src')) ? request()->query('src') : null,
+                            is_string(request()->query('dst')) ? request()->query('dst') : null,
+                            !empty($data['bounds']['start']) ? $data['bounds']['start']->getTimestamp() : null,
+                            !empty($data['bounds']['end']) ? $data['bounds']['end']->getTimestamp() : null,
+                            (int) ($data['period'] ?? 60)
+                        );
+                        $crossLinks = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::crossPluginLinks($invCtx);
                     @endphp
-                    <div class="text-right" style="margin:-3px 0 12px">
+                    <div class="akv-tool-bar" role="navigation" aria-label="Device flow investigation tools">
                         @if($historicalOverlay !== null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'start' => $historicalOverlay['start'], 'end' => $historicalOverlay['end']] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'start' => $historicalOverlay['start'], 'end' => $historicalOverlay['end']] + $windowParams) }}" class="btn btn-default btn-sm" style="margin-right:auto">← Back to port traffic</a>
                         @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $capacity !== null || $timeline !== null || $bum !== null || $qos !== null || $lagAnalysis !== null) && $selectedPort !== null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to port traffic</a>
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id] + $windowParams) }}" class="btn btn-default btn-sm" style="margin-right:auto">← Back to port traffic</a>
                         @elseif($diagnostics !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $capacity !== null || $timeline !== null || $bum !== null || $qos !== null || $lagAnalysis !== null || $visibility !== null || $portComparison !== null || $trafficHeatmap !== null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $windowParams) }}" class="btn btn-default btn-sm">Back to traffic</a>
+                            <a href="{{ route('device.akvorado', ['device' => $device->device_id] + $windowParams) }}" class="btn btn-default btn-sm" style="margin-right:auto">← Back to traffic</a>
                         @endif
-                        @if($timeline === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'timeline'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-clock-o"></i> Timeline</a>
-                        @endif
-                        @if($lanPort === null && $selectedPort !== null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'lan-port'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-stethoscope"></i> LAN port view</a>
-                        @endif
-                        @if($capacity === null && $selectedPort !== null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'capacity'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-line-chart"></i> Capacity forecast</a>
-                        @endif
-                        @if($bum === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'bum'] + $windowParams) }}" class="btn btn-default btn-sm">BUM / Multicast</a>
-                        @endif
-                        @if($qos === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'qos'] + $windowParams) }}" class="btn btn-default btn-sm">QoS / DSCP</a>
-                        @endif
-                        @php
-                            $invCtx = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::build(
-                                (int) $device->device_id,
-                                $selectedPort ? (int) $selectedPort->port_id : null,
-                                is_string(request()->query('src')) ? request()->query('src') : null,
-                                is_string(request()->query('dst')) ? request()->query('dst') : null,
-                                !empty($data['bounds']['start']) ? $data['bounds']['start']->getTimestamp() : null,
-                                !empty($data['bounds']['end']) ? $data['bounds']['end']->getTimestamp() : null,
-                                (int) ($data['period'] ?? 60)
-                            );
-                            $crossLinks = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::crossPluginLinks($invCtx);
-                        @endphp
-                        @foreach($crossLinks as $cl)
-                            <a href="{{ $cl['url'] }}" class="btn btn-default btn-sm" title="Open {{ $cl['label'] }} with current investigation context"><i class="fa {{ $cl['icon'] }}"></i> {{ $cl['label'] }}</a>
-                        @endforeach
-                        <button type="button" class="btn btn-default btn-sm" data-akv-ctx-json="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::toJson($invCtx) }}" onclick="if(navigator.clipboard){navigator.clipboard.writeText(this.dataset.akvCtxJson);this.textContent='Copied JSON';setTimeout(()=>this.textContent='Context JSON',1500);}" title="Copy shared cross-plugin / AI investigation context JSON">Context JSON</button>
-                        @if($spikeReport === null && $selectedPort !== null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'spike-report'] + $windowParams) }}" class="btn btn-default btn-sm"><i class="fa fa-flash"></i> Spike dossier</a>
-                        @endif
-                        @if($historicalOverlay === null && $selectedPort !== null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'historical-overlay'] + $windowParams) }}" class="btn btn-default btn-sm">Historical overlay</a>
-                        @endif
-                        @if($visibility === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'port-visibility'] + $windowParams) }}" class="btn btn-default btn-sm">Port visibility</a>
-                        @endif
-                        @if($portComparison === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'port-comparison'] + $windowParams) }}" class="btn btn-default btn-sm">Compare ports</a>
-                        @endif
-                        @if($trafficHeatmap === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'traffic-heatmap']) }}" class="btn btn-default btn-sm">Traffic heatmap</a>
-                        @endif
-                        @if($anomalies === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'anomalies']) }}" class="btn btn-default btn-sm"><i class="fa fa-bolt"></i> Anomalies</a>
-                        @endif
-                        @if($diagnostics === null)
-                            <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics'] + $windowParams) }}" class="btn btn-default btn-sm">Flow diagnostics</a>
-                        @endif
-                        @if(config('akvorado-flow.inventory_enabled', true))
-                            <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-sm"><i class="fa fa-globe"></i> Site overview</a>
-                            <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-sm"><i class="fa fa-area-chart"></i> Top talkers</a>
-                            <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-sm"><i class="fa fa-search"></i> IP investigator</a>
-                            <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-sm"><i class="fa fa-list-alt"></i> Exporter inventory</a>
-                        @endif
+
+                        <details class="akv-nav-group" data-akv-nav-group>
+                            <summary class="btn btn-default btn-sm"><i class="fa fa-area-chart" aria-hidden="true"></i> Traffic <span class="caret"></span></summary>
+                            <div class="akv-nav-menu">
+                                @if($timeline === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'timeline'] + $windowParams) }}"><i class="fa fa-clock-o fa-fw"></i> Timeline</a>
+                                @endif
+                                @if($anomalies === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'anomalies'] + $windowParams) }}"><i class="fa fa-bolt fa-fw"></i> Anomalies</a>
+                                @endif
+                                @if($trafficHeatmap === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'traffic-heatmap']) }}"><i class="fa fa-th fa-fw"></i> Traffic heatmap</a>
+                                @endif
+                                @if($portComparison === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'port-comparison'] + $windowParams) }}"><i class="fa fa-columns fa-fw"></i> Compare ports</a>
+                                @endif
+                            </div>
+                        </details>
+
+                        <details class="akv-nav-group" data-akv-nav-group>
+                            <summary class="btn btn-default btn-sm"><i class="fa fa-plug" aria-hidden="true"></i> Port <span class="caret"></span></summary>
+                            <div class="akv-nav-menu">
+                                @if($lanPort === null && $selectedPort !== null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'lan-port'] + $windowParams) }}"><i class="fa fa-stethoscope fa-fw"></i> LAN port view</a>
+                                @endif
+                                @if($spikeReport === null && $selectedPort !== null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'spike-report'] + $windowParams) }}"><i class="fa fa-flash fa-fw"></i> Spike dossier</a>
+                                @endif
+                                @if($capacity === null && $selectedPort !== null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'capacity'] + $windowParams) }}"><i class="fa fa-line-chart fa-fw"></i> Capacity forecast</a>
+                                @endif
+                                @if($historicalOverlay === null && $selectedPort !== null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'section' => 'historical-overlay'] + $windowParams) }}"><i class="fa fa-history fa-fw"></i> Historical overlay</a>
+                                @endif
+                                @if($visibility === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'port-visibility'] + $windowParams) }}"><i class="fa fa-eye fa-fw"></i> Port visibility</a>
+                                @endif
+                                @if($selectedPort === null)
+                                    <div style="padding:4px 8px;font-size:11px;color:var(--akv-muted)">Select an interface below for LAN view, spike dossier, capacity forecast, and overlay.</div>
+                                @endif
+                            </div>
+                        </details>
+
+                        <details class="akv-nav-group" data-akv-nav-group>
+                            <summary class="btn btn-default btn-sm"><i class="fa fa-shield" aria-hidden="true"></i> Security &amp; QoS <span class="caret"></span></summary>
+                            <div class="akv-nav-menu">
+                                @if($bum === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'bum'] + $windowParams) }}"><i class="fa fa-bullhorn fa-fw"></i> BUM / Multicast</a>
+                                @endif
+                                @if($qos === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'qos'] + $windowParams) }}"><i class="fa fa-sliders fa-fw"></i> QoS / DSCP</a>
+                                @endif
+                                @if(config('akvorado-flow.inventory_enabled', true))
+                                    <div class="akv-nav-sep"></div>
+                                    <a href="{{ route('akvorado.ot') }}"><i class="fa fa-shield fa-fw"></i> OT Security <span class="akv-subnav-exp">Exp</span></a>
+                                    <a href="{{ route('akvorado.firewall') }}"><i class="fa fa-lock fa-fw"></i> Firewall Readiness <span class="akv-subnav-exp">Exp</span></a>
+                                @endif
+                            </div>
+                        </details>
+
+                        <details class="akv-nav-group" data-akv-nav-group>
+                            <summary class="btn btn-default btn-sm"><i class="fa fa-wrench" aria-hidden="true"></i> Diagnostics <span class="caret"></span></summary>
+                            <div class="akv-nav-menu">
+                                @if($diagnostics === null)
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics'] + $windowParams) }}"><i class="fa fa-heartbeat fa-fw"></i> Flow diagnostics</a>
+                                @endif
+                                <button type="button" data-akv-copy-ctx data-akv-ctx-json="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::toJson($invCtx) }}" title="Copy shared cross-plugin / AI investigation context JSON"><i class="fa fa-copy fa-fw"></i> Copy Context JSON</button>
+                                @if(count($crossLinks) > 0)
+                                    <div class="akv-nav-sep"></div>
+                                    @foreach($crossLinks as $cl)
+                                        <a href="{{ $cl['url'] }}" title="Open {{ $cl['label'] }} with current investigation context"><i class="fa {{ $cl['icon'] }} fa-fw"></i> {{ $cl['label'] }}</a>
+                                    @endforeach
+                                @endif
+                                @if(config('akvorado-flow.inventory_enabled', true))
+                                    <div class="akv-nav-sep"></div>
+                                    <a href="{{ route('akvorado.overview') }}"><i class="fa fa-globe fa-fw"></i> Site overview</a>
+                                    <a href="{{ route('akvorado.global') }}"><i class="fa fa-area-chart fa-fw"></i> Top talkers</a>
+                                    <a href="{{ route('akvorado.investigator') }}"><i class="fa fa-search fa-fw"></i> IP investigator</a>
+                                    <a href="{{ route('akvorado.exporters') }}"><i class="fa fa-list-alt fa-fw"></i> Exporter inventory</a>
+                                @endif
+                            </div>
+                        </details>
                     </div>
+                    <script>
+                    (function(){
+                        document.addEventListener('click', function(ev){
+                            document.querySelectorAll('[data-akv-nav-group][open]').forEach(function(el){
+                                if (!el.contains(ev.target)) el.removeAttribute('open');
+                            });
+                            var btn = ev.target && ev.target.closest ? ev.target.closest('[data-akv-copy-ctx]') : null;
+                            if (!btn) return;
+                            var txt = btn.dataset.akvCtxJson || '';
+                            var done = function(){
+                                var prev = btn.innerHTML;
+                                btn.textContent = '✓ Copied JSON';
+                                setTimeout(function(){ btn.innerHTML = prev; }, 1500);
+                            };
+                            var fallback = function(){
+                                try {
+                                    var ta = document.createElement('textarea');
+                                    ta.value = txt; ta.setAttribute('readonly', '');
+                                    ta.style.position = 'fixed'; ta.style.top = '-9999px';
+                                    document.body.appendChild(ta); ta.focus(); ta.select();
+                                    var ok = document.execCommand('copy'); ta.remove();
+                                    if (ok) done();
+                                } catch (_) {}
+                            };
+                            if (navigator.clipboard && window.isSecureContext) {
+                                navigator.clipboard.writeText(txt).then(done).catch(fallback);
+                            } else {
+                                fallback();
+                            }
+                        });
+                        document.addEventListener('keydown', function(ev){
+                            if (ev.key === 'Escape') {
+                                document.querySelectorAll('[data-akv-nav-group][open]').forEach(function(el){ el.removeAttribute('open'); });
+                            }
+                        });
+                    })();
+                    </script>
                     @include('akvorado-flow::device.tabs.investigation-views')
                     @if($data['exporterReady'])
                     @php
@@ -174,7 +246,7 @@
                         </details>
                     </div>
                     <form method="GET" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline akv-query-form">
-                        <input type="hidden" name="section" value="{{ $data['viewSettings']['section'] }}" data-akv-current-section>
+                        <input type="hidden" name="section" value="{{ $data['viewSettings']['section'] ?? 'traffic' }}" data-akv-current-section>
                         <input type="hidden" name="period" value="{{ $data['period'] }}">
                         @foreach(['sankey_view', 'sankey_paths'] as $setting)
                             @isset($data['viewSettings'][$setting])
@@ -524,7 +596,7 @@
                             var recKey='akv_recent_devices_v1';
                             var recList=JSON.parse(localStorage.getItem(recKey)||'[]');
                             if(!Array.isArray(recList)) recList=[];
-                            var curItem={label:{{ json_encode((string) ($device->hostname . ($data['selectedPort'] ? ' · ' . $data['selectedPort']->ifName : ''))) }}, url:window.location.pathname+window.location.search};
+                            var curItem={label:@json((string) ($device->hostname . ($data['selectedPort'] ? ' · ' . $data['selectedPort']->ifName : ''))), url:window.location.pathname+window.location.search};
                             recList=recList.filter(function(x){return x && x.url!==curItem.url;});
                             recList.unshift(curItem);
                             recList=recList.slice(0,8);

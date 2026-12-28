@@ -223,9 +223,7 @@ final class IncidentTimelineService
                     'dimensions' => [],
                     'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                 ]);
-                if (! empty($res['ok']) && is_array($res['data'] ?? null)) {
-                    $flowPoints = AnomalyDetectionService::extractLinePoints($res['data']);
-                }
+                $flowPoints = AnomalyDetectionService::extractLinePoints($res);
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: timeline flow query failed', ['exception_type' => get_class($e)]);
             }

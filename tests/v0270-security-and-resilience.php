@@ -41,7 +41,7 @@ must(is_string($globalSvc) && str_contains($globalSvc, 'hasAccess($viewer)') && 
 // P0-2 & P0-3: Restricted user accessing REST API endpoints & unauthorized device/port IDs
 $routes = file_get_contents(__DIR__.'/../routes/web.php');
 $apiCtrl = file_get_contents(__DIR__.'/../src/Http/Controllers/AkvoradoApiV1Controller.php');
-must(is_string($routes) && str_contains($routes, "middleware(['api'])->prefix('/api/v1/akvorado')"), 'P0-2: REST API v1 routes use LibreNMS api middleware group (auth:sanctum)');
+must(is_string($routes) && str_contains($routes, "middleware(['api', 'throttle:60,1'])->prefix('/api/v1/akvorado')"), 'P0-2: REST API v1 routes use LibreNMS api middleware group (auth:sanctum) and throttle rate limit');
 must(is_string($apiCtrl) && str_contains($apiCtrl, "Gate::authorize('view', \$device)"), 'P0-3: REST API enforces Gate::authorize(view, device)');
 must(is_string($apiCtrl) && str_contains($apiCtrl, '$device->ports()->hasAccess($request->user())'), 'P0-3: REST API enforces port ownership via $device->ports()->hasAccess(user)');
 

@@ -60,7 +60,7 @@ final class AkvoradoApiV1Controller
     }
 
     /** GET /api/v1/akvorado/traffic — Device or port traffic timeseries & summary */
-    public function traffic(Request $request, TrafficService $service): JsonResponse
+    public function traffic(Request $request, TrafficService $service, AkvoradoClient $client): JsonResponse
     {
         $this->guardEnabled();
         $device = $this->resolveAuthorizedDevice($request);
@@ -75,6 +75,11 @@ final class AkvoradoApiV1Controller
             $bounds = $this->parseBounds($request);
         } catch (InvalidArgumentException $e) {
             return $this->error($e->getMessage(), 422);
+        }
+
+        $rawCheck = $client->validateFocusRawFilter($focus);
+        if (! $rawCheck['valid']) {
+            return $this->error($rawCheck['error'] ?? 'Invalid Akvorado filter expression.', 422);
         }
 
         $panel = $service->panel(
@@ -99,7 +104,9 @@ final class AkvoradoApiV1Controller
             'ifName' => $port?->ifName,
             'metric' => $metric,
             'dimension' => $dimension,
-            'line' => $panel['line'] ?? null,
+            'line' => $panel['traffic'] ?? ($panel['trafficIn'] ?? $panel['trafficOut'] ?? null),
+            'traffic_in' => $panel['trafficIn'] ?? null,
+            'traffic_out' => $panel['trafficOut'] ?? null,
             'packets' => $panel['packets'] ?? null,
             'rankings' => $panel['rankings'] ?? [],
             'port_breakdown' => $panel['portBreakdown'] ?? [],
@@ -127,6 +134,11 @@ final class AkvoradoApiV1Controller
             return $this->error($e->getMessage(), 422);
         }
 
+        $rawCheck = $client->validateFocusRawFilter($focus);
+        if (! $rawCheck['valid']) {
+            return $this->error($rawCheck['error'] ?? 'Invalid Akvorado filter expression.', 422);
+        }
+
         $summary = $service->summary(
             $request->user(),
             $minutes,
@@ -144,7 +156,7 @@ final class AkvoradoApiV1Controller
     }
 
     /** GET /api/v1/akvorado/conversations — Device or port conversation breakdown */
-    public function conversations(Request $request, TrafficService $service): JsonResponse
+    public function conversations(Request $request, TrafficService $service, AkvoradoClient $client): JsonResponse
     {
         $this->guardEnabled();
         $device = $this->resolveAuthorizedDevice($request);
@@ -156,6 +168,11 @@ final class AkvoradoApiV1Controller
             $bounds = $this->parseBounds($request);
         } catch (InvalidArgumentException $e) {
             return $this->error($e->getMessage(), 422);
+        }
+
+        $rawCheck = $client->validateFocusRawFilter($focus);
+        if (! $rawCheck['valid']) {
+            return $this->error($rawCheck['error'] ?? 'Invalid Akvorado filter expression.', 422);
         }
 
         $panel = $service->panel($device, $port, $minutes, 'l3bps', 'SrcAddr', $focus, $bounds);
@@ -211,7 +228,8 @@ final class AkvoradoApiV1Controller
         $z = is_scalar($request->query('z_threshold')) ? (float) $request->query('z_threshold') : 3.5;
         $resolution = is_string($request->query('resolution')) ? $request->query('resolution') : AnomalyDetectionService::DEFAULT_RESOLUTION;
         $refEnd = AnomalyDetectionService::parseReferenceTime($request->query('at'));
-        $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true);
+        $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true)
+            && Gate::allows('plugin.admin');
 
         $data = $service->forDevice($device, $port, $days, $minMbps, $z, $resolution, $refEnd, $forceRefresh);
 
@@ -225,9 +243,40 @@ final class AkvoradoApiV1Controller
         $device = $this->resolveAuthorizedDevice($request);
         $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
 
-        $data = $service->forDevice($device, $minutes, $request->user());
+        try {
+            $bounds = $this->parseBounds($request);
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
 
-        return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
+        $viewer = $request->user();
+        abort_if($viewer === null, 401);
+
+        $vis = $service->forDevice($device, $viewer, $minutes, $bounds);
+        $ports = [];
+        foreach ($vis['ports'] ?? [] as $p) {
+            $ports[] = [
+                'port_id' => (int) ($p->port_id ?? 0),
+                'ifIndex' => (int) ($p->ifIndex ?? 0),
+                'ifName' => (string) ($p->ifName ?? ''),
+                'ifDescr' => (string) ($p->ifDescr ?? ''),
+                'ifAlias' => (string) ($p->ifAlias ?? ''),
+                'snmp_in_bps' => max(0.0, (float) ($p->ifInOctets_rate ?? 0)) * 8.0,
+                'snmp_out_bps' => max(0.0, (float) ($p->ifOutOctets_rate ?? 0)) * 8.0,
+            ];
+        }
+
+        return $this->ok([
+            'ok' => true,
+            'device_id' => (int) $device->device_id,
+            'hostname' => (string) $device->hostname,
+            'exporter' => $vis['exporter'] ?? null,
+            'ports' => $ports,
+            'observations' => $vis['observations'] ?? [],
+            'duplicates' => array_keys($vis['duplicates'] ?? []),
+            'start' => ($vis['start'] ?? null) instanceof \DateTimeInterface ? $vis['start']->format('Y-m-d\TH:i:s\Z') : null,
+            'end' => ($vis['end'] ?? null) instanceof \DateTimeInterface ? $vis['end']->format('Y-m-d\TH:i:s\Z') : null,
+        ]);
     }
 
     /** GET /api/v1/akvorado/lag-analysis — LAG load distribution, imbalance & N-1 capacity */

@@ -123,17 +123,44 @@ final class FirewallMigrationService
         $sliceCount = max(1, count($slices));
         $agg = [];
 
+        $normalizeProto = static function (string $raw): string {
+            return match (strtolower(trim($raw))) {
+                '6', 'tcp' => 'TCP',
+                '17', 'udp' => 'UDP',
+                '132', 'sctp' => 'SCTP',
+                '1', 'icmp' => 'ICMP',
+                '58', 'icmpv6' => 'ICMPv6',
+                '50', 'esp' => 'ESP',
+                '47', 'gre' => 'GRE',
+                '89', 'ospf' => 'OSPF',
+                '112', 'vrrp' => 'VRRP',
+                default => strtoupper(trim($raw)),
+            };
+        };
+        $isPortedProto = static fn (string $proto): bool => in_array($proto, ['TCP', 'UDP', 'SCTP'], true);
+
         foreach ($slices as $slice) {
             $sIdx = (int) ($slice['sliceIndex'] ?? 0);
             $daysAgo = max(0, (int) ($slice['daysAgo'] ?? 0));
             foreach ((array) ($slice['flows'] ?? []) as $f) {
                 $src = (string) ($f['source'] ?? '');
                 $dst = (string) ($f['destination'] ?? '');
-                $proto = strtoupper(trim((string) ($f['protocol'] ?? '')));
-                $port = trim((string) ($f['port'] ?? ''));
+                $proto = $normalizeProto((string) ($f['protocol'] ?? ''));
+                $rawPort = trim((string) ($f['port'] ?? ''));
                 $bps = max(0.0, (float) ($f['bps'] ?? 0.0));
-                if ($src === '' || $dst === '' || $port === '' || $port === '0' || $bps <= 0.0) {
+                if ($src === '' || $dst === '' || $proto === '' || $bps <= 0.0) {
                     continue;
+                }
+                if ($isPortedProto($proto)) {
+                    if ($rawPort === '' || $rawPort === '0' || strtolower($rawPort) === 'other') {
+                        continue;
+                    }
+                    $port = $rawPort;
+                    $service = FlowFormatter::serviceName($proto, $port);
+                } else {
+                    // Preserve portless protocols (ICMP, ICMPv6, ESP, GRE, OSPF, VRRP, etc.).
+                    $port = '—';
+                    $service = $proto;
                 }
 
                 $srcLabel = self::labelForSource($src, $sourceSpecs);
@@ -147,7 +174,7 @@ final class FirewallMigrationService
                         'sampleDstIp' => $dst,
                         'protocol' => $proto,
                         'port' => $port,
-                        'service' => FlowFormatter::serviceName($proto, $port),
+                        'service' => $service,
                         'slicesSeen' => [],
                         'minDaysAgo' => $daysAgo,
                         'bpsSum' => 0.0,
@@ -170,11 +197,19 @@ final class FirewallMigrationService
             foreach ($postMigrationFlows as $pf) {
                 $src = (string) ($pf['source'] ?? '');
                 $dst = (string) ($pf['destination'] ?? '');
-                $proto = strtoupper(trim((string) ($pf['protocol'] ?? '')));
-                $port = trim((string) ($pf['port'] ?? ''));
+                $proto = $normalizeProto((string) ($pf['protocol'] ?? ''));
+                $rawPort = trim((string) ($pf['port'] ?? ''));
                 $bps = max(0.0, (float) ($pf['bps'] ?? 0.0));
-                if ($src === '' || $dst === '' || $port === '' || $port === '0' || $bps <= 0.0) {
+                if ($src === '' || $dst === '' || $proto === '' || $bps <= 0.0) {
                     continue;
+                }
+                if ($isPortedProto($proto)) {
+                    if ($rawPort === '' || $rawPort === '0' || strtolower($rawPort) === 'other') {
+                        continue;
+                    }
+                    $port = $rawPort;
+                } else {
+                    $port = '—';
                 }
                 $srcLabel = self::labelForSource($src, $sourceSpecs);
                 $dstKey = $groupBySubnet ? self::subnetOf($dst) : $dst;
@@ -187,11 +222,16 @@ final class FirewallMigrationService
         $infrequentCount = 0;
         $droppedAfterCount = 0;
         $newAfterCount = 0;
+        $dailyGranularity = $sliceCount >= $observationDays;
 
         foreach ($agg as $k => $item) {
             $seenSlices = count($item['slicesSeen']);
-            $estDays = (int) max(1, min($observationDays, round($observationDays * ($seenSlices / $sliceCount))));
-            $infrequent = ($seenSlices === 1 && $sliceCount >= 3) || (($estDays / $observationDays) <= 0.25);
+            // Never extrapolate a single sighting in a multi-day slice into "8/30 days".
+            // Report exact days only when slices are 1 day each; otherwise report windows seen.
+            $daysLabel = $dailyGranularity
+                ? $seenSlices.'/'.$observationDays.' days'
+                : $seenSlices.'/'.$sliceCount.' windows';
+            $infrequent = ($seenSlices === 1 && $sliceCount >= 3) || (($seenSlices / $sliceCount) <= 0.25);
             if ($infrequent) {
                 $infrequentCount++;
             }
@@ -219,9 +259,11 @@ final class FirewallMigrationService
                 'protocol' => $item['protocol'],
                 'port' => $item['port'],
                 'service' => $item['service'],
-                'daysObserved' => $estDays,
+                'daysObserved' => $seenSlices,
+                'slicesObserved' => $seenSlices,
+                'sliceCount' => $sliceCount,
                 'observationDays' => $observationDays,
-                'daysLabel' => $estDays.'/'.$observationDays,
+                'daysLabel' => $daysLabel,
                 'lastSeen' => $lastSeen,
                 'infrequent' => $infrequent,
                 'avgBps' => $item['bpsSum'] / max(1, $item['bpsSamples']),
@@ -243,8 +285,10 @@ final class FirewallMigrationService
                     'sampleDstIp' => $dstKey,
                     'protocol' => $proto,
                     'port' => $port,
-                    'service' => FlowFormatter::serviceName($proto, $port),
+                    'service' => $isPortedProto($proto) ? FlowFormatter::serviceName($proto, $port) : $proto,
                     'daysObserved' => 1,
+                    'slicesObserved' => 1,
+                    'sliceCount' => $sliceCount,
                     'observationDays' => $observationDays,
                     'daysLabel' => 'Post-only',
                     'lastSeen' => 'Today',
@@ -356,11 +400,16 @@ final class FirewallMigrationService
 
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $endTs = $now->getTimestamp();
-        $numSlices = min(4, max(1, $observationDays));
-        $sliceSeconds = (int) floor(($observationDays * 86400) / $numSlices);
+        // When comparing before vs. last 24h post-migration, end the pre-migration baseline
+        // strictly BEFORE the last 24h window so new post-migration flows are never counted as "before".
+        $baselineEndTs = $compareAfterMigration ? ($endTs - 86400) : $endTs;
+        $baselineDays = $compareAfterMigration ? max(1, $observationDays - 1) : $observationDays;
+        $numSlices = min(7, max(1, $baselineDays));
+        $sliceSeconds = (int) floor(($baselineDays * 86400) / $numSlices);
+        $sliceLimit = 80;
 
         $cacheTtl = max(60, min(600, (int) config('akvorado-flow.cache_seconds', 60) * 3));
-        $cacheKey = 'akvorado-flow-v0290-fw:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0330-fw:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'filter' => $filter,
             'days' => $observationDays,
@@ -374,7 +423,7 @@ final class FirewallMigrationService
             } else {
                 $requests = [];
                 for ($i = 0; $i < $numSlices; $i++) {
-                    $sEnd = $endTs - ($i * $sliceSeconds);
+                    $sEnd = $baselineEndTs - ($i * $sliceSeconds);
                     $sStart = $sEnd - $sliceSeconds;
                     $requests['slice_'.$i] = [
                         'endpoint' => 'graph/sankey',
@@ -383,7 +432,7 @@ final class FirewallMigrationService
                             'end' => gmdate('Y-m-d\TH:i:s\Z', $sEnd),
                             'filter' => $filter,
                             'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 80, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $sliceLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ];
                 }
@@ -395,7 +444,7 @@ final class FirewallMigrationService
                             'end' => gmdate('Y-m-d\TH:i:s\Z', $endTs),
                             'filter' => $filter,
                             'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 80, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $sliceLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ];
                 }
@@ -416,20 +465,28 @@ final class FirewallMigrationService
         }
 
         $slices = [];
+        $truncatedSlices = 0;
         for ($i = 0; $i < $numSlices; $i++) {
             $payload = $raw['slice_'.$i] ?? null;
-            $flows = is_array($payload) ? FlowFormatter::detailedFlows($payload, 80) : [];
+            $flows = is_array($payload) ? FlowFormatter::detailedFlows($payload, $sliceLimit) : [];
+            if (count($flows) >= $sliceLimit) {
+                $truncatedSlices++;
+            }
+            $daysAgoOffset = $compareAfterMigration ? 1 : 0;
             $slices[] = [
                 'sliceIndex' => $i,
-                'daysAgo' => (int) floor(($i * $sliceSeconds) / 86400),
+                'daysAgo' => $daysAgoOffset + (int) floor(($i * $sliceSeconds) / 86400),
                 'flows' => $flows,
             ];
         }
         $postFlows = $compareAfterMigration && is_array($raw['post_mig'] ?? null)
-            ? FlowFormatter::detailedFlows($raw['post_mig'], 80)
+            ? FlowFormatter::detailedFlows($raw['post_mig'], $sliceLimit)
             : null;
+        if ($postFlows !== null && count($postFlows) >= $sliceLimit) {
+            $truncatedSlices++;
+        }
 
-        $matrix = self::buildReadinessMatrix($slices, $sourceSpecs, $observationDays, $groupBySubnet, $postFlows);
+        $matrix = self::buildReadinessMatrix($slices, $sourceSpecs, $baselineDays, $groupBySubnet, $postFlows);
 
         $ips = array_values(array_unique(array_column($matrix['rows'], 'sampleDstIp')));
         $ipDevices = $this->enricher->resolve($ips, $viewer, $locationId);
@@ -439,7 +496,13 @@ final class FirewallMigrationService
 
         return [
             'ok' => true,
+            'experimental' => true,
             'observationDays' => $observationDays,
+            'baselineDays' => $baselineDays,
+            'sliceCount' => $numSlices,
+            'sliceLimit' => $sliceLimit,
+            'truncatedSlices' => $truncatedSlices,
+            'truncated' => $truncatedSlices > 0,
             'retentionDays' => $retentionDays,
             'groupBySubnet' => $groupBySubnet,
             'compareAfterMigration' => $compareAfterMigration,
@@ -451,7 +514,7 @@ final class FirewallMigrationService
             'newAfterCount' => $matrix['newAfterCount'],
             'ipDevices' => $ipDevices,
             'hasNautobot' => $hasNautobot,
-            'caveat' => 'Observed communication is presented as evidence for firewall engineering review, not a complete rule guarantee. Sampled flow telemetry may miss infrequent scheduled tasks, failover heartbeats, or L2-only protocols.',
+            'caveat' => 'Experimental evidence for review only — each time slice is capped at the top '.$sliceLimit.' flows and sampled telemetry may omit low-volume tasks, failover heartbeats, or L2-only protocols.',
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }

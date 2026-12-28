@@ -165,7 +165,7 @@ verify(str_contains($routes, "->name('akvorado.exporters')") && str_contains($ro
 // Metadata bridge: opt-in, token-guarded, and matching Akvorado's exporter-sources contract.
 $routes = (string) file_get_contents(__DIR__.'/../routes/web.php');
 verify(str_contains($routes, 'plugin/akvorado/metadata/exporters'), 'metadata route registered in routes file');
-verify(str_contains($routes, "Route::middleware(['api'])"), 'metadata feed uses the API middleware group (auth:sanctum)');
+verify(str_contains($routes, "Route::middleware(['api', 'throttle:60,1'])"), 'metadata feed uses the API middleware group (auth:sanctum) with rate limiting');
 
 $controllerSource = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/ExporterMetadataController.php');
 verify(str_contains($controllerSource, "config('akvorado-flow.metadata_bridge_enabled', false)"), 'bridge is opt-in by default');

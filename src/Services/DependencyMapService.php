@@ -90,6 +90,27 @@ final class DependencyMapService
     }
 
     /**
+     * Identify probable server-to-client reply packets destined to an ephemeral client port
+     * (>= 32768) with no recognized well-known or industrial service on that destination port.
+     */
+    public static function isLikelyEphemeralReply(string $protocol, string $port): bool
+    {
+        $proto = strtoupper(trim($protocol));
+        if (! in_array($proto, ['TCP', 'UDP'], true)) {
+            return false;
+        }
+        $p = trim($port);
+        if (! ctype_digit($p) || (int) $p < 32768) {
+            return false;
+        }
+        if (isset(OtSecurityService::OT_PORTS[$p])) {
+            return false;
+        }
+
+        return FlowFormatter::serviceName($proto, $p) === null;
+    }
+
+    /**
      * Compare historical baseline dependencies against recent active dependencies to
      * classify each service relationship as Expected, Newly observed, or Missing communication.
      *
@@ -101,6 +122,7 @@ final class DependencyMapService
      *     expectedCount:int,
      *     newCount:int,
      *     missingCount:int,
+     *     filteredReplyCount:int,
      *     baselineAvailable:bool
      * }
      */
@@ -108,11 +130,17 @@ final class DependencyMapService
         ?array $baseline,
         array $recent,
         float $minBps = 10_000.0,
-        int $recentMinutes = 60
+        int $recentMinutes = 60,
+        bool $includeEphemeralReplies = false
     ): array {
+        $filteredReplyCount = 0;
         $baseMap = [];
         if ($baseline !== null) {
             foreach ($baseline as $row) {
+                if (! $includeEphemeralReplies && self::isLikelyEphemeralReply((string) $row['protocol'], (string) $row['port'])) {
+                    $filteredReplyCount++;
+                    continue;
+                }
                 $k = $row['destination'].'|'.$row['protocol'].'|'.$row['port'];
                 $baseMap[$k] = $row;
             }
@@ -120,6 +148,10 @@ final class DependencyMapService
 
         $recentMap = [];
         foreach ($recent as $row) {
+            if (! $includeEphemeralReplies && self::isLikelyEphemeralReply((string) $row['protocol'], (string) $row['port'])) {
+                $filteredReplyCount++;
+                continue;
+            }
             $k = $row['destination'].'|'.$row['protocol'].'|'.$row['port'];
             $recentMap[$k] = $row;
         }
@@ -195,6 +227,7 @@ final class DependencyMapService
             'expectedCount' => $expectedCount,
             'newCount' => $newCount,
             'missingCount' => $missingCount,
+            'filteredReplyCount' => $filteredReplyCount,
             'baselineAvailable' => $baseline !== null,
         ];
     }
@@ -211,7 +244,8 @@ final class DependencyMapService
         int $recentMinutes = 60,
         int $baselineDays = 7,
         ?int $locationId = null,
-        ?int $groupId = null
+        ?int $groupId = null,
+        bool $includeEphemeralReplies = false
     ): array {
         $trimmed = trim($rawTarget);
         if ($trimmed === '') {
@@ -333,7 +367,7 @@ final class DependencyMapService
         $baseRows = $raw['baseline'] !== null ? self::extractDependencies($raw['baseline'], 60) : null;
         $recentRows = $raw['recent'] !== null ? self::extractDependencies($raw['recent'], 60) : [];
 
-        $classified = self::classifyDependencies($baseRows, $recentRows, 10_000.0, $recentMinutes);
+        $classified = self::classifyDependencies($baseRows, $recentRows, 10_000.0, $recentMinutes, $includeEphemeralReplies);
 
         $dstIps = array_values(array_unique(array_column($classified['dependencies'], 'destination')));
         $ipDevices = $this->enricher->resolve($dstIps, $viewer, $locationId);
@@ -348,6 +382,8 @@ final class DependencyMapService
             'dependencies' => $classified['dependencies'],
             'expectedCount' => $classified['expectedCount'],
             'newCount' => $classified['newCount'],
+            'filteredReplyCount' => $classified['filteredReplyCount'],
+            'includeEphemeral' => $includeEphemeralReplies,
             'missingCount' => $classified['missingCount'],
             'baselineAvailable' => $classified['baselineAvailable'],
             'ipDevices' => $ipDevices,

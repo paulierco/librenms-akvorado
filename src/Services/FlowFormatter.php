@@ -515,7 +515,7 @@ final class FlowFormatter
             $result[] = ['source' => (string) $row[0], 'destination' => (string) $row[1], 'bps' => (float) $bps];
         }
         usort($result, static fn ($a, $b) => $b['bps'] <=> $a['bps']);
-        return array_slice($result, 0, max(1, min(30, $limit)));
+        return array_slice($result, 0, max(1, min(200, $limit)));
     }
 
     /**
@@ -535,7 +535,7 @@ final class FlowFormatter
             $result[] = ['protocol' => $proto, 'port' => $port, 'bps' => (float) $bps];
         }
         usort($result, static fn ($a, $b) => $b['bps'] <=> $a['bps']);
-        return array_slice($result, 0, max(1, min(30, $limit)));
+        return array_slice($result, 0, max(1, min(200, $limit)));
     }
 
     /** Optional flow explorer with explicit address, protocol and destination port columns. */
@@ -555,7 +555,7 @@ final class FlowFormatter
             ];
         }
         usort($result, static fn ($a, $b) => $b['bps'] <=> $a['bps']);
-        return array_slice($result, 0, max(1, min(30, $limit)));
+        return array_slice($result, 0, max(1, min(200, $limit)));
     }
 
     /**

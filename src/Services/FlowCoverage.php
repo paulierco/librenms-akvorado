@@ -33,7 +33,7 @@ final class FlowCoverage
     }
 
     /**
-     * @param array<string,mixed>|null $panel TrafficService panel (needs trafficIn/trafficOut/snmpHistory)
+     * @param array<string,mixed> $panel TrafficService panel (needs trafficIn/trafficOut/snmpHistory)
      * @param string|null $ifName Selected interface name; null means a whole-exporter view
      * @param array<string,mixed> $context Aggregate/member context from the selected port:
      *        ['aggregate' => bool, 'members' => list<array{ifName:string,...}>]

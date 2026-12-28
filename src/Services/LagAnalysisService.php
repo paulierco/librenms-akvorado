@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
+use App\Data\Graphing\DataSeries;
+use App\Graphs\Rrd\RrdSeriesReader;
 use App\Models\Device;
 use App\Models\Port;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use LibreNMS\Data\Source\DataSeries;
-use LibreNMS\Data\Source\RrdSeriesReader;
 
 /**
  * Advanced LAG Load Distribution & Imbalance Analysis.
@@ -457,7 +457,7 @@ final class LagAnalysisService
      */
     private function readMemberHistoricalRrd(Port $memberPort, int $from, int $to): array
     {
-        if (! class_exists(RrdSeriesReader::class) || ! method_exists($memberPort, 'metricIdentity')) {
+        if (! class_exists(RrdSeriesReader::class) || ! class_exists(DataSeries::class) || ! method_exists($memberPort, 'metricIdentity')) {
             return ['in_bps' => null, 'out_bps' => null];
         }
         try {
@@ -496,14 +496,17 @@ final class LagAnalysisService
         }
 
         $memberIds = array_map(static fn (array $m): int => (int) $m['port_id'], $discovered);
-        $memberModels = Port::query()
+        $memberQuery = Port::query()
             ->whereIn('port_id', $memberIds)
-            ->where('deleted', 0)
+            ->where('deleted', 0);
+        if (method_exists(Port::class, 'statistics')) {
+            $memberQuery->with('statistics');
+        }
+        $memberModels = $memberQuery
             ->get([
-                'port_id', 'ifName', 'ifDescr', 'ifAlias', 'ifSpeed', 'ifHighSpeed', 'ifOperStatus',
+                'port_id', 'ifName', 'ifDescr', 'ifAlias', 'ifSpeed', 'ifOperStatus',
                 'ifInOctets_rate', 'ifOutOctets_rate',
                 'ifInErrors_rate', 'ifOutErrors_rate',
-                'ifInDiscards_rate', 'ifOutDiscards_rate',
             ])
             ->keyBy('port_id');
 
@@ -669,7 +672,8 @@ final class LagAnalysisService
             }
 
             $errorsRate = $isHistorical ? 0.0 : (max(0.0, (float) ($model->ifInErrors_rate ?? 0)) + max(0.0, (float) ($model->ifOutErrors_rate ?? 0)));
-            $discardsRate = $isHistorical ? 0.0 : (max(0.0, (float) ($model->ifInDiscards_rate ?? 0)) + max(0.0, (float) ($model->ifOutDiscards_rate ?? 0)));
+            $stats = $model !== null ? ($model->statistics ?? null) : null;
+            $discardsRate = $isHistorical ? 0.0 : (max(0.0, (float) ($stats->ifInDiscards_rate ?? $model->ifInDiscards_rate ?? 0)) + max(0.0, (float) ($stats->ifOutDiscards_rate ?? $model->ifOutDiscards_rate ?? 0)));
 
             $memberRows[] = [
                 'port_id' => $m['port_id'],

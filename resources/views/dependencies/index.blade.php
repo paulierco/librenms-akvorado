@@ -8,7 +8,8 @@
     $deps = $result['dependencies'] ?? [];
     $ipDevices = $result['ipDevices'] ?? [];
 @endphp
-<div class="container-fluid akv-dep">
+<div class="container-fluid akv-page akv-dep">
+    @include('akvorado-flow::partials.subnav', ['active' => 'dependencies'])
     <style>
         .akv-dep { --akv-d-border:rgba(128,128,128,.24); --akv-d-muted:#6c757d; --akv-d-stripe:rgba(128,128,128,.045); }
         html.dark .akv-dep, body.dark .akv-dep, [data-bs-theme="dark"] .akv-dep { --akv-d-border:rgba(255,255,255,.14); --akv-d-muted:#9ca3af; --akv-d-stripe:rgba(255,255,255,.035); }
@@ -66,6 +67,11 @@
                         </select>
                     </div>
                 @endif
+                <div class="checkbox" style="margin:0 6px 4px">
+                    <label style="font-size:12px" title="By default, probable server-to-client replies to ephemeral destination ports (>=32768) are excluded so replies do not appear as new dependencies">
+                        <input type="checkbox" name="include_ephemeral" value="1" @checked(!empty($includeEphemeral))> Include ephemeral ports (&ge;32768)
+                    </label>
+                </div>
                 <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-sitemap"></i> Map dependencies</button>
             </form>
 
@@ -96,6 +102,11 @@
                     </div>
                 </div>
 
+                @if(!empty($result['filteredReplyCount']))
+                    <div class="text-muted" style="font-size:11px;margin-bottom:10px">
+                        <i class="fa fa-filter" aria-hidden="true"></i> Excluded {{ (int) $result['filteredReplyCount'] }} probable server-to-client ephemeral reply flow(s) (dst port &ge; 32768).
+                    </div>
+                @endif
                 @if(empty($result['baselineAvailable']))
                     <div class="alert alert-warning">Historical baseline telemetry was unavailable; showing active dependencies only without missing/new classification.</div>
                 @endif

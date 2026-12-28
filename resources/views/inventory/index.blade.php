@@ -1,7 +1,8 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1350px;margin:22px auto">
+<div class="container-fluid akv-page" style="max-width:1350px;margin:22px auto">
+    @include('akvorado-flow::partials.subnav', ['active' => 'exporters'])
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong>Akvorado — Exporter inventory</strong>

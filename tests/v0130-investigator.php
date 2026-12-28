@@ -76,8 +76,8 @@ passIf(str_contains($both, '(ExporterAddress = 192.0.2.1 OR ExporterAddress = 19
     'buildFilter scopes bidirectional IP query to authorized exporters');
 passIf(str_contains($out, 'SrcAddr = 10.65.20.45') && str_contains($in, 'DstAddr = 10.65.20.45'),
     'buildFilter separates outbound and inbound directions');
-passIf(str_contains($macF, '(SrcMac = aa:bb:cc:dd:ee:ff OR DstMac = aa:bb:cc:dd:ee:ff)'),
-    'buildFilter generates SrcMac/DstMac clause for MAC targets');
+passIf(str_contains($macF, '(SrcMAC = aa:bb:cc:dd:ee:ff OR DstMAC = aa:bb:cc:dd:ee:ff)'),
+    'buildFilter generates SrcMAC/DstMAC clause for MAC targets');
 
 // 5. Unique peer counter excludes target IP itself and deduplicates.
 $peers = IpInvestigatorService::countUniquePeers([

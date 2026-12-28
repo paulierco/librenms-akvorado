@@ -51,6 +51,9 @@ final class AkvoradoTab implements DeviceTab
             'compare_port' => $data['portComparison']['second']->port_id ?? null,
             'heatmap_days' => $data['trafficHeatmap']['lookback'] ?? null,
             'heatmap_direction' => $data['trafficHeatmap']['direction'] ?? null,
+            'forecast_days' => $request->query('forecast_days'),
+            'learning_days' => $request->query('learning_days'),
+            'resolution' => $request->query('resolution'),
             'compare' => $request->query('compare'), 'lag_members' => $request->query('lag_members'),
             'sankey_view' => $request->query('sankey_view'), 'sankey_paths' => $request->query('sankey_paths'),
             'metric' => $data['metric'] ?? null, 'dimension' => $data['dimension'] ?? null,
@@ -212,9 +215,12 @@ final class AkvoradoTab implements DeviceTab
             $resolution = is_string($request->query('resolution')) ? $request->query('resolution') : AnomalyDetectionService::DEFAULT_RESOLUTION;
             $refEnd = AnomalyDetectionService::parseReferenceTime($request->query('at'));
             if ($refEnd === null && $bounds !== null && isset($bounds['end'])) {
-                $refEnd = (int) $bounds['end'];
+                $refEnd = $bounds['end'] instanceof \DateTimeInterface
+                    ? $bounds['end']->getTimestamp()
+                    : (int) $bounds['end'];
             }
-            $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true);
+            $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true)
+                && Gate::allows('plugin.admin');
 
             return [
                 'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh),
@@ -303,11 +309,8 @@ final class AkvoradoTab implements DeviceTab
         $client = app(AkvoradoClient::class);
         $dimensions = FlowQuery::dimensionOptions($client->investigationDimensions());
         $layer2Options = FlowQuery::layer2Options($dimensions);
-        if (isset($focus['raw_filter'])) {
-            abort_unless(config('akvorado-flow.advanced_filter', false), 422, 'Advanced Akvorado filters are disabled.');
-            $validation = $client->validateFilter($focus['raw_filter']);
-            abort_unless($validation['valid'], 422, $validation['error'] ?? 'Invalid Akvorado filter expression.');
-        }
+        $rawCheck = $client->validateFocusRawFilter($focus);
+        abort_unless($rawCheck['valid'], 422, $rawCheck['error'] ?? 'Invalid Akvorado filter expression.');
         abort_unless(isset($dimensions[$dimension])
             && array_diff_key($focus, FlowQuery::filterLabels($dimensions)) === [],
             422, 'The current Akvorado schema does not advertise this filter or grouping.');

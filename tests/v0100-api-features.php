@@ -71,7 +71,7 @@ ok(str_starts_with($expr, 'ExporterAddress = 192.0.2.10 AND ')
     && str_contains($expr, 'OutIfBoundary = internal')
     && str_contains($expr, 'NextHop = 192.0.2.1')
     && str_contains($expr, 'Dscp = 46')
-    && str_contains($expr, 'AND (Proto = TCP OR Proto = UDP)'),
+    && str_contains($expr, "AND (Proto = TCP OR Proto = UDP\n)"),
     'FlowQuery::filter compiles new clauses and parenthesizes raw_filter inside ExporterAddress scope');
 
 foreach ([
@@ -80,6 +80,8 @@ foreach ([
     ['dscp' => '64'],
     ['next_hop' => 'not-an-ip'],
     ['raw_filter' => "bad\nline"],
+    ['raw_filter' => 'SrcAS > 0) OR (SrcAS >= 0'],
+    ['raw_filter' => 'Proto = TCP -- comment'],
     ['raw_filter' => str_repeat('a', 260)],
 ] as $bad) {
     try {

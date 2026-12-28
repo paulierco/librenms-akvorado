@@ -25,7 +25,8 @@
     };
     $matrix = $ot['matrix'] ?? ['zoneOrder' => [], 'cells' => [], 'violations' => [], 'otInternetAlerts' => [], 'remoteAccessAlerts' => []];
 @endphp
-<div class="container-fluid akv-ot" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-ot" style="max-width:1380px;margin:18px auto">
+    @include('akvorado-flow::partials.subnav', ['active' => 'ot'])
     <style>
         .akv-ot { --akv-ot-border:rgba(128,128,128,.25); --akv-ot-muted:#6c757d; --akv-ot-stripe:rgba(128,128,128,.045); --akv-ot-rule:rgba(128,128,128,.16); --akv-ot-none:#e5e7eb; --akv-ot-none-ink:#6b7280; }
         html.dark .akv-ot, body.dark .akv-ot, [data-bs-theme="dark"] .akv-ot { --akv-ot-border:rgba(255,255,255,.14); --akv-ot-muted:#9ca3af; --akv-ot-stripe:rgba(255,255,255,.035); --akv-ot-rule:rgba(255,255,255,.12); --akv-ot-none:#2b303a; --akv-ot-none-ink:#9ca3af; }
@@ -63,6 +64,7 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Akvorado — OT Security Dashboard</strong>
+                <span class="akv-badge-exp" title="Experimental heuristic evaluated over sampled top-N flow groups — not a complete firewall/IDS audit">Experimental</span>
                 @if(!empty($ot['generatedAt']))
                     <small class="text-muted" style="margin-left:8px">{{ $ot['generatedAt'] }}</small>
                 @endif
@@ -143,6 +145,14 @@
             @elseif(!empty($ot['empty']))
                 <div class="alert alert-warning" style="margin-top:14px">{{ $ot['message'] }}</div>
             @else
+                <div class="akv-caveat-bar" role="status">
+                    <strong>Experimental · Sampled &amp; Bounded View:</strong>
+                    Evaluated {{ (int) ($ot['evaluatedFlowCount'] ?? 0) }} flow groups (capped at top {{ (int) ($ot['generalLimit'] ?? 100) }} general + top {{ (int) ($ot['otPortLimit'] ?? 60) }} OT-port flows).
+                    @if(!empty($ot['truncated']))
+                        <strong>Results hit the top-N query limit and are truncated</strong> — low-volume unauthorized flows may not appear.
+                    @endif
+                    <span class="akv-help-tip" title="{{ $matrix['statelessCaveat'] ?? 'Stateless flow telemetry cannot always prove session initiation.' }}">?</span>
+                </div>
                 <div class="akv-ot-kpis">
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">Observed OT assets</div>
@@ -245,7 +255,12 @@
                                 </tbody>
                             </table></div>
                         @else
-                            <p class="text-muted" style="font-size:12px">No zone matrix violations observed in this window.</p>
+                            <p class="text-muted" style="font-size:12px">No zone matrix violations found within the {{ (int) ($ot['evaluatedFlowCount'] ?? 0) }} evaluated top-N flow groups (sampled/bounded view — not an exhaustive compliance check).</p>
+                        @endif
+                        @if(!empty($matrix['unzonedOtAlerts']))
+                            <p class="text-danger" style="font-size:11px;margin:8px 0 0">
+                                <i class="fa fa-exclamation-triangle"></i> {{ count($matrix['unzonedOtAlerts']) }} flow{{ count($matrix['unzonedOtAlerts']) === 1 ? '' : 's' }} involved unzoned private IP(s) (<code>Other</code>) communicating with the <code>OT</code> zone.
+                            </p>
                         @endif
                         @if(!empty($matrix['likelyResponses']))
                             <p class="text-muted" style="font-size:11px;margin:8px 0 0">

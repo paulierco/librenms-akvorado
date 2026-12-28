@@ -28,7 +28,8 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 - **Proactive Exporter Health & Alerting (`/plugin/akvorado/health`):** Segmented health score bar, collector pipeline lag, per-exporter last-flow age, flow rate (`fps`), unknown ingress %, and smart separation of down/idle switches from malfunctioning silent exporters. Includes a Nagios-compatible CLI check (`php artisan akvorado:check-health --nagios`) and authenticated JSON API (`/plugin/akvorado/api/health`).
 - **Deterministic Traffic Anomaly Detection (`section=anomalies`):** Hour-of-day **Median + MAD (Modified Z-Score) + P95** baselines learned directly from Akvorado retention (configurable 3–7d baseline, noise floor, and sensitivity), dual-line baseline vs. observed SVG chart with clickable anomaly hours, off-hours tagging, plus new conversations, unexpected ports, and new destination countries/ASNs.
 - **Automatic Traffic Spike Investigation (`section=spike-report`):** 7-point high-utilization dossier (utilization vs. baseline, largest contributing conversations, new pairs, protocol changes, SNMP errors/discards, exporter attribution health, and deterministic explanation) linked directly from LibreNMS port alerts.
-- **OT Security Dashboard & Zone Matrix (`/plugin/akvorado/ot-security`):** Approved vs. Observed zone communication matrix (`IT`, `OT`, `DMZ`, `Internet`, `Mgmt`), port-based OT/ICS protocol summary (Modbus TCP, S7comm, EtherNet/IP, OPC UA, BACnet/IP, DNP3, IEC-104, PROFINET, MQTT — explicitly presented as an estimate, not DPI), direct OT ↔ Internet alerts, and possible unauthorized remote access alerts.
+- **OT Security Dashboard & Zone Matrix (`/plugin/akvorado/ot-security`, Experimental):** Approved vs. Observed zone communication matrix (`IT`, `OT`, `DMZ`, `Internet`, `Mgmt`, plus `Other` for unzoned RFC1918 traffic talking to OT), port-based OT/ICS protocol summary (Modbus TCP, S7comm, EtherNet/IP, OPC UA, BACnet/IP, DNP3, IEC-104, PROFINET, MQTT — explicitly presented as an estimate, not DPI), direct OT ↔ Internet alerts, possible unauthorized remote access alerts, and explicit top-N truncation disclosure.
+- **Firewall Migration Readiness Report (`/plugin/akvorado/firewall-readiness`, Experimental):** Evidence-based CIDR/VLAN flow inventory for Palo Alto / FortiGate migrations with portless protocol support (`ICMP`, `ESP`, `GRE`), `/24` grouping, non-overlapping pre/post-migration comparison, honest window counts, truncation disclosure, and CSV/print export.
 - **Advanced LAG Load Distribution (`section=lag-analysis`):** Per-member load bars with saturation highlighting, imbalance score, N−1 failover capacity simulation, logical vs. physical correlation, and concentrated elephant-flow detection.
 - **Network Traffic Path Investigator (`/plugin/akvorado/path-investigator`):** Reconstructs observed Akvorado exporter hops ordered by LibreNMS LLDP/CDP neighbors and FDB/ARP hints, explicitly labeling non-exporting hops as **Inferred** and flagging asymmetric forward/reverse routing.
 - **Investigation Presets, Retention & Hardening:** One-click schema-aware presets (High bandwidth, Elephant flows, Mice/scan bursts, DNS, Backup, Multicast, QoS, TCP flags, IPv4 vs IPv6, Internet egress, LAG imbalance), average packet-size profile, application category pills, full-screen Sankey, recent investigations history, configurable retention (`1–365` days), encrypted 3-state bearer token (`inherit`/`stored`/`disabled`), bounded non-blocking UDP PTR lookups, duplicate-IP site disambiguation / **Ambiguous** badges, and explicit expired fixed-window protection.
@@ -68,7 +69,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.32.0
+./lnms plugin:add community/librenms-akvorado 0.33.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -82,9 +83,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.32.0
-php artisan view:clear
-php artisan config:clear
+./lnms plugin:add community/librenms-akvorado 0.33.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 Enable **akvorado-flow** in the LibreNMS plugin settings (**Overview → Plugins → Plugin Admin**). You can configure all plugin options directly in the web UI under **Overview → Plugins → Akvorado — Settings** (admin-only, takes effect immediately and overrides `.env`), or via LibreNMS `.env`:
@@ -111,6 +110,7 @@ AKVORADO_FLOW_EXPORTER_MAP='{"123":"192.0.2.10","switch.example.net":"192.0.2.20
 | AKVORADO_FLOW_PTR_CACHE_SECONDS | 3600 | Cache TTL in seconds for PTR lookups (clamped 60–86400) |
 | AKVORADO_FLOW_PTR_MAX_PER_REQUEST | 20 | Maximum uncached PTR lookups per page load (clamped 1–50; 1.5s wall-clock cap) |
 | AKVORADO_FLOW_ADVANCED_FILTER | false | Opt-in raw Akvorado filter expression box with live server-side `/filter/validate` and `/filter/complete` (always scoped to the authorized exporter) |
+| AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
 | AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
 
 If LibreNMS uses cached configuration, rebuild or clear the configuration cache after editing .env. Visit a device’s **Akvorado** tab and open **Flow diagnostics** to check the mapping and query.

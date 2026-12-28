@@ -32,7 +32,8 @@
     $exporterMap = $summary['exporterMap'] ?? [];
     $periodPresets = [15 => '15m', 60 => '1h', 360 => '6h', 1440 => '24h', 10080 => '7d'];
 @endphp
-<div class="container-fluid akv-global-wrap" style="max-width:1400px;margin:22px auto">
+<div class="container-fluid akv-page akv-global-wrap" style="max-width:1400px;margin:22px auto">
+    @include('akvorado-flow::partials.subnav', ['active' => 'global'])
     <style>
         .akv-global-wrap { --akv-g-border:#e5eaf2; --akv-g-card:#fff; --akv-g-muted:#68758a; --akv-g-ink:#1f2d42; --akv-g-chip-bg:#ecf3ff; --akv-g-chip-ink:#205a92; --akv-g-meter:#eef1f7; --akv-g-rule:#edf0f5; --akv-g-stripe:#f6f8fb; --akv-g-hover:#edf4fd; }
         .dark .akv-global-wrap { --akv-g-border:#3e444c; --akv-g-card:#2e3338; --akv-g-muted:#7a8288; --akv-g-ink:#c8c8c8; --akv-g-chip-bg:#3e444c; --akv-g-chip-ink:#c8c8c8; --akv-g-meter:#3e444c; --akv-g-rule:#3e444c; --akv-g-stripe:#353a41; --akv-g-hover:#3b4450; }
@@ -85,6 +86,11 @@
             </div>
         </div>
         <div class="panel-body">
+            @if(!empty($summary['multiExporterCaveat']))
+                <div class="akv-caveat-bar" role="note" style="margin-top:0">
+                    <i class="fa fa-info-circle" aria-hidden="true"></i> {{ $summary['multiExporterCaveat'] }}
+                </div>
+            @endif
             <form method="GET" action="{{ route('akvorado.global') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
                 <input type="hidden" name="period" value="{{ $period }}">
                 <div class="form-group">

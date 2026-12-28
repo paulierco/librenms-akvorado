@@ -26,7 +26,8 @@
         return route('akvorado.health', $q);
     };
 @endphp
-<div class="container-fluid akv-hlth" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-hlth" style="max-width:1380px;margin:18px auto">
+    @include('akvorado-flow::partials.subnav', ['active' => 'health'])
     <style>
         .akv-hlth { --akv-h-border:rgba(128,128,128,.25); --akv-h-muted:#6c757d; --akv-h-stripe:rgba(128,128,128,.045); --akv-h-hover:rgba(43,125,233,.07); --akv-h-rule:rgba(128,128,128,.16); }
         html.dark .akv-hlth, body.dark .akv-hlth, [data-bs-theme="dark"] .akv-hlth { --akv-h-border:rgba(255,255,255,.14); --akv-h-muted:#9ca3af; --akv-h-stripe:rgba(255,255,255,.035); --akv-h-hover:rgba(96,165,250,.10); --akv-h-rule:rgba(255,255,255,.12); }
@@ -72,6 +73,11 @@
                 </div>
             @endif
 
+            @if(!empty($health['coverage']['exportersTruncated']))
+                <div class="akv-caveat-bar" role="status">
+                    <strong>Truncated exporter probe:</strong> Akvorado returned {{ (int) ($health['coverage']['exporterQueryLimit'] ?? 50) }} active exporters (at the query limit); lower-volume exporters beyond this cap may appear silent.
+                </div>
+            @endif
             <div class="akv-hlth-hero">
                 <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:10px">
                     <div>
@@ -80,7 +86,7 @@
                         </span>
                         <span style="font-size:15px;font-weight:600;margin-left:6px">Healthy exporters</span>
                         <small class="text-muted" style="margin-left:8px">
-                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows · {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down)
+                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows · {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down · {{ (int) ($counts['not_configured'] ?? 0) }} not configured)
                         </small>
                     </div>
                     <div style="font-size:12px">
@@ -116,6 +122,7 @@
                         'healthy' => 'Healthy ('.$counts['healthy'].')',
                         'idle' => 'Idle ('.$counts['idle'].')',
                         'device_down' => 'Down ('.$counts['device_down'].')',
+                        'not_configured' => 'Not configured ('.(int) ($counts['not_configured'] ?? 0).')',
                     ] as $key => $label)
                         <a href="{{ $hUrl(['status' => $key]) }}" class="btn {{ $statusFilter === $key ? 'btn-primary' : 'btn-default' }}">{{ $label }}</a>
                     @endforeach

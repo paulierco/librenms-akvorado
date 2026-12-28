@@ -17,8 +17,8 @@ $openapi = (string) file_get_contents(__DIR__.'/../docs/openapi-v1.yaml');
 $mcpRaw = (string) file_get_contents(__DIR__.'/../docs/mcp-tools.json');
 
 // 1. All 11 read-only /api/v1/akvorado/* endpoints registered under api middleware.
-okApi(str_contains($routes, "Route::middleware(['api'])->prefix('/api/v1/akvorado')"),
-    'REST API v1 group uses LibreNMS api (Sanctum) middleware and /api/v1/akvorado prefix');
+okApi(str_contains($routes, "Route::middleware(['api', 'throttle:60,1'])->prefix('/api/v1/akvorado')"),
+    'REST API v1 group uses LibreNMS api (Sanctum) middleware, throttle rate limit, and /api/v1/akvorado prefix');
 
 foreach ([
     '/exporters',
