@@ -132,6 +132,21 @@ check(FlowQuery::line('192.0.2.10', null, 60, $now, dimension: 'DstMAC')['dimens
     && FlowQuery::rankingFilter('SrcVlan', '0') === []
     && FlowQuery::rankingFilter('DstNetPrefix', '::/0') === [],
     'optional rankings drill into valid values and omit placeholder groups');
+check(FlowQuery::focus(['dst_port' => '2233/infocrypt', 'proto' => '6']) === ['dst_port' => '2233', 'proto' => '6']
+    && FlowQuery::rankingFilter('DstPort', '2233/infocrypt') === ['dst_port' => '2233'],
+    'Akvorado port/service labels normalize in focus and ranking links');
+$servicePorts = FlowFormatter::portBreakdown([
+    ['protocol' => '6', 'port' => '443/https', 'bps' => 100.0],
+    ['protocol' => '6', 'port' => '443', 'bps' => 50.0],
+    ['protocol' => '17', 'port' => '2233/infocrypt', 'bps' => 25.0],
+]);
+check($servicePorts[0]['label'] === 'TCP/443' && $servicePorts[0]['service'] === 'HTTPS'
+    && $servicePorts[0]['port'] === '443' && $servicePorts[0]['value'] === 150.0
+    && $servicePorts[1]['label'] === 'UDP/2233' && $servicePorts[1]['port'] === '2233',
+    'port breakdown strips Akvorado service suffixes and merges matching ports');
+$serviceDetails = FlowFormatter::detailedFlows(['rows' => [['192.0.2.1', '192.0.2.2', '6', '2233/infocrypt']], 'xps' => [100], 'axis' => [1]]);
+check(count($serviceDetails) === 1 && $serviceDetails[0]['port'] === '2233',
+    'detailed flows strip Akvorado service suffixes from destination ports');
 try {
     FlowQuery::conversationPresence('192.0.2.10', null, [],
         [['source' => '192.0.2.0/24', 'destination' => '192.0.2.1']], $now->modify('-1 hour'), $now);

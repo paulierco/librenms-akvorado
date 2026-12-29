@@ -219,6 +219,24 @@ final class FlowFormatter
         return $result;
     }
 
+    /** Normalize Akvorado port labels such as "2233/infocrypt" to the numeric port. */
+    public static function normalizePort(mixed $value): ?string
+    {
+        if (is_int($value)) {
+            return $value >= 0 && $value <= 65535 ? (string) $value : null;
+        }
+        if (! is_string($value)) {
+            return null;
+        }
+        $value = trim($value);
+        if (! preg_match('/\A([0-9]{1,5})(?:\/[^\s\x00-\x1F\x7F\/]{1,64})?\z/D', $value, $m)) {
+            return null;
+        }
+        $port = (int) $m[1];
+
+        return $port <= 65535 ? (string) $port : null;
+    }
+
     /** Well-known network and infrastructure service names by protocol + destination port. */
     public static function serviceName(string $protocol, string $port): ?string
     {
@@ -291,6 +309,8 @@ final class FlowFormatter
         foreach ($protocolPorts as $row) {
             $rawPort = trim((string) ($row['port'] ?? ''));
             if (in_array(strtolower($rawPort), $placeholderPorts, true)) { continue; }
+            $rawPort = self::normalizePort($rawPort);
+            if ($rawPort === null || $rawPort === '0') { continue; }
             $rawProto = trim((string) ($row['protocol'] ?? '?'));
             $lowerProto = strtolower($rawProto);
             $protocol = match ($lowerProto) {
@@ -531,7 +551,8 @@ final class FlowFormatter
             $bps = $payload['xps'][$i] ?? 0;
             if (! is_numeric($bps) || $bps <= 0) { continue; }
             $proto = substr((string) $row[0], 0, 40);
-            $port = substr((string) $row[1], 0, 40);
+            $rawPort = substr((string) $row[1], 0, 40);
+            $port = self::normalizePort($rawPort) ?? $rawPort;
             $result[] = ['protocol' => $proto, 'port' => $port, 'bps' => (float) $bps];
         }
         usort($result, static fn ($a, $b) => $b['bps'] <=> $a['bps']);
@@ -546,11 +567,12 @@ final class FlowFormatter
             if (! is_array($row) || count($row) < 4 || (int) ($payload['axis'][$i] ?? 1) !== 1) { continue; }
             $bps = $payload['xps'][$i] ?? null;
             if (! is_numeric($bps) || (float) $bps <= 0 || ! is_finite((float)$bps)) { continue; }
+            $rawPort = substr((string)$row[3], 0, 24);
             $result[] = [
                 'source' => substr((string)$row[0], 0, 100),
                 'destination' => substr((string)$row[1], 0, 100),
                 'protocol' => substr((string)$row[2], 0, 24),
-                'port' => substr((string)$row[3], 0, 24),
+                'port' => self::normalizePort($rawPort) ?? $rawPort,
                 'bps' => (float)$bps,
             ];
         }

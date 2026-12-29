@@ -137,12 +137,20 @@ final class FlowQuery
             }
             $result['next_hop'] = trim($nh);
         }
+        $portFields = ['src_port', 'dst_port', 'exclude_port'];
         foreach (['src_port' => 65535, 'dst_port' => 65535, 'exclude_port' => 65535, 'proto' => 255, 'dscp' => 63, 'ip_ttl' => 255, 'src_vlan' => 4094, 'dst_vlan' => 4094] as $field => $max) {
             $value = $input[$field] ?? null;
             if ($value === null || $value === '') { continue; }
             if (! is_string($value) && ! is_int($value)) { throw new InvalidArgumentException('Invalid numeric filter'); }
             $value = (string) $value;
-            if (! preg_match('/\A[0-9]{1,5}\z/D', $value) || (int) $value > $max
+            if (in_array($field, $portFields, true)) {
+                // Accept Akvorado port labels (e.g. "2233/infocrypt" or "443/https") in deep links.
+                if (! preg_match('/\A([0-9]{1,5})(?:\/[^\s\x00-\x1F\x7F\/]{1,64})?\z/D', trim($value), $m)
+                    || (int) $m[1] > $max) {
+                    throw new InvalidArgumentException('Invalid numeric filter');
+                }
+                $value = (string) (int) $m[1];
+            } elseif (! preg_match('/\A[0-9]{1,5}\z/D', $value) || (int) $value > $max
                 || ((int) $value === 0 && isset(self::L2_FIELDS[$field]))) {
                 throw new InvalidArgumentException('Invalid numeric filter');
             }

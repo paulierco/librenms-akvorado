@@ -76,11 +76,13 @@
         return route('device.akvorado', ['device' => $panel['deviceId']] + $query);
     };
     $canDrill = ($panel['deviceId'] ?? 0) > 0;
-    $donutItems = array_map(static function (array $item) use ($canDrill, $drillUrl): array {
-        if ($canDrill && isset($item['port']) && $item['port'] !== '') {
-            $change = ['dst_port' => $item['port']];
-            if (! empty($item['proto'])) {
-                $change['proto'] = $item['proto'];
+    $donutItems = array_map(static function (array $item) use ($canDrill, $drillUrl, $fmt): array {
+        $port = $canDrill ? $fmt::normalizePort($item['port'] ?? null) : null;
+        if ($port !== null && (int) $port > 0) {
+            $change = ['dst_port' => $port];
+            $proto = isset($item['proto']) && is_scalar($item['proto']) ? (string) $item['proto'] : '';
+            if (preg_match('/\A[0-9]{1,3}\z/D', $proto) && (int) $proto <= 255) {
+                $change['proto'] = (string) (int) $proto;
             }
             $item['url'] = $drillUrl($change);
         }
