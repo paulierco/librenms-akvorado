@@ -51,4 +51,10 @@ const midHeading=ips.all.find(x=>x.tag==='text'&&x.textContent==='DstAddr');
 assert(midHeading && midHeading.attrs['text-anchor']==='middle','middle heading centered');
 ips.all.find(x=>x.tag==='path'&&x.handlers.click).handlers.click();
 assert(ips.navigated().includes('src=192.0.2.44')&&ips.navigated().includes('dst=198.51.100.22'),'IP ribbon focuses both endpoints');
+for(const [label,expected] of [['443/https','443'],['211/914c/g','211'],['70000/x',null],['443/x OR 1=1',null]]){
+    const named=run(['SrcAddr','DstPort'],[{values:['192.0.2.44',label],bps:60000000}],{});
+    assert(named.all.some(x=>x.textContent===label),'service name stays visible for '+label);
+    named.all.find(x=>x.tag==='path'&&x.handlers.click).handlers.click();
+    assert.equal(new URL(named.navigated()).searchParams.get('dst_port'),expected,'port filter for '+label);
+}
 console.log('PASS Sankey renderer: node layout, right-edge heading alignment, hover highlighting, safe click-to-filter, query scope and three-stage support');

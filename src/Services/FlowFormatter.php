@@ -219,7 +219,11 @@ final class FlowFormatter
         return $result;
     }
 
-    /** Normalize Akvorado port labels such as "2233/infocrypt" to the numeric port. */
+    /**
+     * Normalize Akvorado port labels such as "2233/infocrypt" to the numeric port.
+     * Like Akvorado itself, everything after the first slash is ignored: some IANA
+     * names contain a slash (211 is "914c/g"). The result only ever contains digits.
+     */
     public static function normalizePort(mixed $value): ?string
     {
         if (is_int($value)) {
@@ -229,7 +233,7 @@ final class FlowFormatter
             return null;
         }
         $value = trim($value);
-        if (! preg_match('/\A([0-9]{1,5})(?:\/[^\s\x00-\x1F\x7F\/]{1,64})?\z/D', $value, $m)) {
+        if (! preg_match('/\A([0-9]{1,5})(?:\/[^\s\x00-\x1F\x7F]{1,64})?\z/D', $value, $m)) {
             return null;
         }
         $port = (int) $m[1];

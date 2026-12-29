@@ -673,8 +673,8 @@
                                         $rankExclude = ['hide_non_ip' => '1'];
                                     } elseif (in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) && $validIp($entry['label'])) {
                                         $rankExclude = ['exclude_host' => $entry['label']];
-                                    } elseif ($rankDimension === 'DstPort' && $validPort($entry['label'])) {
-                                        $rankExclude = ['exclude_port' => (string) (int) $entry['label']];
+                                    } elseif ($rankDimension === 'DstPort' && ($rankPort = $fmt::normalizePort($entry['label'])) !== null) {
+                                        $rankExclude = ['exclude_port' => $rankPort];
                                     }
                                 }
                             @endphp
@@ -882,10 +882,11 @@
                                             $field = ['SrcAddr'=>'src','DstAddr'=>'dst','DstPort'=>'dst_port'][$colDim] ?? null;
                                             $linkable = $field && $canDrill && $value !== 'Other'
                                                 && $value !== \LibreNMS\Plugins\AkvoradoFlow\Services\SankeyDiagram::PLACEHOLDER_UNRESOLVED
-                                                && ($field==='dst_port' ? $validPort($value) : $validIp($value));
+                                                && ($field==='dst_port' ? $fmt::normalizePort($value) !== null : $validIp($value));
+                                            $linkValue = $field === 'dst_port' ? $fmt::normalizePort($value) : $value;
                                             $colDev = in_array($colDim, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($value) : null;
                                         @endphp
-                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$value,'section'=>'sankey']) }}">{{ $value }}</a>@else {{ $value }} @endif
+                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$linkValue,'section'=>'sankey']) }}">{{ $value }}</a>@else {{ $value }} @endif
                                             @include('akvorado-flow::hooks.ip-badge', ['dev' => $colDev, 'showIfName' => true])
                                         </td>
                                     @endforeach

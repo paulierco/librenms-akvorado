@@ -145,11 +145,7 @@ final class FlowQuery
             $value = (string) $value;
             if (in_array($field, $portFields, true)) {
                 // Accept Akvorado port labels (e.g. "2233/infocrypt" or "443/https") in deep links.
-                if (! preg_match('/\A([0-9]{1,5})(?:\/[^\s\x00-\x1F\x7F\/]{1,64})?\z/D', trim($value), $m)
-                    || (int) $m[1] > $max) {
-                    throw new InvalidArgumentException('Invalid numeric filter');
-                }
-                $value = (string) (int) $m[1];
+                $value = FlowFormatter::normalizePort($value) ?? throw new InvalidArgumentException('Invalid numeric filter');
             } elseif (! preg_match('/\A[0-9]{1,5}\z/D', $value) || (int) $value > $max
                 || ((int) $value === 0 && isset(self::L2_FIELDS[$field]))) {
                 throw new InvalidArgumentException('Invalid numeric filter');

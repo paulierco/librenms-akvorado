@@ -59,4 +59,14 @@ $noBase = DependencyMapService::classifyDependencies(null, $recent, 10_000.0, 60
 must($noBase['baselineAvailable'] === false && $noBase['missingCount'] === 0 && $noBase['newCount'] === 0,
     'Unavailable baseline never fabricates missing or newly observed dependencies');
 
+// Akvorado labels known ports as "443/https"; service names and keys must use the number.
+$labelled = DependencyMapService::extractDependencies([
+    'rows' => [['10.0.0.1', 'TCP', '443/https'], ['10.0.0.1', '6', '443'], ['10.0.0.2', 'TCP', '502/mbap']],
+    'xps' => [90_000.0, 10_000.0, 80_000.0], 'axis' => [1, 1, 1],
+]);
+must(count($labelled) === 2 && $labelled[0]['port'] === '443' && $labelled[0]['bps'] === 100_000.0 && $labelled[1]['port'] === '502',
+    'Dependency extraction strips Akvorado service suffixes and merges matching ports');
+$named = array_column(DependencyMapService::classifyDependencies(null, $labelled)['dependencies'], 'service', 'port');
+must($named['443'] === 'HTTPS' && $named['502'] === 'Modbus-TCP', 'Labelled ports resolve to service names in the dependency map');
+
 echo "ALL v0.28.0 DEPENDENCY MAP & ZERO-SNMP TESTS PASSED\n";

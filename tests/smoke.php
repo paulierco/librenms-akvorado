@@ -147,6 +147,30 @@ check($servicePorts[0]['label'] === 'TCP/443' && $servicePorts[0]['service'] ===
 $serviceDetails = FlowFormatter::detailedFlows(['rows' => [['192.0.2.1', '192.0.2.2', '6', '2233/infocrypt']], 'xps' => [100], 'axis' => [1]]);
 check(count($serviceDetails) === 1 && $serviceDetails[0]['port'] === '2233',
     'detailed flows strip Akvorado service suffixes from destination ports');
+check(FlowFormatter::normalizePort('211/914c/g') === '211' && FlowFormatter::normalizePort('0/reserved') === '0'
+    && FlowFormatter::normalizePort(443) === '443',
+    'port labels keep only the number, including IANA names that contain a slash');
+foreach (['70000/x', '65536', '443/', '/https', '443 OR 1=1', '443/x OR 1=1', "443/x\n", 'Other', '', null, ['443']] as $badPort) {
+    $safe = $badPort === "443/x\n" ? '443' : null; // surrounding whitespace is trimmed
+    check(FlowFormatter::normalizePort($badPort) === $safe, 'port normalization handles '.json_encode($badPort));
+}
+foreach (['src_port', 'dst_port', 'exclude_port'] as $portField) {
+    check(FlowQuery::focus([$portField => '443/https']) === [$portField => '443'], "$portField accepts a port/service label");
+    try {
+        FlowQuery::focus([$portField => '443/x OR 1=1']);
+        check(false, "$portField rejects filter syntax after a port");
+    } catch (InvalidArgumentException) {
+        check(true, "$portField rejects filter syntax after a port");
+    }
+}
+// The views must not go back to numeric-only checks on raw Akvorado labels.
+$globalView = (string) file_get_contents(dirname(__DIR__).'/resources/views/global/index.blade.php');
+$panelView = (string) file_get_contents(dirname(__DIR__).'/resources/views/hooks/panel.blade.php');
+check(substr_count($globalView, '$fmt::normalizePort(') === 2 && ! str_contains($globalView, '[0-9]{1,5}'),
+    'global rankings normalize port labels for filter and exclude links');
+check(! str_contains($panelView, "\$validPort(\$entry['label'])") && ! str_contains($panelView, '$validPort($value)')
+    && str_contains($panelView, "\$fmt::normalizePort(\$entry['label'])") && str_contains($panelView, '$drillUrl([$field=>$linkValue'),
+    'device rankings and the Sankey table normalize port labels for links');
 try {
     FlowQuery::conversationPresence('192.0.2.10', null, [],
         [['source' => '192.0.2.0/24', 'destination' => '192.0.2.1']], $now->modify('-1 hour'), $now);
