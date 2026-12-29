@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.33.1
+
+- **Fix named ports being ignored:** Akvorado labels known ports with their service name (`443/https`), but the plugin only accepted plain numbers. Port-mix donut links failed with HTTP 422, Sankey clicks, exclude (−) buttons and global "Top Destination Ports" links were missing, and named ports lost their service name.
+- **Figures that change after updating:** Traffic on named ports is no longer counted as "Other / Ephemeral" in the application categories, mDNS and other discovery protocols are detected again, and the dependency map shows service names.
+- Existing links that contain a `port/service` label now work. Only the port number (0-65535) reaches the query.
+
 ## v0.33.0
 
 Comprehensive security, reliability, accuracy, UX consolidation, and static-analysis hardening release addressing every finding from the v0.32.0 code audit.
