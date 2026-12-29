@@ -76,11 +76,13 @@
         return route('device.akvorado', ['device' => $panel['deviceId']] + $query);
     };
     $canDrill = ($panel['deviceId'] ?? 0) > 0;
-    $donutItems = array_map(static function (array $item) use ($canDrill, $drillUrl): array {
-        if ($canDrill && isset($item['port']) && $item['port'] !== '') {
-            $change = ['dst_port' => $item['port']];
-            if (! empty($item['proto'])) {
-                $change['proto'] = $item['proto'];
+    $donutItems = array_map(static function (array $item) use ($canDrill, $drillUrl, $fmt): array {
+        $port = $canDrill ? $fmt::normalizePort($item['port'] ?? null) : null;
+        if ($port !== null && (int) $port > 0) {
+            $change = ['dst_port' => $port];
+            $proto = isset($item['proto']) && is_scalar($item['proto']) ? (string) $item['proto'] : '';
+            if (preg_match('/\A[0-9]{1,3}\z/D', $proto) && (int) $proto <= 255) {
+                $change['proto'] = (string) (int) $proto;
             }
             $item['url'] = $drillUrl($change);
         }
@@ -671,8 +673,8 @@
                                         $rankExclude = ['hide_non_ip' => '1'];
                                     } elseif (in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) && $validIp($entry['label'])) {
                                         $rankExclude = ['exclude_host' => $entry['label']];
-                                    } elseif ($rankDimension === 'DstPort' && $validPort($entry['label'])) {
-                                        $rankExclude = ['exclude_port' => (string) (int) $entry['label']];
+                                    } elseif ($rankDimension === 'DstPort' && ($rankPort = $fmt::normalizePort($entry['label'])) !== null) {
+                                        $rankExclude = ['exclude_port' => $rankPort];
                                     }
                                 }
                             @endphp
@@ -880,10 +882,11 @@
                                             $field = ['SrcAddr'=>'src','DstAddr'=>'dst','DstPort'=>'dst_port'][$colDim] ?? null;
                                             $linkable = $field && $canDrill && $value !== 'Other'
                                                 && $value !== \LibreNMS\Plugins\AkvoradoFlow\Services\SankeyDiagram::PLACEHOLDER_UNRESOLVED
-                                                && ($field==='dst_port' ? $validPort($value) : $validIp($value));
+                                                && ($field==='dst_port' ? $fmt::normalizePort($value) !== null : $validIp($value));
+                                            $linkValue = $field === 'dst_port' ? $fmt::normalizePort($value) : $value;
                                             $colDev = in_array($colDim, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($value) : null;
                                         @endphp
-                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$value,'section'=>'sankey']) }}">{{ $value }}</a>@else {{ $value }} @endif
+                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$linkValue,'section'=>'sankey']) }}">{{ $value }}</a>@else {{ $value }} @endif
                                             @include('akvorado-flow::hooks.ip-badge', ['dev' => $colDev, 'showIfName' => true])
                                         </td>
                                     @endforeach

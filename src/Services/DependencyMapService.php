@@ -59,7 +59,7 @@ final class DependencyMapService
             }
             $dst = trim((string) ($row[0] ?? ''));
             $rawProto = trim((string) ($row[1] ?? ''));
-            $port = trim((string) ($row[2] ?? ''));
+            $port = FlowFormatter::normalizePort($row[2] ?? null) ?? trim((string) ($row[2] ?? ''));
             $bps = is_numeric($rates[$i] ?? null) ? max(0.0, (float) $rates[$i]) : 0.0;
 
             if ($dst === '' || strtolower($dst) === 'other' || $bps <= 0.0) {

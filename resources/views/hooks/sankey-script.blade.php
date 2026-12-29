@@ -38,7 +38,11 @@
         if(!value || value==='Other' || value==='source port unknown' || value==='destination port unknown')return null;
         if(dimension==='SrcAddr' && validAddress(value))return ['src',value];
         if(dimension==='DstAddr' && validAddress(value))return ['dst',value];
-        if(dimension==='DstPort' && /^\d{1,5}$/.test(value) && Number(value)<=65535)return ['dst_port',value];
+        if(dimension==='DstPort'){
+            // Akvorado labels known ports as "443/https"; only the number is a filter value.
+            const port=/^(\d{1,5})(?:\/\S{1,64})?$/.exec(value);
+            return port && Number(port[1])<=65535?['dst_port',String(Number(port[1]))]:null;
+        }
         if((dimension==='InIfName' || dimension==='OutIfName') && Object.prototype.hasOwnProperty.call(ports,value) && Number.isSafeInteger(Number(ports[value])) && Number(ports[value])>0)return ['port',String(ports[value])];
         return null;
     }

@@ -261,8 +261,8 @@
                                 $excludeChange = null;
                                 if (in_array($dimension, ['SrcAddr', 'DstAddr'], true) && $validIp($row['label'])) {
                                     $excludeChange = ['exclude_host' => $row['label']];
-                                } elseif ($dimension === 'DstPort' && preg_match('/\A[0-9]{1,5}\z/D', (string) $row['label']) && (int) $row['label'] <= 65535) {
-                                    $excludeChange = ['exclude_port' => (string) (int) $row['label']];
+                                } elseif ($dimension === 'DstPort' && ($rankPort = $fmt::normalizePort($row['label'])) !== null) {
+                                    $excludeChange = ['exclude_port' => $rankPort];
                                 } elseif ($row['label'] === '::') {
                                     $excludeChange = ['hide_non_ip' => '1'];
                                 }
@@ -294,9 +294,11 @@
                         @php $maxPort = max(1.0, (float) ($summary['ports'][0]['value'] ?? 1)); @endphp
                         @forelse($summary['ports'] as $row)
                             @php
-                                $portStr = (string) ($row['label'] ?? '');
-                                $isPortNum = preg_match('/\A[0-9]{1,5}\z/D', $portStr) && (int) $portStr <= 65535;
-                                $svc = $isPortNum ? ($fmt::serviceName('TCP', $portStr) ?? $fmt::serviceName('UDP', $portStr)) : null;
+                                $portNum = $fmt::normalizePort($row['label'] ?? null);
+                                $isPortNum = $portNum !== null;
+                                $portStr = $portNum ?? (string) ($row['label'] ?? '');
+                                $svc = $isPortNum ? ($fmt::serviceName('TCP', $portStr) ?? $fmt::serviceName('UDP', $portStr)
+                                    ?? (explode('/', (string) $row['label'], 2)[1] ?? null)) : null;
                             @endphp
                             <div class="akv-global-row">
                                 <span class="akv-global-label">
