@@ -12,10 +12,6 @@ kafka:
       cleanup.policy: delete
       compression.type: producer
 
-# Top-level geoip is read by Akvorado v2.0.x (ignored by v2026.x, which reads outlet.geoip).
-geoip:
-  optional: true
-
 clickhousedb:
   servers:
     - clickhouse:9000

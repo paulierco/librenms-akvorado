@@ -24,6 +24,22 @@ export E2E_CLICKHOUSE_TAG="${E2E_CLICKHOUSE_TAG:-26.8.81}"
 export E2E_MARIADB_TAG="${E2E_MARIADB_TAG:-12.3.4}"
 export E2E_REDIS_TAG="${E2E_REDIS_TAG:-7.2.17-alpine}"
 
+# Pick the Akvorado config directory matching the pinned Akvorado release schema
+# (v2.0.x-v2.4.x expects top-level geoip; v2026.x+ expects outlet.geoip).
+if [ -z "${E2E_AKVORADO_CONFIG_DIR:-}" ]; then
+  AKV_TAG="${E2E_AKVORADO_IMAGE##*:}"
+  case "$AKV_TAG" in
+    2.0.*|2.1.*|2.2.*|2.3.*|2.4.*)
+      export E2E_AKVORADO_CONFIG_DIR="./akvorado-v2.0"
+      ;;
+    *)
+      export E2E_AKVORADO_CONFIG_DIR="./akvorado"
+      ;;
+  esac
+else
+  export E2E_AKVORADO_CONFIG_DIR
+fi
+
 export E2E_LIBRENMS_PORT="${E2E_LIBRENMS_PORT:-18000}"
 export E2E_AKVORADO_PORT="${E2E_AKVORADO_PORT:-18080}"
 export E2E_SFLOW_PORT="${E2E_SFLOW_PORT:-16343}"
@@ -74,11 +90,33 @@ save_sanitized_logs() {
   export S_USER_PW="$RESTRICTED_PASSWORD"
   export S_ADMIN_TOK="${ADMIN_TOKEN:-}"
   export S_USER_TOK="${RESTRICTED_TOKEN:-}"
+  dc ps -a > "${LOG_DIR}/compose-ps.txt" 2>&1 || true
+  echo "=== Container status (docker compose ps -a) ==="
+  cat "${LOG_DIR}/compose-ps.txt"
   for svc in kafka redis clickhouse akvorado-orchestrator akvorado-inlet akvorado-outlet akvorado-console librenms-db librenms-redis librenms; do
-    dc logs --no-color --tail=400 "$svc" 2>&1 | sanitize_stream > "${LOG_DIR}/${svc}.log" || true
+    dc logs --no-color "$svc" 2>&1 | sanitize_stream > "${LOG_DIR}/${svc}.log" || true
   done
   dc exec -T librenms sh -c 'cat /data/logs/librenms.log 2>/dev/null || true' | sanitize_stream > "${LOG_DIR}/librenms-app.log" || true
-  dc ps > "${LOG_DIR}/compose-ps.txt" 2>&1 || true
+
+  # Print complete sanitized logs of every stopped/exited/unhealthy container directly in job output
+  for svc in kafka redis clickhouse akvorado-orchestrator akvorado-inlet akvorado-outlet akvorado-console librenms-db librenms-redis librenms; do
+    local cid state health
+    cid="$(dc ps -a -q "$svc" 2>/dev/null || true)"
+    if [ -z "$cid" ]; then
+      continue
+    fi
+    state="$(docker inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || true)"
+    health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || true)"
+    if [ "$state" != "running" ] || [ "$health" = "unhealthy" ]; then
+      echo "=== COMPLETE SANITIZED LOGS FOR STOPPED/UNHEALTHY CONTAINER: ${svc} (state=${state}, health=${health}) ==="
+      if [ -s "${LOG_DIR}/${svc}.log" ]; then
+        cat "${LOG_DIR}/${svc}.log"
+      else
+        echo "(no log output)"
+      fi
+      echo "=== END LOGS: ${svc} ==="
+    fi
+  done
 }
 
 cleanup() {
@@ -131,7 +169,7 @@ wait_for_service_healthy() {
 
 echo "=== LibreNMS Akvorado Real E2E Suite ==="
 echo "LibreNMS:   librenms/librenms:${E2E_LIBRENMS_TAG}"
-echo "Akvorado:   ${E2E_AKVORADO_IMAGE}"
+echo "Akvorado:   ${E2E_AKVORADO_IMAGE} (config: ${E2E_AKVORADO_CONFIG_DIR})"
 echo "Kafka:      apache/kafka:${E2E_KAFKA_TAG}"
 echo "Valkey:     valkey/valkey:${E2E_VALKEY_TAG}"
 echo "ClickHouse: clickhouse/clickhouse-server:${E2E_CLICKHOUSE_TAG}"

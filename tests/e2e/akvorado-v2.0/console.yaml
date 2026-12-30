@@ -1,0 +1,7 @@
+---
+dimensions-limit: 50
+cache-ttl: 5s
+http:
+  cache:
+    type: redis
+    server: redis:6379

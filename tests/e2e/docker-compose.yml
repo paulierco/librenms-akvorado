@@ -74,7 +74,7 @@ services:
         condition: service_healthy
     command: orchestrator /etc/akvorado/akvorado.yaml
     volumes:
-      - ./akvorado:/etc/akvorado:ro
+      - ${E2E_AKVORADO_CONFIG_DIR:-./akvorado}:/etc/akvorado:ro
     healthcheck:
       interval: 5s
       timeout: 5s
