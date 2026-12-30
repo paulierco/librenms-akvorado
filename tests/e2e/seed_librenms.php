@@ -256,6 +256,21 @@ try {
             $restricted->tokens()->delete();
             $restrictedToken = $restricted->createToken('e2e-s1only-token')->plainTextToken;
 
+            // Mark LibreNMS first-run web installer complete now that the admin user exists
+            // (librenms/docker writes `INSTALL=user,finish` to /opt/librenms/.env on empty DB).
+            if (class_exists(\LibreNMS\Util\EnvHelper::class)) {
+                \LibreNMS\Util\EnvHelper::writeEnv(['INSTALL' => null]);
+            }
+            $envPath = base_path('.env');
+            if (is_file($envPath) && is_writable($envPath)) {
+                $envText = (string) file_get_contents($envPath);
+                $cleanedEnv = preg_replace('/^INSTALL=.*(?:\r?\n)?/m', '', $envText);
+                if (is_string($cleanedEnv) && $cleanedEnv !== $envText) {
+                    file_put_contents($envPath, $cleanedEnv);
+                }
+            }
+            Artisan::call('config:clear');
+
             echo json_encode([
                 'ok' => true,
                 'devices' => [

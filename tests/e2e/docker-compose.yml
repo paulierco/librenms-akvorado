@@ -195,6 +195,7 @@ services:
       CACHE_DRIVER: redis
       SESSION_DRIVER: redis
       REDIS_HOST: librenms-redis
+      APP_URL: http://127.0.0.1:${E2E_LIBRENMS_PORT:-18000}
       LIBRENMS_BASE_URL: http://127.0.0.1:${E2E_LIBRENMS_PORT:-18000}
       LIBRENMS_SNMP_COMMUNITY: e2etestcommunity
       LIBRENMS_WEATHERMAP: "false"

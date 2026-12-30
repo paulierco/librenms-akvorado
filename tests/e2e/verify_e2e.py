@@ -82,7 +82,8 @@ class LibreNmsHttpSession:
             raise CheckFailure(f"GET /login returned HTTP {status}")
         token = self._extract_csrf(body)
         if not token:
-            raise CheckFailure("Could not find CSRF token on /login page")
+            snippet = visible_html_text(body)[:240]
+            raise CheckFailure(f"Could not find CSRF token on /login page (body={snippet!r})")
         payload = urllib.parse.urlencode(
             {"_token": token, "username": username, "password": password}
         ).encode("utf-8")
