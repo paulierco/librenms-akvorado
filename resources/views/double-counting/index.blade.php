@@ -3,15 +3,18 @@
 @section('content')
 @php
     $counts = is_array($counts ?? null) ? $counts : ['total' => 0, 'automatic' => 0, 'manual' => 0, 'fine' => 0, 'waiting' => 0, 'unclear' => 0, 'no_data' => 0];
-    $filters = is_array($filters ?? null) ? $filters : ['q' => '', 'bucket' => '', 'mode' => '', 'source' => ''];
+    $filters = is_array($filters ?? null) ? $filters : ['q' => '', 'bucket' => '', 'mode' => '', 'source' => '', 'show_unmapped' => ''];
     $rows = is_array($rows ?? null) ? $rows : [];
     $runMeta = is_array($runMeta ?? null) ? $runMeta : [];
     $activeBucket = (string) ($filters['bucket'] ?? '');
+    $showUnmapped = ! empty($showUnmapped);
+    $unmappedCount = max(0, (int) ($unmappedCount ?? 0));
     $baseParams = array_filter([
         'q' => ($filters['q'] ?? '') !== '' ? $filters['q'] : null,
         'bucket' => $activeBucket !== '' ? $activeBucket : null,
         'mode' => ($filters['mode'] ?? '') !== '' ? $filters['mode'] : null,
         'source' => ($filters['source'] ?? '') !== '' ? $filters['source'] : null,
+        'show_unmapped' => $showUnmapped ? '1' : null,
     ], static fn ($v): bool => $v !== null && $v !== '');
     $dcUrl = static function (array $change) use ($baseParams): string {
         $q = array_merge($baseParams, $change);
@@ -27,8 +30,8 @@
         ['key' => 'manual', 'label' => 'Set by hand', 'hint' => 'Manual override (never auto-changed)', 'cls' => 'is-manual'],
         ['key' => 'fine', 'label' => 'Fine', 'hint' => 'Confirmed no double counting', 'cls' => 'is-fine'],
         ['key' => 'waiting', 'label' => 'Waiting for a check', 'hint' => 'Queued for 1st or 2nd confirming check', 'cls' => 'is-waiting'],
-        ['key' => 'unclear', 'label' => 'Unclear', 'hint' => 'Too quiet, inconclusive, cooldown, or failed scan', 'cls' => 'is-unclear'],
-        ['key' => 'no_data', 'label' => 'No data', 'hint' => 'No flows observed or unmapped exporter', 'cls' => 'is-nodata'],
+        ['key' => 'unclear', 'label' => 'Unclear', 'hint' => 'Too quiet, inconclusive, cooldown, or failed check', 'cls' => 'is-unclear'],
+        ['key' => 'no_data', 'label' => 'No data', 'hint' => 'No flows observed in the last 60 minutes', 'cls' => 'is-nodata'],
     ];
     $fmtPct = static fn (?float $v): string => $v !== null ? number_format($v, 0).'%' : '—';
 @endphp
@@ -68,6 +71,23 @@
             padding: 8px 10px; margin-bottom: 12px;
             border: 1px solid var(--akv-border); border-radius: 6px;
             background: var(--akv-stripe); font-size: 12px;
+        }
+        .akv-dc-bulk-bar-controls {
+            display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+            flex: 0 1 auto; max-width: 100%;
+        }
+        .akv-dc-bulk-bar .form-control {
+            width: auto; max-width: 100%; display: inline-block; flex: 0 1 auto;
+        }
+        .akv-dc-bulk-bar .btn { flex: 0 0 auto; white-space: nowrap; }
+        .akv-dc-bulk-bar-note { font-size: 11px; color: var(--akv-muted); flex: 1 1 auto; min-width: 180px; }
+        @media (max-width: 720px) {
+            .akv-dc-bulk-bar-controls { flex-wrap: wrap; }
+        }
+        .akv-dc-unmapped-line {
+            margin: 8px 0 12px; padding: 6px 10px; font-size: 12px;
+            color: var(--akv-muted); border: 1px dashed var(--akv-border);
+            border-radius: 6px; background: var(--akv-surface);
         }
         .akv-dc-run-bar {
             display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
@@ -152,7 +172,7 @@
                     @endif
                 </div>
                 <div>
-                    Enabled devices: <strong>{{ number_format((int) ($counts['total'] ?? 0)) }}</strong>
+                    Mapped exporters: <strong>{{ number_format((int) ($counts['total'] ?? 0)) }}</strong>
                     · Detailed limit: <strong>{{ (int) ($limitPerRun ?? 100) }}/hr</strong>
                 </div>
             </div>
@@ -162,8 +182,8 @@
                 @foreach($kpiCards as $card)
                     @php
                         $kKey = $card['key'];
-                        $isSelected = $activeBucket === $kKey;
-                        $href = $dcUrl(['bucket' => $isSelected ? null : $kKey, 'page' => null]);
+                        $isSelected = ! $showUnmapped && $activeBucket === $kKey;
+                        $href = $dcUrl(['bucket' => $isSelected ? null : $kKey, 'show_unmapped' => null, 'page' => null]);
                     @endphp
                     <a href="{{ $href }}" class="akv-dc-kpi {{ $card['cls'] }} {{ $isSelected ? 'is-selected' : '' }}" data-akv-dc-kpi="{{ $kKey }}">
                         <div class="akv-dc-kpi-num">{{ number_format((int) ($counts[$kKey] ?? 0)) }}</div>
@@ -173,8 +193,23 @@
                 @endforeach
             </div>
 
+            @if($unmappedCount > 0)
+                <div class="akv-dc-unmapped-line" data-akv-dc-unmapped-line>
+                    @if($showUnmapped)
+                        Showing <strong>{{ number_format($unmappedCount) }}</strong> {{ $unmappedCount === 1 ? 'device' : 'devices' }} without an exporter address (excluded from the counts above) ·
+                        <a href="{{ $dcUrl(['show_unmapped' => null, 'page' => null]) }}" data-akv-dc-unmapped-toggle>Hide</a>
+                    @else
+                        <strong>{{ number_format($unmappedCount) }}</strong> {{ $unmappedCount === 1 ? 'device' : 'devices' }} without an exporter address ·
+                        <a href="{{ $dcUrl(['show_unmapped' => '1', 'bucket' => null, 'mode' => null, 'source' => null, 'page' => null]) }}" data-akv-dc-unmapped-toggle>Show</a>
+                    @endif
+                </div>
+            @endif
+
             {{-- Search & filters --}}
             <form method="GET" action="{{ route('akvorado.double-counting') }}" class="form-inline" style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center">
+                @if($showUnmapped)
+                    <input type="hidden" name="show_unmapped" value="1">
+                @endif
                 <label class="sr-only" for="akv-dc-q">Search devices</label>
                 <input id="akv-dc-q" class="form-control input-sm" type="search" name="q" maxlength="100"
                        value="{{ $filters['q'] ?? '' }}" placeholder="Device, IP, OS, hardware, version, or reason" style="width:280px;max-width:100%" />
@@ -221,24 +256,29 @@
                 <input type="hidden" name="bucket" value="{{ $filters['bucket'] ?? '' }}">
                 <input type="hidden" name="mode" value="{{ $filters['mode'] ?? '' }}">
                 <input type="hidden" name="source" value="{{ $filters['source'] ?? '' }}">
+                @if($showUnmapped)
+                    <input type="hidden" name="show_unmapped" value="1">
+                @endif
 
                 <div class="akv-dc-bulk-bar">
-                    <strong>Bulk action:</strong>
-                    <select name="scope" id="akv-dc-bulk-scope" class="form-control input-sm" aria-label="Bulk action scope">
-                        <option value="selected">Selected rows (<span data-akv-dc-sel-count>0</span>)</option>
-                        <option value="filtered">All {{ number_format((int) ($totalFiltered ?? 0)) }} matching current filter</option>
-                    </select>
-                    <select name="action" id="akv-dc-bulk-action" class="form-control input-sm" aria-label="Bulk action">
-                        <option value="set_auto">Set to Automatic</option>
-                        <option value="set_all">Set fixed mode: All records</option>
-                        <option value="set_leaving">Set fixed mode: Leaving only</option>
-                        <option value="set_entering">Set fixed mode: Entering only</option>
-                        <option value="check_again">Check again on next run</option>
-                    </select>
-                    <button type="submit" class="btn btn-default btn-sm" id="akv-dc-bulk-submit">
-                        Apply (<span id="akv-dc-affected-count">0</span> device(s))
-                    </button>
-                    <span class="text-muted" style="font-size:11px">Manual settings always win over automatic detection.</span>
+                    <div class="akv-dc-bulk-bar-controls">
+                        <strong style="white-space:nowrap">Bulk action:</strong>
+                        <select name="scope" id="akv-dc-bulk-scope" class="form-control input-sm" aria-label="Bulk action scope">
+                            <option value="selected">Selected rows (0)</option>
+                            <option value="filtered">All {{ number_format((int) ($totalFiltered ?? 0)) }} matching current filter</option>
+                        </select>
+                        <select name="action" id="akv-dc-bulk-action" class="form-control input-sm" aria-label="Bulk action">
+                            <option value="set_auto">Set to Automatic</option>
+                            <option value="set_all">Set fixed mode: All records</option>
+                            <option value="set_leaving">Set fixed mode: Leaving only</option>
+                            <option value="set_entering">Set fixed mode: Entering only</option>
+                            <option value="check_again">Check again on next run</option>
+                        </select>
+                        <button type="submit" class="btn btn-default btn-sm" id="akv-dc-bulk-submit">
+                            Apply (<span id="akv-dc-affected-count">0</span> device(s))
+                        </button>
+                    </div>
+                    <span class="akv-dc-bulk-bar-note">Manual settings always win over automatic detection.</span>
                 </div>
 
                 <div class="table-responsive">

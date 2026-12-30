@@ -1010,6 +1010,52 @@ config(['akvorado-flow.exporter_record_modes' => RecordMode::encodeMap($manual2k
 $check(RecordMode::forDevice(42) === 'entering', 'Point 8: changing exporter_record_modes mid-request immediately returns new mode');
 $check($hasParseCounter && RecordMode::jsonParseCount() === 3, 'Point 8: mid-request JSON change triggered exactly 1 additional parse (got '.($hasParseCounter ? RecordMode::jsonParseCount() : -1).')');
 
+// =============================================================================
+// POINT 9: OVERVIEW PAGE
+//   - Devices without an exporter address excluded from KPI numbers & default table
+//   - Single-line count + Show/Hide toggle (`showUnmapped`) exposes them on demand
+//   - No <span> inside <option>; bulk bar selects styled width:auto to sit on 1 row
+// =============================================================================
+v0400_reset_env([
+    'akvorado-flow.auto_match_management_ip' => false,
+    'akvorado-flow.exporter_map' => '{"1":"198.51.100.1","2":"198.51.100.2"}',
+]);
+$backing9 = new SharedSettingsBacking();
+$backing9->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => false,
+    'exporter_map' => '{"1":"198.51.100.1","2":"198.51.100.2"}',
+    'auto_detect_double_counting' => true,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{"1":"leaving"}',
+];
+Plugin::$backing = $backing9;
+$pm9 = new RealisticPluginManager($backing9);
+$devs9 = [
+    new Device(['device_id' => 1, 'hostname' => 'sw-mapped-1', 'ip' => '198.51.100.1']),
+    new Device(['device_id' => 2, 'hostname' => 'sw-mapped-2', 'ip' => '198.51.100.2']),
+    new Device(['device_id' => 3, 'hostname' => 'srv-unmapped-1', 'ip' => '10.0.0.10']),
+    new Device(['device_id' => 4, 'hostname' => 'srv-unmapped-2', 'ip' => '10.0.0.11']),
+    new Device(['device_id' => 5, 'hostname' => 'srv-unmapped-3', 'ip' => '']),
+];
+$store9 = AutoDetectionStore::inMemory();
+$ovSvc9 = new DoubleCountingOverviewService($store9, $pm9);
+$ov9Default = $ovSvc9->overview(['nowTs' => $T0, 'devices' => $devs9]);
+$ov9RowIds = array_map(static fn (array $r): int => (int) $r['device_id'], $ov9Default['rows']);
+
+$check((int) ($ov9Default['counts']['total'] ?? -1) === 2, 'Point 9: KPI total counts ONLY devices with an exporter address (got '.($ov9Default['counts']['total'] ?? -1).')');
+$check($ov9RowIds === [1, 2], 'Point 9: default table excludes devices without an exporter address (got '.json_encode($ov9RowIds).')');
+$check((int) ($ov9Default['unmappedCount'] ?? -1) === 3 && empty($ov9Default['showUnmapped']), 'Point 9: reports unmappedCount=3 and showUnmapped=false by default');
+
+$ov9Shown = $ovSvc9->overview(['nowTs' => $T0, 'devices' => $devs9, 'showUnmapped' => true]);
+$ov9ShownIds = array_map(static fn (array $r): int => (int) $r['device_id'], $ov9Shown['rows']);
+$check(! empty($ov9Shown['showUnmapped']) && (int) ($ov9Shown['counts']['total'] ?? -1) === 2, 'Point 9: showUnmapped=true keeps KPI numbers mapped-only');
+$check($ov9ShownIds === [3, 4, 5], 'Point 9: showUnmapped=true lists the 3 devices without an exporter address (got '.json_encode($ov9ShownIds).')');
+
+$bladeSrc9 = (string) file_get_contents(dirname(__DIR__).'/resources/views/double-counting/index.blade.php');
+$check(preg_match('/<option\b[^>]*>[^<]*<span\b/i', $bladeSrc9) !== 1, 'Point 9: no <option> element contains a <span> tag');
+$check(preg_match('/\.akv-dc-bulk-bar\s+[^{]*\.form-control\s*\{[^}]*width\s*:\s*auto/i', $bladeSrc9) === 1, 'Point 9: bulk action bar selects explicitly override Bootstrap width:100% with width:auto');
+
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
     exit(1);

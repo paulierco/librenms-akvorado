@@ -58,6 +58,7 @@ final class DoubleCountingOverviewService
      *     bucket?:string,
      *     mode?:string,
      *     source?:string,
+     *     showUnmapped?:bool,
      *     page?:int,
      *     perPage?:int,
      *     nowTs?:int,
@@ -75,6 +76,7 @@ final class DoubleCountingOverviewService
         $bucketFilter = in_array((string) ($params['bucket'] ?? ''), self::BUCKETS, true) ? (string) $params['bucket'] : '';
         $modeFilter = in_array((string) ($params['mode'] ?? ''), RecordMode::VALUES, true) ? (string) $params['mode'] : '';
         $sourceFilter = in_array((string) ($params['source'] ?? ''), self::SOURCES, true) ? (string) $params['source'] : '';
+        $showUnmapped = ! empty($params['showUnmapped']);
         $perPage = max(10, min(200, (int) ($params['perPage'] ?? self::DEFAULT_PER_PAGE)));
         $page = max(1, (int) ($params['page'] ?? 1));
 
@@ -104,8 +106,10 @@ final class DoubleCountingOverviewService
             'no_data' => 0,
         ];
 
-        /** @var list<array<string,mixed>> $allRows */
-        $allRows = [];
+        /** @var list<array<string,mixed>> $mappedRows */
+        $mappedRows = [];
+        /** @var list<array<string,mixed>> $unmappedRows */
+        $unmappedRows = [];
         foreach ($devices as $dev) {
             if (! ($dev instanceof Device)) {
                 continue;
@@ -114,16 +118,31 @@ final class DoubleCountingOverviewService
             if ($did <= 0 || ! empty($dev->disabled)) {
                 continue;
             }
+            $resolved = $this->resolver->resolve($dev);
+            $hasExporter = $resolved !== null && ! empty($resolved['ip']);
+            if (! $hasExporter) {
+                $uRow = self::buildRow($dev, $manualModes, $storedAutoModes, $savedRecords[$did] ?? null, $autoDetectEnabled);
+                $uRow['has_exporter'] = false;
+                $uRow['reason'] = 'No Akvorado exporter address mapped for this device.';
+                $unmappedRows[] = $uRow;
+                continue;
+            }
+
             $row = self::buildRow($dev, $manualModes, $storedAutoModes, $savedRecords[$did] ?? null, $autoDetectEnabled);
+            $row['has_exporter'] = true;
             $counts['total']++;
             $counts[$row['bucket']]++;
-            $allRows[] = $row;
+            $mappedRows[] = $row;
         }
 
-        // Sort deterministically: automatic/waiting/unclear first or alphabetical by display name.
-        usort($allRows, static fn (array $a, array $b): int => strnatcasecmp($a['display_name'], $b['display_name']) ?: ($a['device_id'] <=> $b['device_id']));
+        // Sort deterministically by display name.
+        $sorter = static fn (array $a, array $b): int => strnatcasecmp($a['display_name'], $b['display_name']) ?: ($a['device_id'] <=> $b['device_id']);
+        usort($mappedRows, $sorter);
+        usort($unmappedRows, $sorter);
 
-        $filtered = self::filterRows($allRows, $search, $bucketFilter, $modeFilter, $sourceFilter);
+        $filtered = $showUnmapped
+            ? self::filterRows($unmappedRows, $search, '', '', '')
+            : self::filterRows($mappedRows, $search, $bucketFilter, $modeFilter, $sourceFilter);
         $totalFiltered = count($filtered);
         $totalPages = max(1, (int) ceil($totalFiltered / $perPage));
         $page = min($page, $totalPages);
@@ -141,6 +160,8 @@ final class DoubleCountingOverviewService
             'autoDetectEnabled' => $autoDetectEnabled,
             'limitPerRun' => PluginSettings::autoDetectLimitPerRun(),
             'counts' => $counts,
+            'unmappedCount' => count($unmappedRows),
+            'showUnmapped' => $showUnmapped,
             'rows' => $pageRows,
             'totalFiltered' => $totalFiltered,
             'filteredDeviceIds' => array_map(static fn (array $r): int => (int) $r['device_id'], $filtered),
@@ -152,6 +173,7 @@ final class DoubleCountingOverviewService
                 'bucket' => $bucketFilter,
                 'mode' => $modeFilter,
                 'source' => $sourceFilter,
+                'show_unmapped' => $showUnmapped ? '1' : '',
             ],
             'runMeta' => $runMeta,
             'lastFinishedAt' => $lastFinishedAt,

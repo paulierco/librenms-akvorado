@@ -27,6 +27,7 @@ final class DoubleCountingOverviewController
             'bucket' => is_string($request->query('bucket')) ? (string) $request->query('bucket') : '',
             'mode' => is_string($request->query('mode')) ? (string) $request->query('mode') : '',
             'source' => is_string($request->query('source')) ? (string) $request->query('source') : '',
+            'showUnmapped' => (string) $request->query('show_unmapped', '') === '1',
             'page' => is_scalar($request->query('page')) ? (int) $request->query('page') : 1,
         ]);
 
@@ -44,6 +45,7 @@ final class DoubleCountingOverviewController
         $filterBucket = is_string($request->input('bucket')) ? (string) $request->input('bucket') : '';
         $filterMode = is_string($request->input('mode')) ? (string) $request->input('mode') : '';
         $filterSource = is_string($request->input('source')) ? (string) $request->input('source') : '';
+        $showUnmapped = (string) $request->input('show_unmapped', '') === '1';
 
         if ($scope === 'filtered') {
             $snap = $service->overview([
@@ -51,6 +53,7 @@ final class DoubleCountingOverviewController
                 'bucket' => $filterBucket,
                 'mode' => $filterMode,
                 'source' => $filterSource,
+                'showUnmapped' => $showUnmapped,
             ]);
             $targetIds = is_array($snap['filteredDeviceIds'] ?? null) ? $snap['filteredDeviceIds'] : [];
         } else {
@@ -58,23 +61,20 @@ final class DoubleCountingOverviewController
             $targetIds = is_array($rawIds) ? array_values(array_filter(array_map('intval', $rawIds), static fn (int $i): bool => $i > 0)) : [];
         }
 
-        try {
-            $res = $service->applyBulkAction($action, $targetIds);
-        } catch (\Throwable $e) {
-            return redirect()->route('akvorado.double-counting', array_filter([
-                'q' => $filterQ !== '' ? $filterQ : null,
-                'bucket' => $filterBucket !== '' ? $filterBucket : null,
-                'mode' => $filterMode !== '' ? $filterMode : null,
-                'source' => $filterSource !== '' ? $filterSource : null,
-            ]))->with('akv_dc_error', $e->getMessage());
-        }
-
         $redirectParams = array_filter([
             'q' => $filterQ !== '' ? $filterQ : null,
             'bucket' => $filterBucket !== '' ? $filterBucket : null,
             'mode' => $filterMode !== '' ? $filterMode : null,
             'source' => $filterSource !== '' ? $filterSource : null,
+            'show_unmapped' => $showUnmapped ? '1' : null,
         ]);
+
+        try {
+            $res = $service->applyBulkAction($action, $targetIds);
+        } catch (\Throwable $e) {
+            return redirect()->route('akvorado.double-counting', $redirectParams)
+                ->with('akv_dc_error', $e->getMessage());
+        }
 
         return redirect()
             ->route('akvorado.double-counting', $redirectParams)
