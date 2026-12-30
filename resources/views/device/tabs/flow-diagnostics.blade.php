@@ -100,7 +100,11 @@
 
             @php
                 $recMode = $recordMode ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::forDevice($device);
-                $recOptions = $recordModeOptions ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::options();
+                $recSelection = $recordModeSelection ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::selectionForDevice($device);
+                $recIsAuto = array_key_exists('recordModeIsAuto', get_defined_vars())
+                    ? (bool) $recordModeIsAuto
+                    : \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::isAutomaticForDevice($device);
+                $recOptions = $recordModeOptions ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::selectionOptions();
                 $canAdminMode = !empty($canEditRecordMode);
                 $dcCheck = $doubleCountingCheck ?? null;
                 $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
@@ -116,7 +120,7 @@
                 @endif
                 <p class="text-muted" style="font-size:12px;margin-bottom:10px">
                     Some switches send two sFlow records for switched traffic (one entering with a known input interface, and one leaving with an empty input interface).
-                    Choose which records are counted for this exporter instead of scaling or dividing traffic.
+                    Choose which records are counted for this exporter instead of scaling or dividing traffic. Selecting <strong>All records</strong>, <strong>Leaving only</strong>, or <strong>Entering only</strong> saves a manual override that automatic detection will never change.
                 </p>
                 <div style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-bottom:12px">
                     @if($canAdminMode)
@@ -126,16 +130,23 @@
                             <label for="akv-diag-record-mode" style="font-size:12px;margin:0">Current setting:</label>
                             <select id="akv-diag-record-mode" name="record_mode" class="form-control input-sm">
                                 @foreach($recOptions as $val => $lbl)
-                                    <option value="{{ $val }}" @selected($recMode === $val)>{{ $lbl }}</option>
+                                    <option value="{{ $val }}" @selected($recSelection === $val)>{{ $lbl }}</option>
                                 @endforeach
                             </select>
                             <button type="submit" class="btn btn-default btn-sm">Save setting</button>
                         </form>
+                        @if($recSelection === 'auto')
+                            <span class="text-muted" style="font-size:12px">
+                                Effective: <strong>{{ \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::label($recMode) }}</strong>@if($recIsAuto) (detected automatically)@endif
+                            </span>
+                        @endif
                         <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics', 'period' => $period, 'check_double_counting' => '1']) }}#akv-double-counting" class="btn btn-primary btn-sm" data-akv-run-double-check>
                             <i class="fa fa-balance-scale" aria-hidden="true"></i> Check for double counting
                         </a>
                     @else
-                        <span style="font-size:12px"><strong>Current setting:</strong> {{ $recOptions[$recMode] ?? 'All records' }}</span>
+                        <span style="font-size:12px">
+                            <strong>Current setting:</strong> {{ \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::label($recMode) }}@if($recIsAuto) (detected automatically)@endif
+                        </span>
                         <span class="text-muted" style="font-size:11px">(Only plugin administrators can run the check or change this setting.)</span>
                     @endif
                 </div>

@@ -45,7 +45,7 @@ Run these commands in the LibreNMS directory as the `librenms` user, not as root
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.39.1
+./lnms plugin:add community/librenms-akvorado 0.40.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
@@ -66,7 +66,7 @@ Composer still uses an older local path or a cached copy. Check `~/.config/compo
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.39.1
+./lnms plugin:add community/librenms-akvorado 0.40.0
 ~~~
 
 </details>
@@ -79,6 +79,8 @@ composer clear-cache
 
 ![Double-counting check](docs/screenshots/double-counting-check.png)
 
+With many switches, the plugin can check them all and choose the setting by itself. This is off by default. → [Double counting](docs/double-counting.md)
+
 **The same traffic can appear on several switches.** On network-wide pages, a conversation that crosses three switches is counted on each of them.
 
 **LAGs** come only from what LibreNMS discovered (`ports_stack`). The plugin never guesses them from port names. → [Tested vendors](docs/vendors.md)
@@ -87,6 +89,7 @@ composer clear-cache
 
 - [User guide](docs/user-guide.md)
 - [Configuration](docs/configuration.md)
+- [Double counting](docs/double-counting.md)
 - [All features](docs/features.md)
 - [MCP server for AI apps](docs/mcp.md)
 - [REST API (OpenAPI)](docs/openapi-v1.yaml)

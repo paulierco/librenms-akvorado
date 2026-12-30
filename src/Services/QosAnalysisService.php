@@ -264,7 +264,7 @@ final class QosAnalysisService
             'warnings' => $eval['warnings'],
             'totalBps' => $eval['totalBps'],
             'recordMode' => $recordMode,
-            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
         ];
     }

@@ -27,6 +27,7 @@ $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 use App\Facades\LibrenmsConfig;
 use App\Facades\Rrd;
 use App\Models\Device;
+use App\Models\Eventlog;
 use App\Models\Location;
 use App\Models\Plugin;
 use App\Models\Port;
@@ -35,6 +36,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
+use LibreNMS\Plugins\AkvoradoFlow\Services\AutoDetectionStore;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LagAnalysisService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
@@ -42,8 +44,8 @@ use Spatie\Permission\Models\Role;
 
 $action = $argv[1] ?? '';
 
-/** Create a port RRD file populated at constant directional byte/sec rates over the last 2 hours. */
-function writePortRrd(Device $device, Port $port, float $inBps, float $outBps): string
+/** Create a port RRD file populated at constant directional byte/sec rates over the last 30 hours (360 x 5m steps). */
+function writePortRrd(Device $device, Port $port, float $inBps, float $outBps, ?string $templateFile = null): string
 {
     $metric = $port->metricIdentity('port');
     $paths = Rrd::metricNames($metric);
@@ -66,11 +68,19 @@ function writePortRrd(Device $device, Port $port, float $inBps, float $outBps): 
         @unlink($path);
     }
 
+    if ($templateFile !== null && is_file($templateFile)) {
+        if (! copy($templateFile, $path)) {
+            throw new RuntimeException('Failed to copy RRD template '.$templateFile.' to '.$path);
+        }
+
+        return $path;
+    }
+
     $step = 300;
     $now = (int) (floor(time() / $step) * $step);
-    $start = $now - (24 * $step); // 2 hours of history
+    $start = $now - (360 * $step); // 30 hours of history (covers 24h checks across all 5 hourly passes t1..t5)
     $createCmd = sprintf(
-        'rrdtool create %s --start %d --step %d DS:INOCTETS:DERIVE:600:0:U DS:OUTOCTETS:DERIVE:600:0:U RRA:AVERAGE:0.5:1:200 RRA:MIN:0.5:1:200 RRA:MAX:0.5:1:200 2>&1',
+        'rrdtool create %s --start %d --step %d DS:INOCTETS:DERIVE:600:0:U DS:OUTOCTETS:DERIVE:600:0:U RRA:AVERAGE:0.5:1:450 RRA:MIN:0.5:1:450 RRA:MAX:0.5:1:450 2>&1',
         escapeshellarg($path),
         $start - $step,
         $step
@@ -90,21 +100,23 @@ function writePortRrd(Device $device, Port $port, float $inBps, float $outBps): 
         $cumOut += $outOctetsPerStep;
         $updates[] = escapeshellarg(sprintf('%d:%d:%d', $t, $cumIn, $cumOut));
     }
-    $updateCmd = sprintf(
-        'rrdtool update %s --template INOCTETS:OUTOCTETS %s 2>&1',
-        escapeshellarg($path),
-        implode(' ', $updates)
-    );
-    $uOut = [];
-    exec($updateCmd, $uOut, $uCode);
-    if ($uCode !== 0) {
-        throw new RuntimeException('rrdtool update failed for '.$path.': '.implode("\n", $uOut));
+    foreach (array_chunk($updates, 100) as $chunk) {
+        $updateCmd = sprintf(
+            'rrdtool update %s --template INOCTETS:OUTOCTETS %s 2>&1',
+            escapeshellarg($path),
+            implode(' ', $chunk)
+        );
+        $uOut = [];
+        exec($updateCmd, $uOut, $uCode);
+        if ($uCode !== 0) {
+            throw new RuntimeException('rrdtool update failed for '.$path.': '.implode("\n", $uOut));
+        }
     }
 
     return $path;
 }
 
-function createOrUpdatePort(Device $device, array $spec): Port
+function createOrUpdatePort(Device $device, array $spec, ?string $rrdTemplate = null): Port
 {
     $port = Port::query()
         ->where('device_id', $device->device_id)
@@ -130,7 +142,7 @@ function createOrUpdatePort(Device $device, array $spec): Port
     $port->save();
 
     $port->setRelation('device', $device);
-    writePortRrd($device, $port, (float) $spec['inBps'], (float) $spec['outBps']);
+    writePortRrd($device, $port, (float) $spec['inBps'], (float) $spec['outBps'], $rrdTemplate);
 
     return $port;
 }
@@ -246,6 +258,15 @@ try {
                 $row->save();
             }
 
+            // S4: steady-traffic switch (60 Mbps L2 / 58.48 Mbps L3 continuous before, during, and after measured hour up to now)
+            $s4 = $createDevice('s4-steady.example.net', '192.0.2.14', 'generic', 's4-steady.example.net');
+            $s4Ports = [
+                '1/1/1' => createOrUpdatePort($s4, ['ifIndex' => 401, 'ifName' => '1/1/1', 'ifDescr' => 'S4 Steady 1', 'ifType' => 'ethernetCsmacd', 'ifSpeed' => 10_000_000_000, 'inBps' => 0.0, 'outBps' => 20_000_000.0]),
+                '1/1/2' => createOrUpdatePort($s4, ['ifIndex' => 402, 'ifName' => '1/1/2', 'ifDescr' => 'S4 Steady 2', 'ifType' => 'ethernetCsmacd', 'ifSpeed' => 10_000_000_000, 'inBps' => 0.0, 'outBps' => 20_000_000.0]),
+                '1/1/3' => createOrUpdatePort($s4, ['ifIndex' => 403, 'ifName' => '1/1/3', 'ifDescr' => 'S4 Steady 3', 'ifType' => 'ethernetCsmacd', 'ifSpeed' => 10_000_000_000, 'inBps' => 0.0, 'outBps' => 20_000_000.0]),
+                '1/1/4' => createOrUpdatePort($s4, ['ifIndex' => 404, 'ifName' => '1/1/4', 'ifDescr' => 'S4 Steady Uplink', 'ifType' => 'ethernetCsmacd', 'ifSpeed' => 10_000_000_000, 'inBps' => 60_000_000.0, 'outBps' => 0.0]),
+            ];
+
             // Admin user and restricted S1-only user
             $admin = ensureUser('e2e-admin', $adminPw, 'admin', 'E2E Admin');
             $admin->tokens()->delete();
@@ -277,6 +298,7 @@ try {
                     'S1' => ['device_id' => (int) $s1->device_id, 'hostname' => $s1->hostname, 'ip' => '192.0.2.11', 'ports' => array_map(static fn (Port $p): int => (int) $p->port_id, $s1Ports)],
                     'S2' => ['device_id' => (int) $s2->device_id, 'hostname' => $s2->hostname, 'ip' => '192.0.2.12', 'ports' => array_map(static fn (Port $p): int => (int) $p->port_id, $s2Ports)],
                     'S3' => ['device_id' => (int) $s3->device_id, 'hostname' => $s3->hostname, 'ip' => '192.0.2.13', 'ports' => array_map(static fn (Port $p): int => (int) $p->port_id, $s3Ports)],
+                    'S4' => ['device_id' => (int) $s4->device_id, 'hostname' => $s4->hostname, 'ip' => '192.0.2.14', 'ports' => array_map(static fn (Port $p): int => (int) $p->port_id, $s4Ports)],
                 ],
                 'users' => [
                     'admin' => ['user_id' => (int) $admin->user_id, 'username' => $admin->username, 'token' => $adminToken],
@@ -316,6 +338,7 @@ try {
                     's1-ingress.example.net' => '192.0.2.11',
                     's2-double.example.net' => '192.0.2.12',
                     's3-lag.example.net' => '192.0.2.13',
+                    's4-steady.example.net' => '192.0.2.14',
                 ], JSON_THROW_ON_ERROR),
                 'exporter_record_modes' => json_encode([(string) $s2Id => 'leaving'], JSON_THROW_ON_ERROR),
                 'custom_port_names' => "tcp/9999=UpgradePreservedSvc",
@@ -359,8 +382,11 @@ try {
                 'allow_http' => ! empty($s['allow_http']),
                 'exporter_map' => str_contains((string) ($s['exporter_map'] ?? ''), '192.0.2.11'),
                 'exporter_record_modes' => RecordMode::forDevice($s2Id, (string) ($s['exporter_record_modes'] ?? '{}')) === RecordMode::LEAVING,
+                'exporter_record_mode_counts_as_manual' => RecordMode::selectionForDevice($s2Id, (string) ($s['exporter_record_modes'] ?? '{}')) === RecordMode::LEAVING
+                    && ! RecordMode::isAutomaticForDevice($s2Id, (string) ($s['exporter_record_modes'] ?? '{}')),
                 'custom_port_names' => str_contains((string) ($s['custom_port_names'] ?? ''), 'UpgradePreservedSvc'),
                 'mcp_default_off' => empty($s['mcp_enabled']),
+                'auto_detect_default_off' => empty($s['auto_detect_double_counting']),
             ];
             $failedChecks = array_keys(array_filter($checks, static fn (bool $v): bool => ! $v));
             if ($failedChecks !== []) {
@@ -570,6 +596,249 @@ try {
             if ($ids !== []) {
                 Port::query()->whereIn('device_id', $ids)->delete();
                 Device::query()->whereIn('device_id', $ids)->delete();
+            }
+            Cache::flush();
+            echo json_encode(['ok' => true, 'removed_devices' => count($ids)], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'seed-auto-fleet': {
+            // 120 fleet exporters (203.0.113.101..220, > 2 groups of 50) for real-system v0.40.0 E2E:
+            //  #001..#027 (27): busy double records (AOS7, OS6900-X20, 8.9.221.R03) -> auto Leaving (measured)
+            //  #028        (1): busy double records with MANUAL "all" -> stays All (manual)
+            //  #029        (1): busy double records that stops sending leaving in final hour -> Leaving -> safety revert All!
+            //  #030        (1): busy double records WITH 2 busy VFL chassis links (no flows) -> auto Leaving (measured)
+            //  #031..#070 (40): busy entering only (IOS-XE) -> stays All (NEVER Leaving!)
+            //  #071..#090 (20): busy leaving only -> stays All
+            //  #091..#110 (20): silent (no flows) -> stays All (no_data)
+            //  #111..#118  (8): quiet double records (3 ports x 2 Mbps < 10 Mbps in 1h, >= 1,000 flow records in 24h) -> auto Leaving (measured 24h)
+            //  #119        (1): ultra-quiet double records (3 ports x 0.2 Mbps, < 1,000 flows in 24h, same os/hw/ver as #001..#027) -> auto Leaving (same_model)
+            //  #120        (1): ultra-quiet double records with EMPTY hardware -> stays All (unclear)
+            $location = Location::query()->where('location', 'E2E Lab')->first();
+            $locId = $location?->id;
+
+            // Build 4 RRD templates once (20 Mbps, 2 Mbps, 0.2 Mbps, 15 Mbps VFL, 60 Mbps in) for fast cloning
+            $tplDir = '/tmp/akv-e2e-rrd-tpl';
+            if (! is_dir($tplDir)) {
+                mkdir($tplDir, 0775, true);
+            }
+            $buildTpl = static function (string $name, float $inBps, float $outBps) use ($tplDir): string {
+                $path = $tplDir.'/'.$name.'.rrd';
+                if (is_file($path)) {
+                    @unlink($path);
+                }
+                $step = 300;
+                $now = (int) (floor(time() / $step) * $step);
+                $start = $now - (360 * $step);
+                exec(sprintf(
+                    'rrdtool create %s --start %d --step %d DS:INOCTETS:DERIVE:600:0:U DS:OUTOCTETS:DERIVE:600:0:U RRA:AVERAGE:0.5:1:450 RRA:MIN:0.5:1:450 RRA:MAX:0.5:1:450 2>&1',
+                    escapeshellarg($path),
+                    $start - $step,
+                    $step
+                ), $o, $rc);
+                if ($rc !== 0) {
+                    throw new RuntimeException('Failed creating RRD template '.$name.': '.implode("\n", $o));
+                }
+                $inStep = (int) round(($inBps / 8.0) * $step);
+                $outStep = (int) round(($outBps / 8.0) * $step);
+                $cIn = 1_000_000;
+                $cOut = 1_000_000;
+                $ups = [];
+                for ($t = $start; $t <= $now; $t += $step) {
+                    $cIn += $inStep;
+                    $cOut += $outStep;
+                    $ups[] = escapeshellarg(sprintf('%d:%d:%d', $t, $cIn, $cOut));
+                }
+                foreach (array_chunk($ups, 100) as $ch) {
+                    exec(sprintf('rrdtool update %s --template INOCTETS:OUTOCTETS %s 2>&1', escapeshellarg($path), implode(' ', $ch)), $uo, $urc);
+                    if ($urc !== 0) {
+                        throw new RuntimeException('Failed updating RRD template '.$name.': '.implode("\n", $uo));
+                    }
+                }
+
+                return $path;
+            };
+
+            $tpl20 = $buildTpl('out20m', 0.0, 20_000_000.0);
+            $tpl2 = $buildTpl('out2m', 0.0, 2_000_000.0);
+            $tpl02 = $buildTpl('out200k', 0.0, 200_000.0);
+            $tplVfl = $buildTpl('vfl15m', 15_000_000.0, 15_000_000.0);
+            $tplIn = $buildTpl('in60m', 60_000_000.0, 0.0);
+
+            $fleetMap = [];
+            for ($i = 1; $i <= 120; $i++) {
+                $host = sprintf('fleet-%03d.example.net', $i);
+                $ip = '203.0.113.'.(100 + $i);
+                $os = ($i >= 31 && $i <= 70) ? 'iosxe' : 'aos7';
+                // Quiet switches #111..#118 use distinct hardware OS6860E-24 (only 8 switches < 20) so they
+                // can ONLY reach Leaving via genuine 24h measured check (>= 1,000 flow records), never same_model.
+                $hw = ($i >= 31 && $i <= 70)
+                    ? 'C9300-48P'
+                    : ($i === 120 ? '' : (($i >= 111 && $i <= 118) ? 'OS6860E-24' : 'OS6900-X20'));
+                $ver = ($i >= 31 && $i <= 70) ? '17.9.4a' : '8.9.221.R03';
+
+                $dev = Device::query()->where('hostname', $host)->first();
+                if ($dev === null) {
+                    $dev = new Device();
+                    $dev->hostname = $host;
+                }
+                $dev->ip = $ip;
+                $dev->sysName = $host;
+                $dev->display = $host;
+                $dev->os = $os;
+                $dev->hardware = $hw;
+                $dev->version = $ver;
+                $dev->type = 'network';
+                $dev->status = 1;
+                $dev->status_reason = '';
+                $dev->disabled = 0;
+                $dev->ignore = 0;
+                $dev->location_id = $locId;
+                $dev->save();
+
+                $isQuiet = ($i >= 111 && $i <= 118);
+                $isUltraQuiet = ($i >= 119 && $i <= 120);
+                $outBps = $isUltraQuiet ? 200_000.0 : ($isQuiet ? 2_000_000.0 : 20_000_000.0);
+                $tplFile = $isUltraQuiet ? $tpl02 : ($isQuiet ? $tpl2 : $tpl20);
+
+                // Create ports & clone RRDs for all 40 "both" switches + sample others so RRD reads work everywhere
+                for ($p = 1; $p <= 3; $p++) {
+                    createOrUpdatePort($dev, [
+                        'ifIndex' => 100 + $p,
+                        'ifName' => '1/1/'.$p,
+                        'ifDescr' => 'Fleet Port 1/1/'.$p,
+                        'ifType' => 'ethernetCsmacd',
+                        'ifSpeed' => 10_000_000_000,
+                        'inBps' => 0.0,
+                        'outBps' => $outBps,
+                    ], $tplFile);
+                }
+                createOrUpdatePort($dev, [
+                    'ifIndex' => 104,
+                    'ifName' => '1/1/4',
+                    'ifDescr' => 'Fleet Uplink',
+                    'ifType' => 'ethernetCsmacd',
+                    'ifSpeed' => 10_000_000_000,
+                    'inBps' => $outBps * 3.0,
+                    'outBps' => 0.0,
+                ], $tplIn);
+
+                if ($i === 30) {
+                    // Busy AOS7 VFL chassis links without sFlow (excluded from whole-switch SNMP total)
+                    foreach ([['ifIndex' => 125, 'ifName' => '1/1/25'], ['ifIndex' => 126, 'ifName' => '1/1/26']] as $vfl) {
+                        createOrUpdatePort($dev, [
+                            'ifIndex' => $vfl['ifIndex'],
+                            'ifName' => $vfl['ifName'],
+                            'ifDescr' => 'Alcatel-Lucent OS6900 XNI VFL '.$vfl['ifName'],
+                            'ifAlias' => 'VFL chassis link',
+                            'ifType' => 'ethernetCsmacd',
+                            'ifSpeed' => 40_000_000_000,
+                            'inBps' => 15_000_000.0,
+                            'outBps' => 15_000_000.0,
+                        ], $tplVfl);
+                    }
+                }
+
+                $fleetMap[$i] = ['device_id' => (int) $dev->device_id, 'hostname' => $host, 'ip' => $ip];
+            }
+
+            // Enable auto_match_management_ip, set fleet-028 to MANUAL "all", and enable auto-detection
+            $plugin = Plugin::query()
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->firstOrFail();
+            $s = is_array($plugin->settings) ? $plugin->settings : [];
+            $s['auto_match_management_ip'] = true;
+            $s['auto_detect_double_counting'] = true;
+            $s['auto_detect_limit_per_run'] = 100;
+            $s['exporter_record_modes'] = RecordMode::setModeInMap(
+                (string) ($s['exporter_record_modes'] ?? '{}'),
+                $fleetMap[28]['device_id'],
+                RecordMode::ALL
+            );
+            $s['auto_exporter_record_modes'] = '{}';
+            $plugin->settings = $s;
+            $plugin->save();
+            Cache::flush();
+
+            echo json_encode(['ok' => true, 'count' => count($fleetMap), 'fleet' => $fleetMap], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'inspect-auto-fleet': {
+            $plugin = Plugin::query()
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->firstOrFail();
+            $s = is_array($plugin->settings) ? $plugin->settings : [];
+            $manual = RecordMode::parseMap((string) ($s['exporter_record_modes'] ?? '{}'));
+            $auto = RecordMode::parseAutoMap((string) ($s['auto_exporter_record_modes'] ?? '{}'));
+            $store = new AutoDetectionStore();
+            $records = $store->loadAllDevices();
+            $meta = $store->loadRunMeta();
+
+            $devs = Device::query()
+                ->where('hostname', 'like', 'fleet-%.example.net')
+                ->orderBy('hostname')
+                ->get(['device_id', 'hostname', 'ip', 'os', 'hardware', 'version']);
+
+            $fleetState = [];
+            foreach ($devs as $d) {
+                $did = (int) $d->device_id;
+                $rec = $records[$did] ?? [];
+                $eff = array_key_exists($did, $manual) ? $manual[$did] : ($auto[$did] ?? RecordMode::ALL);
+                $fleetState[$d->hostname] = [
+                    'device_id' => $did,
+                    'manual' => $manual[$did] ?? null,
+                    'auto' => $auto[$did] ?? null,
+                    'effective' => $eff,
+                    'source' => array_key_exists($did, $manual) ? 'manual' : ($rec['source'] ?? 'none'),
+                    'status' => $rec['status'] ?? null,
+                    'scan_class' => $rec['scan_class'] ?? null,
+                    'pending_mode' => $rec['pending_mode'] ?? null,
+                    'safety_revert_streak' => (int) ($rec['safety_revert_streak'] ?? 0),
+                    'window_minutes' => $rec['window_minutes'] ?? null,
+                    'reason' => $rec['reason'] ?? '',
+                ];
+            }
+
+            $eventCount = Eventlog::query()
+                ->where('type', 'akvorado')
+                ->count();
+
+            echo json_encode([
+                'ok' => true,
+                'auto_detect_double_counting' => ! empty($s['auto_detect_double_counting']),
+                'manual_count' => count($manual),
+                'auto_count' => count($auto),
+                'eventlog_count' => $eventCount,
+                'run_meta' => $meta,
+                'fleet' => $fleetState,
+            ], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'cleanup-auto-fleet': {
+            $ids = Device::query()->where('hostname', 'like', 'fleet-%.example.net')->pluck('device_id')->all();
+            if ($ids !== []) {
+                Port::query()->whereIn('device_id', $ids)->delete();
+                Device::query()->whereIn('device_id', $ids)->delete();
+                \Illuminate\Support\Facades\DB::table('devices_attribs')
+                    ->whereIn('device_id', $ids)
+                    ->where('attrib_type', AutoDetectionStore::ATTRIB_DEVICE)
+                    ->delete();
+            }
+            $plugin = Plugin::query()
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->first();
+            if ($plugin !== null) {
+                $s = is_array($plugin->settings) ? $plugin->settings : [];
+                $s['auto_detect_double_counting'] = false;
+                $s['exporter_record_modes'] = '{}';
+                $s['auto_exporter_record_modes'] = '{}';
+                $plugin->settings = $s;
+                $plugin->save();
             }
             Cache::flush();
             echo json_encode(['ok' => true, 'removed_devices' => count($ids)], JSON_THROW_ON_ERROR)."\n";

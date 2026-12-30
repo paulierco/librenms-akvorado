@@ -279,18 +279,63 @@ def traffic_plan() -> list[dict[str, Any]]:
             "src_ip": "198.51.100.13", "dst_ip": "203.0.113.13", "proto": 17, "src_port": 43003, "dst_port": 51820,
             "samples": 300,
         },
+
+        # S4 (192.0.2.14): steady-traffic 1-minute template (10 samples/min/port * 10,000 * 1,500 L2B = 150 MB/min = 20.0 Mbps L2 per port = 60.0 Mbps L2 / 58.48 Mbps L3 total)
+        {
+            "switch": "S4", "exporter": "192.0.2.14", "kind": "entering",
+            "in_if": 404, "in_name": "1/1/4", "out_if": 401, "out_name": "1/1/1",
+            "src_ip": "198.51.100.14", "dst_ip": "203.0.113.14", "proto": 6, "src_port": 44001, "dst_port": 443,
+            "samples": 10,
+        },
+        {
+            "switch": "S4", "exporter": "192.0.2.14", "kind": "entering",
+            "in_if": 404, "in_name": "1/1/4", "out_if": 402, "out_name": "1/1/2",
+            "src_ip": "198.51.100.14", "dst_ip": "203.0.113.24", "proto": 6, "src_port": 44002, "dst_port": 443,
+            "samples": 10,
+        },
+        {
+            "switch": "S4", "exporter": "192.0.2.14", "kind": "entering",
+            "in_if": 404, "in_name": "1/1/4", "out_if": 403, "out_name": "1/1/3",
+            "src_ip": "198.51.100.14", "dst_ip": "203.0.113.34", "proto": 6, "src_port": 44003, "dst_port": 443,
+            "samples": 10,
+        },
     ]
+
+
+def fleet_template_plan() -> list[dict[str, Any]]:
+    """
+    One-packet entering & leaving sFlow v5 template records for fleet exporter 203.0.113.101
+    across ports 1/1/1, 1/1/2, 1/1/3 so Akvorado's real inlet/outlet pipeline ingests valid
+    metadata-enriched rows before ClickHouse expands the 120-exporter fleet history.
+    Each sample = 1 packet * 10,000 sampling * 1,500 L2B = 15,000,000 L2B.
+    """
+    rows: list[dict[str, Any]] = []
+    for idx, (out_if, out_name, dst_last) in enumerate([(101, "1/1/1", 1), (102, "1/1/2", 2), (103, "1/1/3", 3)], start=1):
+        rows.append({
+            "switch": "FLEET_TPL", "exporter": "203.0.113.101", "kind": "entering",
+            "in_if": 104, "in_name": "1/1/4", "out_if": out_if, "out_name": out_name,
+            "src_ip": "198.51.100.90", "dst_ip": f"198.51.100.{90 + dst_last}", "proto": 6, "src_port": 45000 + idx, "dst_port": 443,
+            "samples": 1,
+        })
+        rows.append({
+            "switch": "FLEET_TPL", "exporter": "203.0.113.101", "kind": "leaving",
+            "in_if": 0, "in_name": "", "out_if": out_if, "out_name": out_name,
+            "src_ip": "198.51.100.90", "dst_ip": f"198.51.100.{90 + dst_last}", "proto": 6, "src_port": 45100 + idx, "dst_port": 443,
+            "samples": 1,
+        })
+    return rows
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Send deterministic sFlow v5 packets to Akvorado inlet")
     parser.add_argument("--host", default="127.0.0.1", help="Target host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=16343, help="Target UDP port (default: 16343)")
-    parser.add_argument("--manifest", required=True, help="Output JSON manifest path")
+    parser.add_argument("--manifest", required=False, default="", help="Output JSON manifest path")
     parser.add_argument("--delay-ms", type=float, default=3.0, help="Delay between UDP datagrams in ms")
+    parser.add_argument("--mode", choices=["main", "fleet-template"], default="main", help="Traffic profile to send")
     args = parser.parse_args()
 
-    streams = traffic_plan()
+    streams = fleet_template_plan() if args.mode == "fleet-template" else traffic_plan()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     # Align send start to a clean second so fixed window bounds are deterministic.
@@ -398,9 +443,17 @@ def main() -> int:
         "total_datagrams": total_datagrams,
         "total_samples": total_samples,
         "switches": summary,
+        "steady_s4": {
+            "exporter": "192.0.2.14",
+            "l2_bps_per_port": 20_000_000.0,
+            "l2_bps_total": 60_000_000.0,
+            "l3_bps_per_port": 20_000_000.0 * L3_BYTES_PER_PACKET / L2_BYTES_PER_PACKET,
+            "l3_bps_total": 60_000_000.0 * L3_BYTES_PER_PACKET / L2_BYTES_PER_PACKET,
+        },
     }
-    with open(args.manifest, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=2)
+    if args.manifest:
+        with open(args.manifest, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2)
 
     print(
         f"Sent {total_datagrams} sFlow v5 datagrams ({total_samples} flow samples) "

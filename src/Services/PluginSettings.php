@@ -59,6 +59,9 @@ final class PluginSettings
         'custom_port_names' => ['type' => 'text'],
         'community_port_names' => ['type' => 'bool'],
         'exporter_record_modes' => ['type' => 'json_object'],
+        'auto_detect_double_counting' => ['type' => 'bool'],
+        'auto_detect_limit_per_run' => ['type' => 'int', 'min' => 1, 'max' => 500],
+        'auto_exporter_record_modes' => ['type' => 'json_object'],
         'mcp_enabled' => ['type' => 'bool'],
     ];
 
@@ -131,6 +134,120 @@ final class PluginSettings
         }
 
         return self::toBool($flag);
+    }
+
+    /**
+     * Whether automatic fleet-wide double-counting detection is enabled. Off by default.
+     *
+     * @param ?array<string,mixed> $cfg Optional config map override
+     */
+    public static function isAutoDetectEnabled(?array $cfg = null): bool
+    {
+        if ($cfg !== null) {
+            $flag = $cfg['auto_detect_double_counting'] ?? false;
+        } elseif (function_exists('config')) {
+            $flag = config('akvorado-flow.auto_detect_double_counting', false);
+        } else {
+            return false;
+        }
+
+        return self::toBool($flag);
+    }
+
+    /**
+     * Maximum number of exporters checked in detail per hourly run (1-500, default 100).
+     *
+     * @param ?array<string,mixed> $cfg Optional config map override
+     */
+    public static function autoDetectLimitPerRun(?array $cfg = null): int
+    {
+        if ($cfg !== null) {
+            $raw = $cfg['auto_detect_limit_per_run'] ?? 100;
+        } elseif (function_exists('config')) {
+            $raw = config('akvorado-flow.auto_detect_limit_per_run', 100);
+        } else {
+            return 100;
+        }
+        $parsed = self::parseStrictInt($raw);
+
+        return $parsed !== null ? max(1, min(500, $parsed)) : 100;
+    }
+
+    /**
+     * Read fresh runtime availability state for automatic double-counting detection so
+     * disabling it, disabling the plugin, or clearing the Akvorado URL stops scheduled runs
+     * immediately even when config/routes are cached.
+     *
+     * @return array{pluginEnabled:bool,autoDetectEnabled:bool,hasUrl:bool,limitPerRun:int}
+     */
+    public static function autoDetectRuntimeState(string $pluginName = 'akvorado-flow'): array
+    {
+        $base = function_exists('config') ? (array) config('akvorado-flow', []) : [];
+        $pluginEnabled = true;
+
+        if (class_exists(\App\Models\Plugin::class)) {
+            try {
+                $model = \App\Models\Plugin::query()
+                    ->where('version', 2)
+                    ->where('plugin_name', $pluginName)
+                    ->first();
+                if ($model !== null) {
+                    $pluginEnabled = (int) ($model->plugin_active ?? 1) === 1;
+                    $stored = is_array($model->settings ?? null) ? $model->settings : [];
+                    if ($stored !== []) {
+                        $base = self::merge($base, $stored);
+                    }
+
+                    return [
+                        'pluginEnabled' => $pluginEnabled,
+                        'autoDetectEnabled' => self::isAutoDetectEnabled($base),
+                        'hasUrl' => trim((string) ($base['url'] ?? '')) !== '',
+                        'limitPerRun' => self::autoDetectLimitPerRun($base),
+                    ];
+                }
+            } catch (\Throwable) {
+                // Fall back to container / config checks when running without a live plugins table.
+            }
+        }
+
+        if (class_exists(\LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider::class)) {
+            try {
+                $pluginEnabled = \LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider::isEnabled();
+            } catch (\Throwable) {
+                $pluginEnabled = true;
+            }
+        }
+
+        return [
+            'pluginEnabled' => $pluginEnabled,
+            'autoDetectEnabled' => self::isAutoDetectEnabled($base),
+            'hasUrl' => trim((string) ($base['url'] ?? '')) !== '',
+            'limitPerRun' => self::autoDetectLimitPerRun($base),
+        ];
+    }
+
+    /** True only when the plugin is active, configured with a URL, and automatic detection is ON. */
+    public static function isAutoDetectActive(string $pluginName = 'akvorado-flow'): bool
+    {
+        $st = self::autoDetectRuntimeState($pluginName);
+
+        return $st['pluginEnabled'] && $st['autoDetectEnabled'] && $st['hasUrl'];
+    }
+
+    /** True when Laravel's configured cache store supports distributed `Schedule::onOneServer()`. */
+    public static function cacheSupportsOnOneServer(): bool
+    {
+        if (! function_exists('config')) {
+            return false;
+        }
+        try {
+            $store = (string) config('cache.default', 'file');
+            $driver = (string) config('cache.stores.'.$store.'.driver', $store);
+
+            return in_array($driver, ['redis', 'memcached', 'dynamodb', 'database'], true);
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**
@@ -487,8 +604,15 @@ final class PluginSettings
             $out['exporter_record_modes'] = $existing['exporter_record_modes'];
         }
 
+        if (array_key_exists('auto_exporter_record_modes', $input)) {
+            $rawAutoModes = trim((string) ($input['auto_exporter_record_modes'] ?? ''));
+            $out['auto_exporter_record_modes'] = RecordMode::encodeAutoMap(RecordMode::parseMapStrict($rawAutoModes));
+        } elseif (isset($existing['auto_exporter_record_modes']) && is_string($existing['auto_exporter_record_modes']) && trim($existing['auto_exporter_record_modes']) !== '') {
+            $out['auto_exporter_record_modes'] = $existing['auto_exporter_record_modes'];
+        }
+
         foreach (self::SCHEMA as $key => $spec) {
-            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix', 'site_schedules', 'custom_port_names', 'exporter_record_modes'], true)) {
+            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix', 'site_schedules', 'custom_port_names', 'exporter_record_modes', 'auto_exporter_record_modes'], true)) {
                 continue;
             }
             if ($spec['type'] === 'bool') {

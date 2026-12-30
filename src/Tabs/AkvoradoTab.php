@@ -139,7 +139,9 @@ final class AkvoradoTab implements DeviceTab
             return [
                 'diagnostics' => app(FlowDiagnostics::class)->forDevice($device, $minutes, $bounds),
                 'recordMode' => RecordMode::forDevice($device),
-                'recordModeOptions' => RecordMode::options(),
+                'recordModeSelection' => RecordMode::selectionForDevice($device),
+                'recordModeIsAuto' => RecordMode::isAutomaticForDevice($device),
+                'recordModeOptions' => RecordMode::selectionOptions(),
                 'canEditRecordMode' => $canEditRecordMode,
                 'doubleCountingCheck' => $runDoubleCheck ? app(DoubleCountingCheckService::class)->checkDevice($device) : null,
                 'exporterReady' => false,

@@ -20,13 +20,13 @@ php tests/diagnose-port.php 192.0.2.10 '1/1/1' 60
 
 ## Run real Akvorado + LibreNMS end-to-end tests
 
-On any Linux/macOS machine with Docker (Docker Compose v2) and Python 3 (and a full git clone containing tag `v0.37.0` for the upgrade check):
+On any Linux/macOS machine with Docker (Docker Compose v2) and Python 3 (and a full git clone containing tag `v0.39.1` for the upgrade check):
 
 ~~~sh
 bash tests/e2e/run.sh
 ~~~
 
-The script generates random test passwords, starts a real Akvorado stack (`orchestrator`, `inlet`, `outlet`, `console`, Kafka, ClickHouse, Valkey) and a real LibreNMS stack (LibreNMS, MariaDB, Redis) bound strictly to `127.0.0.1`, sends deterministic sFlow v5 packets for RFC 5737 test switches (`S1`, `S2`, `S3`), installs `v0.37.0` and upgrades to the working tree via `./lnms plugin:add`, runs all real-HTTP page/REST/MCP/isolation/outage checks, prints the A6 speed report (including `find_devices_and_ports` on 200 devices / 10,000 ports), saves sanitized logs on failure, and removes all containers and volumes on exit.
+The script generates random test passwords, starts a real Akvorado stack (`orchestrator`, `inlet`, `outlet`, `console`, Kafka, ClickHouse, Valkey) and a real LibreNMS stack (LibreNMS, MariaDB, Redis) bound strictly to `127.0.0.1`, sends deterministic sFlow v5 packets for RFC 5737 test switches (`S1`, `S2`, `S3`), installs `v0.39.1` and upgrades to the working tree via `./lnms plugin:add`, runs all real-HTTP page/REST/MCP/isolation/outage checks, tests automatic detection with 120 switches, prints a speed report (including `find_devices_and_ports` on 200 devices / 10,000 ports), saves sanitized logs on failure, and removes all containers and volumes on exit.
 
 Override image versions with environment variables if testing another release matrix:
 

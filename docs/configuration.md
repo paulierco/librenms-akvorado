@@ -25,7 +25,9 @@ Change settings in the web interface under **Overview → Plugins → Akvorado �
 | AKVORADO_FLOW_FIREWALL_READINESS_ENABLED | false | Opt-in experimental Firewall Readiness page and CSV export |
 | AKVORADO_FLOW_CUSTOM_PORT_NAMES | Empty | Custom display-only port service names (`UDP/51835=WireGuard`, `8443=UniFi`, one per line; blank lines and `#` comments preserved) |
 | AKVORADO_FLOW_COMMUNITY_PORT_NAMES | false | Opt-in bundled Wikipedia community port names (CC BY-SA 4.0, loaded offline with zero external requests) |
-| AKVORADO_FLOW_EXPORTER_RECORD_MODES | `{}` | Per-exporter JSON map (`{"device_id":"leaving"\|"entering"}`) choosing which sFlow/NetFlow records to count instead of scaling double-counted totals |
+| AKVORADO_FLOW_EXPORTER_RECORD_MODES | `{}` | Which flow records to count, set by hand per device ID: `{"42":"leaving","43":"all"}`. Allowed values are `all`, `leaving` and `entering`. A device that is not listed is automatic. See [Double counting](double-counting.md). |
+| AKVORADO_FLOW_AUTO_DETECT_DOUBLE_COUNTING | false | Check all switches for double counting every hour and choose the setting automatically |
+| AKVORADO_FLOW_AUTO_DETECT_LIMIT_PER_RUN | 100 | How many switches get a detailed check per hour (1–500) |
 | AKVORADO_FLOW_MCP_ENABLED | false | Opt-in built-in read-only MCP server at `POST /api/v1/akvorado/mcp` (requires `laravel/mcp ^1.2.1`; returns HTTP 404 when off) |
 | AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
 | AKVORADO_FLOW_RETENTION_DAYS | 8 | How many days back investigations may start (1–365). Set it to what Akvorado really keeps. |

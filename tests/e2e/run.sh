@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Single-command real Akvorado + real LibreNMS end-to-end test runner (v0.39.1).
+# Single-command real Akvorado + real LibreNMS end-to-end test runner (v0.40.0).
 #
 # Usable both on a developer laptop (with Docker + Python 3) and in GitHub Actions.
 # Starts the real stack, sends deterministic sFlow v5 packets, tests installation &
-# upgrade from v0.37.0, runs all A4 real-HTTP checks, records the A6 speed report
-# (including MCP find_devices_and_ports on 200 devices / 10,000 ports), saves
-# sanitized logs on failure, and removes all containers and volumes at the end.
+# upgrade from v0.39.1, runs steady-traffic ±2% verification, runs 120-exporter
+# automatic double-counting E2E checks, runs all A4 real-HTTP checks, records the
+# A6 speed report (including MCP find_devices_and_ports on 200 devices / 10,000 ports),
+# saves sanitized logs on failure, and removes all containers and volumes at the end.
 
 set -euo pipefail
 
@@ -201,20 +202,26 @@ python3 "${SCRIPT_DIR}/sflow_sender.py" \
   --port "${E2E_SFLOW_PORT}" \
   --manifest "${MANIFEST_JSON}"
 
-# Allow inlet -> Kafka -> outlet to consume all 7,500 samples, then gracefully restart
+# Allow inlet -> Kafka -> outlet to consume all samples, then gracefully restart
 # akvorado-outlet so shutdown() flushes the final partial ClickHouse batch immediately.
 sleep 5
 dc restart akvorado-outlet
 wait_for_service_healthy akvorado-outlet 60
+
+# Replicate S4 (192.0.2.14) real sFlow-ingested 1-minute template rows backwards 120 minutes
+# so S4 has unbroken steady traffic before, during, and after the measured hour up to now.
+python3 "${SCRIPT_DIR}/seed_clickhouse_steady.py" seed-s4 \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME"
 
 # 4. Wait for LibreNMS HTTP + database migrations to finish
 wait_for_url "LibreNMS (/up)" "${LIBRENMS_URL}/up" 240
 wait_for_url "LibreNMS (/login)" "${LIBRENMS_URL}/login" 180
 
 # 5. Prepare local Composer VCS repo inside LibreNMS container and run A4 #10 upgrade flow:
-#    install v0.37.0 -> seed LibreNMS + save v0.37.0 settings -> upgrade to PR (0.39.1) -> verify settings
+#    install v0.39.1 -> seed LibreNMS + save v0.39.1 settings -> upgrade to PR (0.40.0) -> verify settings
 dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh prepare-repo
-dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.37.0
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.39.1
 
 SEED_JSON="${WORK_DIR}/seed_info.json"
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php seed "$ADMIN_PASSWORD" "$RESTRICTED_PASSWORD" > "$SEED_JSON"
@@ -227,8 +234,8 @@ RESTRICTED_TOKEN="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" us
 
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-v0370-settings "$S2_ID"
 
-# Upgrade from v0.37.0 to the PR version via LibreNMS's normal plugin procedure
-dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.39.1
+# Upgrade from v0.39.1 to the PR version (0.40.0) via LibreNMS's normal plugin procedure
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.40.0
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php verify-upgraded-settings "$S2_ID"
 
 # Restart PHP-FPM cleanly under s6-overlay so web workers reload opcache with the PR code
@@ -247,7 +254,14 @@ if [ "$NOW_TS" -lt "$READY_AT" ]; then
   sleep "$WAIT_SEC"
 fi
 
-# 7. Run A2 pre-check + A4 checks #1-#8 + #10 (NO retries on failure)
+# Keep S4 steady traffic continuous right up to current UTC second (aligned inside live 5m bucket
+# so the extra boundary bucket holds >= 60% of a real 5-minute row, zero future timestamps).
+python3 "${SCRIPT_DIR}/seed_clickhouse_steady.py" fill-s4 \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME"
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php flush-cache
+
+# 7. Run A2 pre-check + STEADY TRAFFIC (±2%) + A4 checks #1-#8 + #10 (NO retries on failure)
 REPORT_JSON="${WORK_DIR}/e2e_report.json"
 if ! python3 "${SCRIPT_DIR}/verify_e2e.py" \
   --phase main \
@@ -263,6 +277,46 @@ if ! python3 "${SCRIPT_DIR}/verify_e2e.py" \
   TEST_FAILED=1
   exit 1
 fi
+
+# 7b. v0.40.0 120-exporter (> 2 groups of 50) real-system automatic double-counting E2E phase
+echo "=== Running v0.40.0 120-exporter automatic double-counting E2E phase ==="
+python3 "${SCRIPT_DIR}/sflow_sender.py" \
+  --host 127.0.0.1 \
+  --port "${E2E_SFLOW_PORT}" \
+  --mode fleet-template
+sleep 4
+dc restart akvorado-outlet
+wait_for_service_healthy akvorado-outlet 60
+
+FLEET_BASE_TS=$(( ($(date +%s) / 300) * 300 ))
+python3 "${SCRIPT_DIR}/seed_clickhouse_steady.py" seed-fleet \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME" \
+  --now-ts "$FLEET_BASE_TS"
+# Refresh Akvorado Console's cached flowsTables metadata (oldest timestamps of flows_1m0s/5m0s/1h0m0s)
+# after backfilling 28h of fleet flows; Console refreshes 10s after start and then every 10 minutes.
+dc restart akvorado-console
+wait_for_url "Akvorado Console (after fleet seed)" "${AKVORADO_URL}/api/v0/console/configuration" 60
+sleep 12
+
+if ! python3 "${SCRIPT_DIR}/verify_e2e.py" \
+  --phase auto-fleet \
+  --librenms-url "$LIBRENMS_URL" \
+  --akvorado-url "$AKVORADO_URL" \
+  --manifest "$MANIFEST_JSON" \
+  --seed-json "$SEED_JSON" \
+  --admin-password "$ADMIN_PASSWORD" \
+  --restricted-password "$RESTRICTED_PASSWORD" \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME" \
+  --fleet-base-ts "$FLEET_BASE_TS"; then
+  TEST_FAILED=1
+  exit 1
+fi
+
+# Wait for akvorado-console to be ready again after mid-run outage check, then clean up 120 fleet switches
+wait_for_url "Akvorado Console (after outage check)" "${AKVORADO_URL}/api/v0/console/configuration" 60
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php cleanup-auto-fleet
 
 # 8. A6 Speed report (measure only, change nothing): every A4 page (cold + warm cache)
 #    PLUS MCP find_devices_and_ports with 200 devices / 10,000 ports.
