@@ -257,19 +257,42 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
         'TrafficService::panel fails soft when optional conversationInterfaces query errors'
     );
 
-    // 6. Verify Blade view structure renders both Switch port and Service port columns and talker pills.
+    // 6. Verify egress-only / ingress-only fallback in conversationInterfaces (e.g. sFlow with unknown InIfName)
+    $egressOnly = FlowFormatter::conversationInterfaces([
+        'rows' => [
+            ['192.168.7.82', '192.168.4.138', 'unknown', '2/1/15'],
+            ['192.168.7.82', '192.168.4.139', 'unknown', '2/1/24'],
+            ['::', '::', 'unknown', '1/1/21'],
+            ['10.1.1.1', '10.1.1.2', '1/1/10', 'unknown'],
+        ],
+        'xps' => [26_000_000, 4_000_000, 210_000_000, 9_000_000],
+        'axis' => [1, 1, 1, 1],
+    ]);
+    checkOk(
+        ! isset($egressOnly['bySource']['192.168.7.82'])
+        && ($egressOnly['bySourceFallback']['192.168.7.82'][0]['ifName'] ?? '') === '2/1/15'
+        && ($egressOnly['bySourceFallback']['192.168.7.82'][0]['dir'] ?? '') === 'out'
+        && ($egressOnly['bySourceFallback']['::'][0]['ifName'] ?? '') === '1/1/21'
+        && ($egressOnly['byDestinationFallback']['10.1.1.2'][0]['ifName'] ?? '') === '1/1/10'
+        && ($egressOnly['byDestinationFallback']['10.1.1.2'][0]['dir'] ?? '') === 'in',
+        'FlowFormatter::conversationInterfaces populates directional fallback maps when InIfName or OutIfName is unknown'
+    );
+
+    // 7. Verify Blade view structure renders dedicated Switch port and Service port columns across Top talkers and Conversations.
     $panelBlade = (string) file_get_contents(__DIR__.'/../resources/views/hooks/panel.blade.php');
     $badgesBlade = (string) file_get_contents(__DIR__.'/../resources/views/hooks/port-badges.blade.php');
     checkOk(
         str_contains($panelBlade, '<th>Switch port</th><th>Service port</th>')
         && str_contains($panelBlade, '<th>Source IP</th><th>Destination IP</th><th>Switch port</th><th>Protocol</th><th>Destination port</th>')
-        && str_contains($panelBlade, "hooks.port-badges', ['mode' => 'talker_meta'")
+        && str_contains($panelBlade, 'akv-table akv-rank-table')
+        && str_contains($panelBlade, 'akv-table akv-peers-table')
+        && str_contains($panelBlade, "hooks.port-badges', ['mode' => 'switch_list'")
         && substr_count($panelBlade, 'data-akv-chart="rankings"') === 1
         && str_contains($badgesBlade, 'akv-port-badge')
         && str_contains($badgesBlade, 'akv-svc-badge')
         && str_contains($badgesBlade, 'akv-port-fdb'),
-        'panel.blade.php and port-badges.blade.php render switch-port and service-port pills across conversations and top talkers without duplicate chart cards'
+        'panel.blade.php and port-badges.blade.php render dedicated switch-port and service-port columns across conversations and top talkers without duplicate chart cards'
     );
 
-    echo "All v0.34.0 switch-port and service-port tests passed.\n";
+    echo "All v0.34.0/v0.34.3 switch-port and service-port tests passed.\n";
 }

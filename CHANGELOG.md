@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.34.3
+
+- **Dedicated Switch Port & Service Port Columns in Top Talkers:**
+  - Replaced inline stacked badges in **Top by Source/Destination IP** and **Most active peers (Sources / Destinations)** with aligned **Switch port** and **Service port** table columns matching the **Conversations** tab layout (while keeping the **Share** progress bar and centered `⇄` divider).
+  - Added egress/ingress fallback tracking (`bySourceFallback` / `byDestinationFallback`) to `FlowFormatter::conversationInterfaces()` so egress-only exporters (such as sFlow switches reporting `InIfName = unknown` with populated `OutIfName`) still display the observed switch port (`out: 2/1/15`) — including for `::` non-IP rows and with `+N` overflow tooltips when an IP traverses more than two ports.
+
 ## v0.34.2
 
 - **Switch Port (`ifName`) Column on Anomalies — Unexpected Destination Ports & New Conversations:**

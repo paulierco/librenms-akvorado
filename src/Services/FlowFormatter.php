@@ -606,14 +606,22 @@ final class FlowFormatter
      * @return array{
      *   byPair: array<string, list<array{in:?string,out:?string,bps:float}>>,
      *   bySource: array<string, list<array{ifName:string,bps:float}>>,
-     *   byDestination: array<string, list<array{ifName:string,bps:float}>>
+     *   byDestination: array<string, list<array{ifName:string,bps:float}>>,
+     *   bySourceFallback: array<string, list<array{ifName:string,bps:float,dir:string}>>,
+     *   byDestinationFallback: array<string, list<array{ifName:string,bps:float,dir:string}>>
      * }
      */
     public static function conversationInterfaces(array $payload, int $limit = 60): array
     {
         $rows = $payload['rows'] ?? null;
         $rates = $payload['xps'] ?? null;
-        $empty = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+        $empty = [
+            'byPair' => [],
+            'bySource' => [],
+            'byDestination' => [],
+            'bySourceFallback' => [],
+            'byDestinationFallback' => [],
+        ];
         if (! is_array($rows) || ! is_array($rates) || count($rows) !== count($rates)) {
             return $empty;
         }
@@ -621,6 +629,8 @@ final class FlowFormatter
         $pairBuckets = [];
         $srcBuckets = [];
         $dstBuckets = [];
+        $srcFallbackBuckets = [];
+        $dstFallbackBuckets = [];
         $processed = 0;
         $cap = max(1, min(250, $limit));
 
@@ -652,11 +662,20 @@ final class FlowFormatter
             }
             $pairBuckets[$pairKey][$ifKey]['bps'] += $rate;
 
-            if ($inIf !== null && strtolower($src) !== 'other') {
-                $srcBuckets[$src][$inIf] = ($srcBuckets[$src][$inIf] ?? 0.0) + $rate;
+            if (strtolower($src) !== 'other') {
+                if ($inIf !== null) {
+                    $srcBuckets[$src][$inIf] = ($srcBuckets[$src][$inIf] ?? 0.0) + $rate;
+                } elseif ($outIf !== null) {
+                    // Egress-only exporters (e.g. sFlow with unknown InIfName) still identify the egress switch port.
+                    $srcFallbackBuckets[$src][$outIf] = ($srcFallbackBuckets[$src][$outIf] ?? 0.0) + $rate;
+                }
             }
-            if ($outIf !== null && strtolower($dst) !== 'other') {
-                $dstBuckets[$dst][$outIf] = ($dstBuckets[$dst][$outIf] ?? 0.0) + $rate;
+            if (strtolower($dst) !== 'other') {
+                if ($outIf !== null) {
+                    $dstBuckets[$dst][$outIf] = ($dstBuckets[$dst][$outIf] ?? 0.0) + $rate;
+                } elseif ($inIf !== null) {
+                    $dstFallbackBuckets[$dst][$inIf] = ($dstFallbackBuckets[$dst][$inIf] ?? 0.0) + $rate;
+                }
             }
         }
 
@@ -667,13 +686,17 @@ final class FlowFormatter
             $byPair[$pairKey] = array_slice($list, 0, 4);
         }
 
-        $sortIfMap = static function (array $buckets): array {
+        $sortIfMap = static function (array $buckets, ?string $dir = null): array {
             $out = [];
             foreach ($buckets as $ip => $ifMap) {
                 arsort($ifMap, SORT_NUMERIC);
                 $list = [];
                 foreach (array_slice($ifMap, 0, 4, true) as $ifName => $bps) {
-                    $list[] = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
+                    $entry = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
+                    if ($dir !== null) {
+                        $entry['dir'] = $dir;
+                    }
+                    $list[] = $entry;
                 }
                 $out[$ip] = $list;
             }
@@ -685,6 +708,8 @@ final class FlowFormatter
             'byPair' => $byPair,
             'bySource' => $sortIfMap($srcBuckets),
             'byDestination' => $sortIfMap($dstBuckets),
+            'bySourceFallback' => $sortIfMap($srcFallbackBuckets, 'out'),
+            'byDestinationFallback' => $sortIfMap($dstFallbackBuckets, 'in'),
         ];
     }
 

@@ -118,6 +118,47 @@
     @else
         <span class="text-muted">—</span>
     @endif
+@elseif($mode === 'switch_list')
+    @php
+        $swInfo = is_array($switchInfo ?? null) ? $switchInfo : ['ports' => $switchPorts, 'more' => []];
+        $swList = is_array($swInfo['ports'] ?? null) ? $swInfo['ports'] : [];
+        $swMore = is_array($swInfo['more'] ?? null) ? $swInfo['more'] : [];
+    @endphp
+    @if($swList !== [])
+        <span class="akv-port-cell">
+            @foreach($swList as $swp)
+                @php
+                    $swName = (string) ($swp['ifName'] ?? '');
+                    $swMap = $switchPortMap[$swName] ?? null;
+                    $swPortId = $swp['port_id'] ?? ($swMap['port_id'] ?? null);
+                    $swAlias = (string) ($swp['ifAlias'] ?? ($swMap['ifAlias'] ?? ''));
+                    $swDir = is_string($swp['dir'] ?? null) ? $swp['dir'] : null;
+                    $isFdb = ($swp['source'] ?? 'flow') === 'fdb';
+                    $dirPrefix = $swDir === 'out' ? 'Egress switch port: ' : ($swDir === 'in' ? 'Ingress switch port: ' : 'Switch port: ');
+                    $swTitle = ($isFdb ? 'FDB port on this switch: ' : $dirPrefix)
+                        .$swName
+                        .(!empty($swp['vlan']) ? ' (VLAN '.$swp['vlan'].')' : '')
+                        .($swAlias !== '' ? ' — '.$swAlias : '')
+                        .($canDrill && $swPortId ? ' · Click to filter' : '');
+                @endphp
+                <span style="display:inline-flex;align-items:center;gap:3px;white-space:nowrap">
+                    @if($swDir !== null)
+                        <span class="akv-port-dir">{{ $swDir }}:</span>
+                    @endif
+                    @if($canDrill && $swPortId)
+                        <a class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $swPortId, 'lag_members' => null]) }}" title="{{ $swTitle }}">{{ $swName }}</a>
+                    @else
+                        <span class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" title="{{ $swTitle }}">{{ $swName }}</span>
+                    @endif
+                </span>
+            @endforeach
+            @if($swMore !== [])
+                <span class="akv-port-more" title="Also observed on: {{ implode(', ', $swMore) }}">+{{ count($swMore) }}</span>
+            @endif
+        </span>
+    @else
+        <span class="text-muted">—</span>
+    @endif
 @elseif($mode === 'talker_meta')
     @if($switchPorts !== [] || !empty($serviceInfo['ports']))
         <div class="akv-talker-ports">
