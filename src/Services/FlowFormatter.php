@@ -236,16 +236,27 @@ final class FlowFormatter
         $rawTotal = is_array($payload['total'] ?? null) ? ($payload['total'][$seriesIndex] ?? null) : null;
         $hasTotal = is_numeric($rawTotal) && is_finite((float) $rawTotal) && (float) $rawTotal >= 0.0;
 
+        $rawPoints = is_array($payload['points'] ?? null) && is_array($payload['points'][$seriesIndex] ?? null)
+            ? array_values($payload['points'][$seriesIndex])
+            : null;
+
+        // The boundary bucket is not always empty: `TimeReceived BETWEEN start AND end` is inclusive,
+        // so on Akvorado's consolidated 1-minute / 5-minute / 1-hour tables it holds up to one full
+        // table row of traffic received after the range end. Leave that traffic out as well as its time.
+        $boundaryRate = 0.0;
+        if ($hasExtra && $rawPoints !== null && count($rawPoints) === $nTimes) {
+            $last = $rawPoints[$nTimes - 1];
+            $boundaryRate = is_numeric($last) && is_finite((float) $last) ? max(0.0, (float) $last) : 0.0;
+            unset($rawPoints[$nTimes - 1]);
+        }
+
         if ($hasTotal && $step !== null && $step > 0 && $nTimes >= 2) {
             $realBuckets = $hasExtra ? ($nTimes - 1) : $nTimes;
             $realDuration = (float) $step * (float) max(1, $realBuckets);
 
-            return (float) $rawTotal / $realDuration;
+            return max(0.0, (float) $rawTotal - $boundaryRate * (float) $step) / $realDuration;
         }
 
-        $rawPoints = is_array($payload['points'] ?? null) && is_array($payload['points'][$seriesIndex] ?? null)
-            ? $payload['points'][$seriesIndex]
-            : null;
         if ($rawPoints !== null) {
             $sum = 0.0;
             $validCount = 0;
@@ -256,9 +267,7 @@ final class FlowFormatter
                 }
             }
             if ($validCount > 0) {
-                $divisor = ($hasExtra && $validCount > 1) ? ($validCount - 1) : $validCount;
-
-                return $sum / (float) $divisor;
+                return $sum / (float) $validCount;
             }
         }
 
