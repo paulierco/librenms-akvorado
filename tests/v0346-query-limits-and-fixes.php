@@ -879,7 +879,7 @@ namespace {
         );
 
         // 1d. AnomalyDetectionService (including __port_if)
-        $anom = (new AnomalyDetectionService($client, $resolver))->forDevice($sw1, null, 7, 1.0, 3.5, '1h', time(), true);
+        $anom = (new AnomalyDetectionService($client, $resolver))->forDevice($sw1, null, 7, 1.0, 3.5, '1h', time(), true, true);
         $check(
             ! empty($anom['ok'])
             && count($anom['newPorts'] ?? []) >= 1

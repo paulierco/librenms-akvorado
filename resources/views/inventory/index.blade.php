@@ -1,6 +1,32 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
+@php
+    $hostCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::class;
+    $showUncfg = !empty($showUnconfigured);
+    $hiddenUncfg = (int) ($hiddenUnconfiguredCount ?? 0);
+    $totalUncfg = (int) ($unconfiguredCount ?? $hiddenUncfg);
+    $showingUncfg = !empty($showingUnconfigured);
+    $invParams = array_filter([
+        'q' => $search !== '' ? $search : null,
+        'sort' => ($sort ?? 'hostname') !== 'hostname' ? $sort : null,
+        'observed' => !empty($observedOnly) ? '1' : null,
+        'show_unconfigured' => $showUncfg ? '1' : null,
+        'location_id' => $locationId ?? null,
+        'group_id' => $groupId ?? null,
+        'os' => $os ?? null,
+        'role' => $role ?? null,
+    ], static fn ($v): bool => $v !== null && $v !== '');
+    $invUrl = static function (array $change) use ($invParams): string {
+        $q = array_merge($invParams, $change);
+        foreach ($q as $k => $v) {
+            if ($v === null || $v === '') {
+                unset($q[$k]);
+            }
+        }
+        return route('akvorado.exporters', $q);
+    };
+@endphp
 <div class="container-fluid akv-page">
     @include('akvorado-flow::partials.subnav', ['active' => 'exporters'])
     <div class="panel panel-default">
@@ -13,6 +39,7 @@
             @unless($available)<div class="alert alert-warning">{{ $notice }} No exporter absence can be inferred.</div>@endunless
             @unless($observedAvailable)<div class="alert alert-warning">{{ $observedNotice }} Flow activity is not described as absent.</div>@endunless
             <form method="GET" action="{{ route('akvorado.exporters') }}" class="form-inline" style="margin-bottom:15px;display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center">
+                @if($showUncfg)<input type="hidden" name="show_unconfigured" value="1">@endif
                 <label class="sr-only" for="akv-search">Device search</label>
                 <input id="akv-search" class="form-control input-sm" type="search" name="q" maxlength="80" value="{{ $search }}" placeholder="Hostname, display, or sysName" style="width:260px;max-width:100%" />
                 <label class="sr-only" for="akv-sort">Sort order</label>
@@ -72,9 +99,13 @@
                     @php
                         $dev = $row['device'];
                         $entry = $row['exporter'];
+                        $devUrl = route('device.akvorado', ['device' => $dev->device_id]);
+                        $displayName = $hostCell::deviceDisplayName($dev);
+                        $devIp = (string) ($entry['ip'] ?? ($dev->ip ?? ''));
+                        $devHost = $hostCell::describe($devIp !== '' ? $devIp : $displayName, $displayName, $devUrl);
                     @endphp
                     <tr>
-                        <td><a href="{{ route('device.akvorado', ['device'=>$dev->device_id]) }}">{{ $dev->hostname }}</a></td>
+                        <td style="max-width:260px">@include('akvorado-flow::partials.host-cell', ['host' => $devHost])</td>
                         <td>{{ $dev->os ?: 'Unknown' }}</td>
                         <td><code>{{ $entry['ip'] ?? 'Not mapped' }}</code></td>
                         <td>{{ $entry['mapping'] ?? '—' }}</td>
@@ -108,11 +139,24 @@
                         </td>
                     </tr>
                     @empty
-                    <tr><td colspan="7" class="text-muted">No authorized devices match the filter.</td></tr>
+                    <tr><td colspan="7" class="text-muted">{{ $hiddenUncfg > 0 ? 'No configured or active exporters match the filter.' : 'No authorized devices match the filter.' }}</td></tr>
                     @endforelse
                 </tbody>
             </table></div>
-            <div>{{ $devices->appends(array_filter(['q' => $search, 'sort' => $sort ?? 'hostname', 'observed' => !empty($observedOnly) ? '1' : null, 'location_id' => $locationId ?? null, 'group_id' => $groupId ?? null, 'os' => $os ?? null, 'role' => $role ?? null]))->links() }}</div>
+            @if($hiddenUncfg > 0)
+                <div class="akv-unconfigured-bar" data-akv-unconfigured-bar>
+                    <span>{{ $hiddenUncfg }} not configured</span>
+                    <span aria-hidden="true">·</span>
+                    <a href="{{ $invUrl(['show_unconfigured' => '1']) }}" data-akv-unconfigured-toggle>Show</a>
+                </div>
+            @elseif($showingUncfg && $totalUncfg > 0)
+                <div class="akv-unconfigured-bar" data-akv-unconfigured-bar>
+                    <span>{{ $totalUncfg }} not configured shown</span>
+                    <span aria-hidden="true">·</span>
+                    <a href="{{ $invUrl(['show_unconfigured' => null]) }}" data-akv-unconfigured-toggle>Hide</a>
+                </div>
+            @endif
+            <div>{{ $devices->appends($invParams)->links() }}</div>
             <div class="alert alert-info" style="margin-top:14px">
                 "Sending flows now" comes from a single cached address probe over the last {{ $observedMinutes }} minutes, not from per-device traffic queries, so it answers <em>is this exporter address being received</em> rather than <em>how much traffic it sent</em>. For volumes, filters and conversations, open a device's Akvorado tab.
                 For setup guidance, see <a target="_blank" rel="noopener noreferrer" href="https://demo.akvorado.net/docs/exporters">Akvorado exporter documentation</a>

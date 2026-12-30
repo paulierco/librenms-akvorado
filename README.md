@@ -8,7 +8,7 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 - **Multi-metric device & port traffic charts:** Switch between **L3 bits/s**, **L2 bits/s**, **Packets/s (`pps`)**, **Flows/s (`fps`)**, and **Estimated L3 bytes / bucket**, with automatic LibreNMS dark-mode theming.
 - **95th Percentile (`P95`) & Bidirectional Mirroring:** Displays completed-bucket **P95** on Average stat cards and as dashed reference lines on the main chart; selected-port views include a persistent **Mirror In/Out** toggle plotting `InIf` above zero and `OutIf` below zero.
 - **Fast time navigation & smart refresh:** Quick preset pills (`15m`, `1h`, `6h`, `24h`, `7d`), `← Prev` / `Next →` window stepping, click/drag chart zoom, one-click **Inspect peak (±5m)**, persistent **UTC / Local** timestamp toggle, smarter auto-refresh (live countdown that pauses while hovering charts or typing) + manual refresh button, and keyboard shortcuts (`1`–`5` switch tabs, `[` / `]` step windows, `r` reloads).
-- **Top Talkers, Conversations & Protocol/Port Mix:** Full-width borderless zebra-striped tables with hover highlights, vertically aligned progress bars, tabular numeric alignment, a stacked **Top `<dimension>` over time** chart on the Top Talkers tab, a centered `⇄` divider in **Most active peers**, **Rank by** mode (`Average`, `Peak burst (max)`, `Latest bucket`), and an interactive 1:1 circular **Protocol / port mix** donut with exploded slice pop-out, outer percentage callouts, clickable legend swatches, and well-known service names (`HTTPS`, `QUIC`, `DNS`, `WireGuard`, `VXLAN`, `BGP`, etc.).
+- **Top Talkers, Conversations & Protocol/Port Mix:** Full-width borderless zebra-striped tables with hover highlights, vertically aligned progress bars, tabular numeric alignment, a stacked **Top source IPs over time** chart and grouped **Who talks to whom** table (with keyboard-accessible **By source / By destination** switching) on the Top Talkers tab, **Rank by** mode (`Average`, `Peak burst (max)`, `Latest bucket`), and an interactive 1:1 circular **Protocol / port mix** donut with exploded slice pop-out, outer percentage callouts, clickable legend swatches, and well-known service names (`HTTPS`, `QUIC`, `DNS`, `WireGuard`, `VXLAN`, `BGP`, etc.).
 
 ### Filtering, Exclusion & Auto-Discovered Akvorado Schema
 - **Active filter chips & collapsible drawer:** Always-visible removable filter chips, inline interface search filter, **Hide non-IP (`::`)** toggle, and **Exclude** host/CIDR & destination port (`!=`) filters with one-click `−` exclude buttons on talker and conversation rows.
@@ -69,7 +69,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.34.7 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-akvorado 0.35.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -83,7 +83,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.34.7 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-akvorado 0.35.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 Enable **akvorado-flow** in the LibreNMS plugin settings (**Overview → Plugins → Plugin Admin**). You can configure all plugin options directly in the web UI under **Overview → Plugins → Akvorado — Settings** (admin-only, takes effect immediately and overrides `.env`), or via LibreNMS `.env`:
@@ -110,6 +110,8 @@ AKVORADO_FLOW_EXPORTER_MAP='{"123":"192.0.2.10","switch.example.net":"192.0.2.20
 | AKVORADO_FLOW_PTR_CACHE_SECONDS | 3600 | Cache TTL in seconds for PTR lookups (clamped 60–86400) |
 | AKVORADO_FLOW_PTR_MAX_PER_REQUEST | 20 | Maximum uncached PTR lookups per page load (clamped 1–50; 1.5s wall-clock cap) |
 | AKVORADO_FLOW_ADVANCED_FILTER | false | Opt-in raw Akvorado filter expression box with live server-side `/filter/validate` and `/filter/complete` (always scoped to the authorized exporter) |
+| AKVORADO_FLOW_OT_SECURITY_ENABLED | false (auto-on on upgrade if `ot_zones` is configured) | Opt-in experimental OT Security page and `/api/v1/akvorado/ot-security` endpoint |
+| AKVORADO_FLOW_FIREWALL_READINESS_ENABLED | false | Opt-in experimental Firewall Readiness page and CSV export |
 | AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
 | AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
 

@@ -47,8 +47,81 @@ final class PluginSettings
         'heatmap_max_days' => ['type' => 'int', 'min' => 7, 'max' => 180],
         'ot_zones' => ['type' => 'json_object'],
         'ot_approved_matrix' => ['type' => 'json_object'],
+        'ot_security_enabled' => ['type' => 'bool'],
+        'firewall_readiness_enabled' => ['type' => 'bool'],
         'site_schedules' => ['type' => 'json_object'],
     ];
+
+    /** True when an OT zone JSON string defines at least one zone with one or more IP/CIDR entries. */
+    public static function hasConfiguredOtZones(mixed $rawZones): bool
+    {
+        if (! is_string($rawZones) || trim($rawZones) === '' || trim($rawZones) === '{}') {
+            return false;
+        }
+        $decoded = json_decode($rawZones, true);
+        if (! is_array($decoded) || $decoded === []) {
+            return false;
+        }
+        foreach ($decoded as $entries) {
+            if (is_array($entries)) {
+                foreach ($entries as $entry) {
+                    if (is_string($entry) && trim($entry) !== '') {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the experimental OT Security page and API endpoint are enabled.
+     * Off by default on fresh installs. On upgrade, remains enabled when `ot_zones` is
+     * already configured and `ot_security_enabled` has never been explicitly saved or set.
+     *
+     * @param ?array<string,mixed> $cfg Optional config map override (for unit tests / merged arrays)
+     */
+    public static function isOtSecurityEnabled(?array $cfg = null): bool
+    {
+        if ($cfg !== null) {
+            $flag = array_key_exists('ot_security_enabled', $cfg) ? $cfg['ot_security_enabled'] : null;
+            $zones = $cfg['ot_zones'] ?? '{}';
+        } elseif (function_exists('config')) {
+            $flag = config('akvorado-flow.ot_security_enabled', null);
+            $zones = config('akvorado-flow.ot_zones', '{}');
+        } else {
+            return false;
+        }
+
+        if (is_bool($flag)) {
+            return $flag;
+        }
+        if ($flag !== null && $flag !== '') {
+            return self::toBool($flag);
+        }
+
+        return self::hasConfiguredOtZones($zones);
+    }
+
+    /**
+     * Whether the experimental Firewall Readiness page and CSV export are enabled.
+     * Off by default; must be enabled in Settings or via AKVORADO_FLOW_FIREWALL_READINESS_ENABLED=true.
+     *
+     * @param ?array<string,mixed> $cfg Optional config map override (for unit tests / merged arrays)
+     */
+    public static function isFirewallReadinessEnabled(?array $cfg = null): bool
+    {
+        if ($cfg !== null) {
+            $flag = $cfg['firewall_readiness_enabled'] ?? false;
+        } elseif (function_exists('config')) {
+            $flag = config('akvorado-flow.firewall_readiness_enabled', false);
+        } else {
+            return false;
+        }
+
+        return self::toBool($flag);
+    }
 
     /**
      * Merge stored UI settings on top of base (.env) config values.

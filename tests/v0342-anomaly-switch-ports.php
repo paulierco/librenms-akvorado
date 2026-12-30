@@ -205,7 +205,7 @@ namespace {
     $svc = new AnomalyDetectionService($client, new ExporterResolver());
     $device = new Device();
 
-    $res = $svc->forDevice($device, null, 7, 1.0, 3.5, '1h', 1767097200, true);
+    $res = $svc->forDevice($device, null, 7, 1.0, 3.5, '1h', 1767097200, true, true);
     assertOk(! empty($res['ok']), 'anomaly analysis succeeds');
     assertOk(count($client->pools) === 2, 'runs exactly 2 pooled batches (primary + parallel verification/interface lookup)');
     assertOk(isset($client->pools[1]['__port_if']), 'Pool 2 includes targeted __port_if query');
@@ -228,7 +228,7 @@ namespace {
 
     // 3. Cached secondary lookup does not re-issue __port_if / __conv_if on second call
     $client->pools = [];
-    $cachedRes = $svc->forDevice($device, null, 7, 1.0, 3.5, '1h', 1767097200, false);
+    $cachedRes = $svc->forDevice($device, null, 7, 1.0, 3.5, '1h', 1767097200, false, true);
     assertOk(! isset($client->pools[0]['__port_if']) && ! isset($client->pools[0]['__conv_if']), 'cached interface enrichment avoids redundant Akvorado queries');
     assertOk(($cachedRes['newPorts'][0]['interfaces'][0]['in'] ?? null) === 'Gi1/0/14', 'cached response preserves switch ports');
 
@@ -237,7 +237,7 @@ namespace {
     $client->pools = [];
     $port = new Port();
     $port->ifName = 'Gi1/0/14';
-    $portRes = $svc->forDevice($device, $port, 7, 1.0, 3.5, '1h', 1767097200, true);
+    $portRes = $svc->forDevice($device, $port, 7, 1.0, 3.5, '1h', 1767097200, true, true);
     assertOk(! empty($portRes['ok']), 'port-scoped anomaly analysis succeeds');
     assertOk(! isset($client->pools[1]['__port_if']) && ! isset($client->pools[1]['__conv_if']), 'port-scoped query does not run extra __port_if/__conv_if lookups');
     assertOk(($portRes['newPorts'][0]['interfaces'][0]['in'] ?? null) === 'Gi1/0/14', 'port-scoped unexpected port carries selected ifName');
@@ -246,7 +246,7 @@ namespace {
     Cache::$store = [];
     $client->pools = [];
     $client->failPortIf = true;
-    $failRes = $svc->forDevice($device, null, 7, 1.0, 3.5, '1h', 1767097200, true);
+    $failRes = $svc->forDevice($device, null, 7, 1.0, 3.5, '1h', 1767097200, true, true);
     assertOk(! empty($failRes['ok']), 'anomaly page still succeeds when __port_if fails');
     assertOk($failRes['newPorts'][0]['interfaces'] === [], 'failed __port_if degrades cleanly to empty interfaces');
 

@@ -32,6 +32,7 @@ final class ExporterInventoryController
         $search = trim($search);
         $sort = $request->query('sort') === 'traffic' ? 'traffic' : 'hostname';
         $observedOnly = $request->query('observed') === '1';
+        $showUnconfigured = in_array((string) $request->query('show_unconfigured', ''), ['1', 'true', 'yes'], true);
         $locationId = DeviceScope::parseId($request->query('location_id'));
         $groupId = DeviceScope::parseId($request->query('group_id'));
         $os = DeviceScope::parseSlug($request->query('os'));
@@ -69,8 +70,12 @@ final class ExporterInventoryController
         // Second, independent fact: which exporters Akvorado is observing now (plus recent L3 bitrate).
         $observed = $inventory->observedAddresses();
         $truncated = false;
+        $hiddenUnconfiguredCount = 0;
+        $unconfiguredCount = 0;
+        $showingUnconfigured = false;
 
-        if (! $observedOnly && $sort === 'hostname') {
+        if ($search !== '' && ! $observedOnly && $sort === 'hostname') {
+            // Explicit search shows matching devices directly (including not configured) with direct pagination.
             $devices = $query->orderBy('hostname')->simplePaginate(40);
             $rows = [];
             foreach ($devices as $device) {
@@ -82,8 +87,8 @@ final class ExporterInventoryController
                 $rows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
             }
         } else {
-            // Evaluate up to MAX_SCAN authorized devices so busiest sorting and observed-only
-            // filtering work across pages, not only within a single alphabetical page.
+            // Evaluate up to MAX_SCAN authorized devices so hiding not_configured devices,
+            // busiest sorting, and observed-only filtering work cleanly across pages.
             $batch = $query->orderBy('hostname')
                 ->limit(self::MAX_SCAN + 1)
                 ->get(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip']);
@@ -98,7 +103,11 @@ final class ExporterInventoryController
                 }
                 $allRows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
             }
-            $filtered = ExporterInventory::filterAndSortRows($allRows, $observedOnly, $sort);
+            $partition = ExporterInventory::partitionRows($allRows, $observedOnly, $sort, $showUnconfigured, $search !== '');
+            $filtered = $partition['rows'];
+            $hiddenUnconfiguredCount = $partition['hiddenCount'];
+            $unconfiguredCount = $partition['unconfiguredCount'];
+            $showingUnconfigured = $partition['showingUnconfigured'];
             $page = max(1, (int) $request->query('page', 1));
             $offset = ($page - 1) * self::PER_PAGE;
             // Pass PER_PAGE + 1 items to Paginator so it detects whether a next page exists.
@@ -113,6 +122,10 @@ final class ExporterInventoryController
             'search' => $search,
             'sort' => $sort,
             'observedOnly' => $observedOnly,
+            'showUnconfigured' => $showUnconfigured,
+            'hiddenUnconfiguredCount' => $hiddenUnconfiguredCount,
+            'unconfiguredCount' => $unconfiguredCount,
+            'showingUnconfigured' => $showingUnconfigured,
             'locationId' => $locationId,
             'groupId' => $groupId,
             'os' => $os,

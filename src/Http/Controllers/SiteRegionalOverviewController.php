@@ -53,10 +53,23 @@ final class SiteRegionalOverviewController
             $role = null;
         }
 
+        $showUnconfigured = in_array((string) $request->query('show_unconfigured', ''), ['1', 'true', 'yes'], true);
+        $hasExplicitFilter = $locationId !== null || $groupId !== null || $os !== null || $role !== null;
         $overview = $service->overview($request->user(), $minutes, $groupBy, $boundary, $locationId, $groupId, $os, $role);
+        $groupVisibility = SiteRegionalOverviewService::filterVisibleGroups(
+            is_array($overview['libreNmsGroups'] ?? null) ? $overview['libreNmsGroups'] : [],
+            $showUnconfigured,
+            $hasExplicitFilter
+        );
 
         return view('akvorado-flow::overview.index', [
             'overview' => $overview,
+            'visibleLibreNmsGroups' => $groupVisibility['groups'],
+            'showUnconfigured' => $showUnconfigured,
+            'hiddenUnconfiguredGroups' => $groupVisibility['hiddenCount'],
+            'hiddenUnconfiguredDevices' => $groupVisibility['hiddenDevices'],
+            'unconfiguredGroupCount' => $groupVisibility['unconfiguredGroupCount'],
+            'showingUnconfigured' => $groupVisibility['showingUnconfigured'],
             'period' => $minutes,
             'locationId' => $locationId,
             'groupId' => $groupId,

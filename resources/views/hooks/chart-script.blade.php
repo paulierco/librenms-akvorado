@@ -688,6 +688,66 @@
             });
         }
 
+        // "Who talks to whom" By source / By destination switch (zero reload, keyboard accessible, URL-synced).
+        const whoTabs = Array.from(root.querySelectorAll('[data-akv-who-by]'));
+        const whoPanels = Array.from(root.querySelectorAll('[data-akv-who-panel]'));
+        if (whoTabs.length && whoPanels.length) {
+            const setWhoBy = function (mode, syncUrl) {
+                const chosen = mode === 'destination' ? 'destination' : 'source';
+                whoTabs.forEach(function (btn) {
+                    const active = btn.dataset.akvWhoBy === chosen;
+                    btn.setAttribute('aria-selected', String(active));
+                    btn.tabIndex = active ? 0 : -1;
+                });
+                whoPanels.forEach(function (panelEl) {
+                    panelEl.hidden = panelEl.dataset.akvWhoPanel !== chosen;
+                });
+                if (syncUrl && window.history && window.history.replaceState && window.location && window.location.href) {
+                    try {
+                        const url = new URL(window.location.href);
+                        if (chosen === 'destination') {
+                            url.searchParams.set('who_by', 'destination');
+                        } else {
+                            url.searchParams.delete('who_by');
+                        }
+                        window.history.replaceState(null, '', url.toString());
+                        if (root.dataset.akvBaseUrl) {
+                            const base = new URL(root.dataset.akvBaseUrl, window.location.href);
+                            if (chosen === 'destination') base.searchParams.set('who_by', 'destination');
+                            else base.searchParams.delete('who_by');
+                            root.dataset.akvBaseUrl = base.toString();
+                        }
+                    } catch (e) { /* preserve URL if unparseable */ }
+                }
+            };
+            whoTabs.forEach(function (btn, idx) {
+                btn.addEventListener('click', function () {
+                    setWhoBy(btn.dataset.akvWhoBy, true);
+                });
+                btn.addEventListener('keydown', function (ev) {
+                    let targetIdx = null;
+                    if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') {
+                        targetIdx = (idx + 1) % whoTabs.length;
+                    } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
+                        targetIdx = (idx - 1 + whoTabs.length) % whoTabs.length;
+                    } else if (ev.key === 'Home') {
+                        targetIdx = 0;
+                    } else if (ev.key === 'End') {
+                        targetIdx = whoTabs.length - 1;
+                    } else if (ev.key === 'Enter' || ev.key === ' ') {
+                        ev.preventDefault();
+                        setWhoBy(btn.dataset.akvWhoBy, true);
+                        return;
+                    }
+                    if (targetIdx !== null && whoTabs[targetIdx]) {
+                        ev.preventDefault();
+                        whoTabs[targetIdx].focus();
+                        setWhoBy(whoTabs[targetIdx].dataset.akvWhoBy, true);
+                    }
+                });
+            });
+        }
+
         // Inline port search filter inside Port health tab picker.
         const healthPortFilter = root.querySelector('[data-akv-health-port-filter]');
         const healthPortSelect = root.querySelector('[data-akv-health-port-select]');

@@ -54,6 +54,8 @@ final class AkvoradoTab implements DeviceTab
             'forecast_days' => $request->query('forecast_days'),
             'learning_days' => $request->query('learning_days'),
             'resolution' => $request->query('resolution'),
+            'show_high_ports' => $request->query('show_high_ports'),
+            'who_by' => $request->query('who_by'),
             'compare' => $request->query('compare'), 'lag_members' => $request->query('lag_members'),
             'sankey_view' => $request->query('sankey_view'), 'sankey_paths' => $request->query('sankey_paths'),
             'metric' => $data['metric'] ?? null, 'dimension' => $data['dimension'] ?? null,
@@ -221,6 +223,7 @@ final class AkvoradoTab implements DeviceTab
             }
             $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true)
                 && Gate::allows('plugin.admin');
+            $showHighPorts = in_array((string) $request->query('show_high_ports', ''), ['1', 'true', 'yes'], true);
 
             $switchPortMap = [];
             if ($port === null) {
@@ -231,7 +234,7 @@ final class AkvoradoTab implements DeviceTab
             }
 
             return [
-                'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh),
+                'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh, $showHighPorts),
                 'switchPortMap' => $switchPortMap,
                 'exporterReady' => false,
                 'selectedPort' => $port,

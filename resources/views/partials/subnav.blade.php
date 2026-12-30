@@ -1,5 +1,11 @@
 @php
     $akvActive = $active ?? '';
+    $akvShowOt = class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::class)
+        ? \LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::isOtSecurityEnabled()
+        : (bool) config('akvorado-flow.ot_security_enabled', false);
+    $akvShowFw = class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::class)
+        ? \LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::isFirewallReadinessEnabled()
+        : (bool) config('akvorado-flow.firewall_readiness_enabled', false);
     $akvNavItems = [
         ['key' => 'overview', 'route' => 'akvorado.overview', 'icon' => 'fa-globe', 'label' => 'Site Overview'],
         ['key' => 'global', 'route' => 'akvorado.global', 'icon' => 'fa-area-chart', 'label' => 'Top Talkers'],
@@ -8,9 +14,13 @@
         ['key' => 'dependencies', 'route' => 'akvorado.dependencies', 'icon' => 'fa-sitemap', 'label' => 'Dependencies'],
         ['key' => 'health', 'route' => 'akvorado.health', 'icon' => 'fa-heartbeat', 'label' => 'Exporter Health'],
         ['key' => 'exporters', 'route' => 'akvorado.exporters', 'icon' => 'fa-list-alt', 'label' => 'Exporters'],
-        ['key' => 'ot', 'route' => 'akvorado.ot', 'icon' => 'fa-shield', 'label' => 'OT Security', 'experimental' => true],
-        ['key' => 'firewall', 'route' => 'akvorado.firewall', 'icon' => 'fa-lock', 'label' => 'Firewall Readiness', 'experimental' => true],
     ];
+    if ($akvShowOt) {
+        $akvNavItems[] = ['key' => 'ot', 'route' => 'akvorado.ot', 'icon' => 'fa-shield', 'label' => 'OT Security', 'experimental' => true];
+    }
+    if ($akvShowFw) {
+        $akvNavItems[] = ['key' => 'firewall', 'route' => 'akvorado.firewall', 'icon' => 'fa-lock', 'label' => 'Firewall Readiness', 'experimental' => true];
+    }
     $akvCanAdmin = false;
     try {
         $akvCanAdmin = \Illuminate\Support\Facades\Gate::allows('plugin.admin');

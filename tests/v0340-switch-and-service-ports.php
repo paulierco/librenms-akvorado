@@ -307,7 +307,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
         str_contains($panelBlade, '<th>Switch port</th><th>Service port</th>')
         && str_contains($panelBlade, '<th>Source IP</th><th>Destination IP</th><th>Switch port</th><th>Protocol</th><th>Destination port</th>')
         && str_contains($panelBlade, 'akv-table akv-rank-table')
-        && str_contains($panelBlade, 'akv-table akv-peers-table')
+        && str_contains($panelBlade, 'akv-table akv-who-table')
         && str_contains($panelBlade, "hooks.port-badges', ['mode' => 'switch_list'")
         && substr_count($panelBlade, 'data-akv-chart="rankings"') === 1
         && str_contains($badgesBlade, 'akv-port-badge')

@@ -189,6 +189,85 @@ final class ExporterInventory
     }
 
     /**
+     * True only when a device is confirmed neither mapped nor known to Akvorado nor observed
+     * sending flows. Devices with unknown API status or unknown flow activity are NEVER
+     * classified as not configured so failures or silent verified exporters are never hidden.
+     *
+     * @param array<string,mixed> $exporter
+     */
+    public static function isNotConfigured(array $exporter): bool
+    {
+        if (! empty($exporter['confirmed'])) {
+            return false;
+        }
+        $status = (string) ($exporter['status'] ?? 'unknown');
+        $activity = (string) ($exporter['activity'] ?? 'unknown');
+        if ($status === 'known' || $status === 'unknown') {
+            return false;
+        }
+        if ($activity === 'observed' || $activity === 'unknown') {
+            return false;
+        }
+
+        return in_array($status, ['not_listed', 'unmapped'], true) && $activity === 'not_observed';
+    }
+
+    /**
+     * Filter and sort evaluated inventory rows while hiding "not configured" devices by default.
+     * Explicit search or `showUnconfigured=true` keeps them visible; unknown or confirmed/known
+     * silent devices are never hidden.
+     *
+     * @param list<array{device:object,exporter:array<string,mixed>}> $rows
+     * @return array{rows:list<array{device:object,exporter:array<string,mixed>}>,hiddenCount:int,unconfiguredCount:int,showingUnconfigured:bool}
+     */
+    public static function partitionRows(
+        array $rows,
+        bool $observedOnly,
+        string $sort,
+        bool $showUnconfigured = false,
+        bool $hasExplicitSearch = false
+    ): array {
+        $unconfiguredCount = 0;
+        foreach ($rows as $row) {
+            if (self::isNotConfigured($row['exporter'])) {
+                $unconfiguredCount++;
+            }
+        }
+
+        if ($observedOnly) {
+            $visible = self::filterAndSortRows($rows, true, $sort);
+
+            return [
+                'rows' => $visible,
+                'hiddenCount' => 0,
+                'unconfiguredCount' => $unconfiguredCount,
+                'showingUnconfigured' => false,
+            ];
+        }
+
+        if (! $showUnconfigured && ! $hasExplicitSearch) {
+            $filtered = array_values(array_filter(
+                $rows,
+                static fn (array $row): bool => ! self::isNotConfigured($row['exporter'])
+            ));
+
+            return [
+                'rows' => self::filterAndSortRows($filtered, false, $sort),
+                'hiddenCount' => $unconfiguredCount,
+                'unconfiguredCount' => $unconfiguredCount,
+                'showingUnconfigured' => false,
+            ];
+        }
+
+        return [
+            'rows' => self::filterAndSortRows($rows, false, $sort),
+            'hiddenCount' => 0,
+            'unconfiguredCount' => $unconfiguredCount,
+            'showingUnconfigured' => $showUnconfigured && ! $hasExplicitSearch && $unconfiguredCount > 0,
+        ];
+    }
+
+    /**
      * Filter and sort evaluated inventory rows across the full matched device set.
      *
      * @param list<array{device:object,exporter:array<string,mixed>}> $rows

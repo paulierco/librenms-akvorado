@@ -61,6 +61,63 @@ final class GlobalTrafficService
     }
 
     /**
+     * Summarize how many mapped authorized devices are actively sending flows,
+     * showing the Akvorado per-query limit warning only when more than MAX_EXPORTERS
+     * are sending, and explicitly stating when exporter activity could not be measured.
+     *
+     * @return array{subtitle:string,showLimitWarning:bool,limitWarning:?string,activityUnavailable:bool,activityNotice:?string}
+     */
+    public static function exporterScopeSummary(
+        int $totalMapped,
+        int $includedCount,
+        int $sendingCount,
+        bool $observedAvailable,
+        int $maxExporters = self::MAX_EXPORTERS
+    ): array {
+        if ($totalMapped <= 0) {
+            return [
+                'subtitle' => 'No mapped exporters',
+                'showLimitWarning' => false,
+                'limitWarning' => null,
+                'activityUnavailable' => false,
+                'activityNotice' => null,
+            ];
+        }
+
+        if (! $observedAvailable) {
+            $scopeText = $totalMapped > $includedCount
+                ? sprintf('%d of %d mapped devices', $includedCount, $totalMapped)
+                : sprintf('%d mapped %s', $totalMapped, $totalMapped === 1 ? 'device' : 'devices');
+
+            return [
+                'subtitle' => 'Exporter activity unavailable · scoped to '.$scopeText,
+                'showLimitWarning' => false,
+                'limitWarning' => null,
+                'activityUnavailable' => true,
+                'activityNotice' => 'Recent exporter activity could not be measured; unable to determine how many mapped devices are sending flows.',
+            ];
+        }
+
+        if ($sendingCount > $maxExporters) {
+            return [
+                'subtitle' => sprintf('%d of %d exporters sending flows (showing top %d)', $sendingCount, $totalMapped, $includedCount),
+                'showLimitWarning' => true,
+                'limitWarning' => sprintf('Showing the top %d of %d exporters sending flows (Akvorado per-query limit).', $includedCount, $sendingCount),
+                'activityUnavailable' => false,
+                'activityNotice' => null,
+            ];
+        }
+
+        return [
+            'subtitle' => sprintf('%d of %d %s sending flows', $sendingCount, $totalMapped, $totalMapped === 1 ? 'exporter' : 'exporters'),
+            'showLimitWarning' => false,
+            'limitWarning' => null,
+            'activityUnavailable' => false,
+            'activityNotice' => null,
+        ];
+    }
+
+    /**
      * Build the network-wide top talkers summary for the viewer's authorized exporters.
      *
      * @param array<string,string> $focus
@@ -117,6 +174,9 @@ final class GlobalTrafficService
                 'message' => 'No authorized LibreNMS devices currently have an Akvorado exporter mapping.',
                 'totalMapped' => 0,
                 'includedCount' => 0,
+                'sendingCount' => 0,
+                'observedAvailable' => true,
+                'exporterScope' => self::exporterScopeSummary(0, 0, 0, true),
                 'exporterMap' => [],
                 'rankings' => [],
                 'exporters' => [],
@@ -129,7 +189,19 @@ final class GlobalTrafficService
         }
 
         $observed = $this->inventory->observedAddresses();
+        $observedAvailable = ! empty($observed['ok']);
+        $observedAddresses = $observedAvailable ? ($observed['addresses'] ?? []) : [];
+        $sendingCount = 0;
+        if ($observedAvailable) {
+            foreach ($mapped as $canonical => $_meta) {
+                if (isset($observedAddresses[$canonical])) {
+                    $sendingCount++;
+                }
+            }
+        }
         $selected = self::selectExporters($mapped, $observed['rates'] ?? [], self::MAX_EXPORTERS);
+        $includedCount = count($selected);
+        $exporterScope = self::exporterScopeSummary($totalMapped, $includedCount, $sendingCount, $observedAvailable, self::MAX_EXPORTERS);
         $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
         $exporterMap = [];
         foreach ($selected as $entry) {
@@ -177,7 +249,10 @@ final class GlobalTrafficService
                 'empty' => false,
                 'message' => 'Could not reach Akvorado for network-wide traffic analytics.',
                 'totalMapped' => $totalMapped,
-                'includedCount' => count($selected),
+                'includedCount' => $includedCount,
+                'sendingCount' => $sendingCount,
+                'observedAvailable' => $observedAvailable,
+                'exporterScope' => $exporterScope,
                 'exporterMap' => $exporterMap,
                 'rankings' => [],
                 'exporters' => [],
@@ -196,7 +271,10 @@ final class GlobalTrafficService
                 'empty' => false,
                 'message' => 'Akvorado did not return data for this network-wide query.',
                 'totalMapped' => $totalMapped,
-                'includedCount' => count($selected),
+                'includedCount' => $includedCount,
+                'sendingCount' => $sendingCount,
+                'observedAvailable' => $observedAvailable,
+                'exporterScope' => $exporterScope,
                 'exporterMap' => $exporterMap,
                 'rankings' => [],
                 'exporters' => [],
@@ -242,14 +320,19 @@ final class GlobalTrafficService
         }
         $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer, $locationId);
 
+        $caveatCount = $observedAvailable ? min($sendingCount, $includedCount) : $includedCount;
+
         return [
             'ok' => true,
             'empty' => false,
             'message' => '',
             'totalMapped' => $totalMapped,
-            'includedCount' => count($selected),
-            'multiExporterCaveat' => count($selected) > 1
-                ? 'Multi-exporter totals sum observations across '.count($selected).' exporters; a flow crossing multiple exporting switches is counted at each hop.'
+            'includedCount' => $includedCount,
+            'sendingCount' => $sendingCount,
+            'observedAvailable' => $observedAvailable,
+            'exporterScope' => $exporterScope,
+            'multiExporterCaveat' => $caveatCount > 1
+                ? 'Multi-exporter totals sum observations across '.$caveatCount.($observedAvailable ? ' sending' : '').' exporters; a flow crossing multiple exporting switches is counted at each hop.'
                 : null,
             'exporterMap' => $exporterMap,
             'rankings' => $rankings,

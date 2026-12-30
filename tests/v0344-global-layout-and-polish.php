@@ -72,8 +72,8 @@ mustHold($byName['Site-A']['expected'] === 1 && $byName['Site-A']['active'] === 
 mustHold($byName['Site-B']['expected'] === 0 && $byName['Site-B']['silent'] === 0 && $byName['Site-B']['unconfigured'] === 1, 'Site-B with only unconfigured devices has 0 silent exporters');
 mustHold($byName['Site-C']['expected'] === 1 && $byName['Site-C']['silent'] === 1 && $byName['Site-C']['unconfigured'] === 0, 'Site-C with confirmed silent exporter reports 1 silent');
 
-// 4. Global Top Talkers excludes port 0 placeholder and renders Other without red/pink <code>.
+// 4. Global Top Talkers excludes port 0 placeholder and renders Other without red/pink <code> via shared host-cell.
 $globalBlade = (string) file_get_contents(__DIR__.'/../resources/views/global/index.blade.php');
-mustHold(str_contains($globalBlade, "\$lowLbl === '0'") && str_contains($globalBlade, 'strcasecmp($flow[\'source\'], \'Other\')'), 'global/index.blade.php filters port 0 and renders Other cleanly');
+mustHold(str_contains($globalBlade, "\$lowLbl === '0'") && str_contains($globalBlade, 'partials.host-cell'), 'global/index.blade.php filters port 0 and renders Other cleanly');
 
 echo "All v0.34.4 global layout & UI polish tests passed.\n";

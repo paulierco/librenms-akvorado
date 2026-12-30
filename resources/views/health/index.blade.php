@@ -3,14 +3,20 @@
 @section('content')
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
+    $hostCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::class;
     $counts = $health['counts'] ?? ['healthy' => 0, 'delayed' => 0, 'no_flows' => 0, 'idle' => 0, 'device_down' => 0, 'unknown' => 0];
     $eligible = max(1, (int) ($health['eligibleForScore'] ?? 0));
     $greenPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * $counts['healthy'] / $eligible, 2) : 0;
     $amberPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * $counts['delayed'] / $eligible, 2) : 0;
     $redPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * ($counts['no_flows'] + $counts['unknown']) / $eligible, 2) : 0;
+    $showUncfg = !empty($showUnconfigured);
+    $hiddenUncfg = isset($hiddenUnconfiguredCount) ? (int) $hiddenUnconfiguredCount : 0;
+    $showingUncfg = !empty($showingUnconfigured);
+    $totalUncfg = isset($unconfiguredCount) ? (int) $unconfiguredCount : (int) ($counts['not_configured'] ?? 0);
 
     $baseParams = array_filter([
         'status' => $statusFilter !== 'all' ? $statusFilter : null,
+        'show_unconfigured' => $showUncfg ? '1' : null,
         'location_id' => $locationId,
         'group_id' => $groupId,
         'os' => $os,
@@ -113,6 +119,7 @@
 
             <form method="GET" action="{{ route('akvorado.health') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin-bottom:14px">
                 <input type="hidden" name="status" value="{{ $statusFilter }}">
+                @if($showUncfg)<input type="hidden" name="show_unconfigured" value="1">@endif
                 <div class="btn-group btn-group-sm" role="group" aria-label="Filter by health status" style="flex-wrap:wrap">
                     @foreach([
                         'all' => 'All ('.$health['totalEvaluated'].')',
@@ -196,10 +203,13 @@
                 </thead>
                 <tbody>
                     @forelse($rows as $row)
+                        @php
+                            $expUrl = route('device.akvorado', ['device' => $row['device_id'], 'section' => 'diagnostics']);
+                            $expHost = $hostCell::describe((string) ($row['ip'] ?? ''), (string) ($row['hostname'] ?? ''), $expUrl);
+                        @endphp
                         <tr>
-                            <td>
-                                <a href="{{ route('device.akvorado', ['device' => $row['device_id'], 'section' => 'diagnostics']) }}"><strong>{{ $row['hostname'] }}</strong></a>
-                                <small class="text-muted"><code>{{ $row['ip'] }}</code></small>
+                            <td style="max-width:260px">
+                                @include('akvorado-flow::partials.host-cell', ['host' => $expHost])
                             </td>
                             <td><span class="akv-hlth-pill {{ $row['status'] }}">{{ $row['label'] }}</span></td>
                             <td style="white-space:nowrap;font-variant-numeric:tabular-nums">{{ $row['age_label'] }}</td>
@@ -218,10 +228,23 @@
                             <td class="text-muted">{{ $row['reason'] }}</td>
                         </tr>
                     @empty
-                        <tr><td colspan="8" class="text-muted">No mapped exporters match the current filter.</td></tr>
+                        <tr><td colspan="8" class="text-muted">{{ $hiddenUncfg > 0 ? 'No configured or active exporters match the current filter.' : 'No mapped exporters match the current filter.' }}</td></tr>
                     @endforelse
                 </tbody>
             </table></div>
+            @if($hiddenUncfg > 0)
+                <div class="akv-unconfigured-bar" data-akv-unconfigured-bar>
+                    <span>{{ $hiddenUncfg }} not configured</span>
+                    <span aria-hidden="true">·</span>
+                    <a href="{{ $hUrl(['show_unconfigured' => '1']) }}" data-akv-unconfigured-toggle>Show</a>
+                </div>
+            @elseif($showingUncfg && $totalUncfg > 0)
+                <div class="akv-unconfigured-bar" data-akv-unconfigured-bar>
+                    <span>{{ $totalUncfg }} not configured shown</span>
+                    <span aria-hidden="true">·</span>
+                    <a href="{{ $hUrl(['show_unconfigured' => null]) }}" data-akv-unconfigured-toggle>Hide</a>
+                </div>
+            @endif
         </div>
     </div>
 </div>

@@ -8,6 +8,9 @@
     $outsideConvs = $anomalies['outsideRankingConversations'] ?? [];
     $unverifiedConvs = $anomalies['unverifiedConversations'] ?? [];
     $newPorts = $anomalies['newPorts'] ?? [];
+    $hiddenHighPorts = (int) ($anomalies['hiddenHighPortCount'] ?? 0);
+    $totalHighPorts = (int) ($anomalies['totalHighPortCount'] ?? $hiddenHighPorts);
+    $showHighPorts = !empty($anomalies['showHighPorts']);
     $newCountries = $anomalies['newCountries'] ?? [];
     $newAsns = $anomalies['newAsns'] ?? [];
     $learningDays = (int) ($anomalies['learningDays'] ?? 7);
@@ -33,6 +36,23 @@
         }
     }
     $anomDrillUrl = static fn (array $extra = []): string => route('device.akvorado', ['device' => $device->device_id] + $extra + $drillWindow);
+    $anomBaseParams = array_filter([
+        'device' => $device->device_id,
+        'section' => 'anomalies',
+        'port' => !empty($data['selectedPort']) ? $data['selectedPort']->port_id : null,
+        'resolution' => $resolution,
+        'learning_days' => $learningDays,
+        'min_mbps' => $minMbps,
+        'z_threshold' => $zThreshold,
+        'at' => $refInput !== '' ? $refInput : null,
+    ], static fn ($v): bool => $v !== null && $v !== '');
+    $anomToggleUrl = static function (bool $showHigh) use ($anomBaseParams): string {
+        $q = $anomBaseParams;
+        if ($showHigh) {
+            $q['show_high_ports'] = '1';
+        }
+        return route('device.akvorado', $q);
+    };
 @endphp
 <div class="panel panel-default akv-anom">
     <style>
@@ -63,7 +83,9 @@
         .akv-anom a.akv-port-badge:hover { background:var(--akv-a-chip); border-color:var(--akv-a-link); text-decoration:none !important; }
         .akv-anom .akv-port-arrow, .akv-anom .akv-port-dir { color:var(--akv-a-muted); font-size:10px; font-weight:600; }
         .akv-anom .akv-port-more { display:inline-block; padding:0 4px; border-radius:3px; background:var(--akv-a-meter); color:var(--akv-a-muted); font-size:10px; font-weight:600; cursor:help; }
+        .akv-anom-svg { width:100%; height:auto; display:block; }
         @media (max-width:990px) { .akv-anom-card { grid-column:span 12; } }
+        @media (max-width:650px) { .akv-anom-svg { min-width:560px; } }
     </style>
     <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
@@ -96,6 +118,9 @@
             <input type="hidden" name="section" value="anomalies">
             @if(!empty($data['selectedPort']))
                 <input type="hidden" name="port" value="{{ $data['selectedPort']->port_id }}">
+            @endif
+            @if($showHighPorts)
+                <input type="hidden" name="show_high_ports" value="1">
             @endif
             <div class="form-group">
                 <label for="akv-anom-res" style="display:block;font-size:11px">Resolution</label>
@@ -152,45 +177,33 @@
                 </div>
                 @if(count($series) >= 2)
                     @php
-                        $W = 920; $H = 230; $padL = 74; $padR = 18; $padT = 16; $padB = 34;
-                        $plotW = $W - $padL - $padR;
-                        $plotH = $H - $padT - $padB;
-                        $maxY = 1.0;
-                        foreach ($series as $pt) {
-                            $maxY = max($maxY, (float) $pt['observed'], (float) $pt['expected'], (float) $pt['p95']);
-                        }
-                        $maxY *= 1.12;
-                        $n = count($series);
-                        $expPts = [];
-                        $obsPts = [];
-                        $p95Pts = [];
-                        foreach ($series as $i => $pt) {
-                            $x = round($padL + ($plotW * $i / max(1, $n - 1)), 1);
-                            $yExp = round($padT + $plotH * (1 - ((float) $pt['expected']) / $maxY), 1);
-                            $yObs = round($padT + $plotH * (1 - ((float) $pt['observed']) / $maxY), 1);
-                            $yP95 = round($padT + $plotH * (1 - ((float) $pt['p95']) / $maxY), 1);
-                            $expPts[] = $x.','.$yExp;
-                            $obsPts[] = $x.','.$yObs;
-                            $p95Pts[] = $x.','.$yP95;
-                        }
+                        $chart = $anomSvc::chartGeometry($series);
+                        $n = count($chart['points']);
                     @endphp
                     <div style="width:100%;overflow-x:auto">
-                        <svg viewBox="0 0 {{ $W }} {{ $H }}" width="100%" height="{{ $H }}" style="min-width:600px;display:block" role="img" aria-label="Expected baseline versus observed traffic">
+                        <svg class="akv-anom-svg" viewBox="0 0 {{ $chart['width'] }} {{ $chart['height'] }}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Expected baseline versus observed traffic">
                             @foreach([0, 0.25, 0.5, 0.75, 1.0] as $frac)
-                                @php $gy = round($padT + $plotH * (1 - $frac), 1); @endphp
-                                <line x1="{{ $padL }}" y1="{{ $gy }}" x2="{{ $W - $padR }}" y2="{{ $gy }}" stroke="var(--akv-a-grid)" stroke-dasharray="3,3" />
-                                <text x="{{ $padL - 8 }}" y="{{ $gy + 4 }}" text-anchor="end" font-size="10" fill="var(--akv-a-muted)">{{ $fmt::bitrate($maxY * $frac) }}</text>
+                                @php $gy = round($chart['padT'] + $chart['plotH'] * (1 - $frac), 1); @endphp
+                                <line x1="{{ $chart['padL'] }}" y1="{{ $gy }}" x2="{{ $chart['width'] - $chart['padR'] }}" y2="{{ $gy }}" stroke="var(--akv-a-grid)" stroke-dasharray="3,3" />
+                                <text x="{{ $chart['padL'] - 8 }}" y="{{ $gy + 4 }}" text-anchor="end" font-size="11" fill="var(--akv-a-muted)">{{ $fmt::bitrate($chart['maxY'] * $frac) }}</text>
                             @endforeach
-                            <polyline fill="none" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4,4" points="{{ implode(' ', $p95Pts) }}" />
-                            <polyline fill="none" stroke="#2563eb" stroke-width="2" points="{{ implode(' ', $expPts) }}" />
-                            <polyline fill="none" stroke="#16a34a" stroke-width="2.2" points="{{ implode(' ', $obsPts) }}" />
-                            @foreach($series as $i => $pt)
+                            <polyline fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,4" points="{{ $chart['p95Points'] }}" />
+                            <polyline fill="none" stroke="#2563eb" stroke-width="2.2" points="{{ $chart['expPoints'] }}" />
+                            <polyline fill="none" stroke="#16a34a" stroke-width="2.4" points="{{ $chart['obsPoints'] }}" />
+                            @foreach($chart['points'] as $cp)
                                 @php
-                                    $x = round($padL + ($plotW * $i / max(1, $n - 1)), 1);
-                                    $yExp = round($padT + $plotH * (1 - ((float) $pt['expected']) / $maxY), 1);
-                                    $yObs = round($padT + $plotH * (1 - ((float) $pt['observed']) / $maxY), 1);
+                                    $i = $cp['i'];
+                                    $pt = $cp['pt'];
+                                    $x = $cp['x'];
+                                    $yExp = $cp['yExp'];
+                                    $yObs = $cp['yObs'];
                                 @endphp
-                                <circle cx="{{ $x }}" cy="{{ $yExp }}" r="2.5" fill="#2563eb"><title>{{ $pt['full_label'] }} · Expected: {{ $fmt::bitrate((float) $pt['expected']) }}</title></circle>
+                                <circle cx="{{ $x }}" cy="{{ $yExp }}" r="2.8" fill="#2563eb"><title>{{ $pt['full_label'] }} · Expected: {{ $fmt::bitrate((float) $pt['expected']) }}</title></circle>
+                                @if(!empty($cp['p95Clipped']))
+                                    <polygon points="{{ $x }},{{ $chart['padT'] - 8 }} {{ $x - 5 }},{{ $chart['padT'] + 2 }} {{ $x + 5 }},{{ $chart['padT'] + 2 }}" fill="#d97706" stroke="#fff" stroke-width="1">
+                                        <title>{{ $pt['full_label'] }} · Baseline P95 clipped: {{ $fmt::bitrate((float) $cp['p95']) }} (exceeds chart scale {{ $fmt::bitrate($chart['maxY']) }})</title>
+                                    </polygon>
+                                @endif
                                 @if($pt['anomalous'])
                                     <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'start' => $pt['ts'], 'end' => $pt['ts'] + $stepSec] + (!empty($data['selectedPort']) ? ['port' => $data['selectedPort']->port_id] : [])) }}">
                                         <circle cx="{{ $x }}" cy="{{ $yObs }}" r="5.5" fill="#dc2626" stroke="#fff" stroke-width="1.5">
@@ -198,10 +211,10 @@
                                         </circle>
                                     </a>
                                 @else
-                                    <circle cx="{{ $x }}" cy="{{ $yObs }}" r="2.8" fill="#16a34a"><title>{{ $pt['full_label'] }} · Observed: {{ $fmt::bitrate((float) $pt['observed']) }}</title></circle>
+                                    <circle cx="{{ $x }}" cy="{{ $yObs }}" r="3" fill="#16a34a"><title>{{ $pt['full_label'] }} · Observed: {{ $fmt::bitrate((float) $pt['observed']) }}</title></circle>
                                 @endif
                                 @if($i % max(1, (int) ceil($n / 8)) === 0 || $i === $n - 1)
-                                    <text x="{{ $x }}" y="{{ $H - 10 }}" text-anchor="middle" font-size="10" fill="var(--akv-a-muted)">{{ $pt['label'] }}</text>
+                                    <text x="{{ $x }}" y="{{ $chart['height'] - 10 }}" text-anchor="middle" font-size="11" fill="var(--akv-a-muted)">{{ $pt['label'] }}</text>
                                 @endif
                             @endforeach
                         </svg>
@@ -210,6 +223,9 @@
                         <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#2563eb;margin-right:4px"></span>Expected baseline (median)</span>
                         <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#16a34a;margin-right:4px"></span>Observed traffic</span>
                         <span><span style="display:inline-block;width:12px;border-top:2px dashed #94a3b8;vertical-align:middle;margin-right:4px"></span>Baseline P95</span>
+                        @if($chart['clippedP95Count'] > 0)
+                            <span><span style="color:#d97706;margin-right:3px" aria-hidden="true">▲</span>Clipped P95 (hover for real value)</span>
+                        @endif
                         <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#dc2626;margin-right:4px"></span>Anomalous hour (click to inspect)</span>
                     </div>
                 @else
@@ -367,6 +383,19 @@
                         </table></div>
                     @else
                         <p class="text-muted" style="font-size:12px">No unexpected destination ports detected above the noise floor.</p>
+                    @endif
+                    @if($hiddenHighPorts > 0)
+                        <div class="akv-unconfigured-bar" style="margin-top:10px">
+                            <span>{{ $hiddenHighPorts }} high {{ $hiddenHighPorts === 1 ? 'port' : 'ports' }} hidden</span>
+                            <span aria-hidden="true">·</span>
+                            <a href="{{ $anomToggleUrl(true) }}">Show</a>
+                        </div>
+                    @elseif($showHighPorts && $totalHighPorts > 0)
+                        <div class="akv-unconfigured-bar" style="margin-top:10px">
+                            <span>{{ $totalHighPorts }} high {{ $totalHighPorts === 1 ? 'port' : 'ports' }} shown</span>
+                            <span aria-hidden="true">·</span>
+                            <a href="{{ $anomToggleUrl(false) }}">Hide</a>
+                        </div>
                     @endif
                 </div>
 

@@ -22,6 +22,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\IpInvestigatorService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LagAnalysisService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\OtSecurityService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PathInvestigationService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortVisibility;
 use LibreNMS\Plugins\AkvoradoFlow\Services\SpikeInvestigationService;
@@ -230,8 +231,9 @@ final class AkvoradoApiV1Controller
         $refEnd = AnomalyDetectionService::parseReferenceTime($request->query('at'));
         $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true)
             && Gate::allows('plugin.admin');
+        $showHighPorts = in_array((string) $request->query('show_high_ports', ''), ['1', 'true', 'yes'], true);
 
-        $data = $service->forDevice($device, $port, $days, $minMbps, $z, $resolution, $refEnd, $forceRefresh);
+        $data = $service->forDevice($device, $port, $days, $minMbps, $z, $resolution, $refEnd, $forceRefresh, $showHighPorts);
 
         return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
     }
@@ -328,6 +330,7 @@ final class AkvoradoApiV1Controller
     public function otSecurity(Request $request, OtSecurityService $service): JsonResponse
     {
         $this->guardEnabled();
+        abort_unless(PluginSettings::isOtSecurityEnabled(), 404);
         $scope = $this->parseScope($request);
         $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
 

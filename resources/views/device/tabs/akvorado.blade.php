@@ -103,11 +103,23 @@
                                 @if($qos === null)
                                     <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort?->port_id, 'section' => 'qos'] + $windowParams) }}"><i class="fa fa-sliders fa-fw"></i> QoS / DSCP</a>
                                 @endif
-                                @if(config('akvorado-flow.inventory_enabled', true))
+                                @php
+                                    $akvTabShowOt = class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::class)
+                                        ? \LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::isOtSecurityEnabled()
+                                        : (bool) config('akvorado-flow.ot_security_enabled', false);
+                                    $akvTabShowFw = class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::class)
+                                        ? \LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings::isFirewallReadinessEnabled()
+                                        : (bool) config('akvorado-flow.firewall_readiness_enabled', false);
+                                @endphp
+                                @if(config('akvorado-flow.inventory_enabled', true) && ($akvTabShowOt || $akvTabShowFw))
                                     <div class="akv-nav-sep"></div>
                                     <div class="akv-nav-label">Site / Fleet views</div>
-                                    <a href="{{ route('akvorado.ot', $siteFleetParams['ot']) }}" title="Open OT Security ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-shield fa-fw"></i> OT Security <span class="akv-subnav-exp">Exp</span></a>
-                                    <a href="{{ route('akvorado.firewall', $siteFleetParams['firewall']) }}" title="Open Firewall Readiness ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-lock fa-fw"></i> Firewall Readiness <span class="akv-subnav-exp">Exp</span></a>
+                                    @if($akvTabShowOt)
+                                        <a href="{{ route('akvorado.ot', $siteFleetParams['ot']) }}" title="Open OT Security ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-shield fa-fw"></i> OT Security <span class="akv-subnav-exp">Exp</span></a>
+                                    @endif
+                                    @if($akvTabShowFw)
+                                        <a href="{{ route('akvorado.firewall', $siteFleetParams['firewall']) }}" title="Open Firewall Readiness ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-lock fa-fw"></i> Firewall Readiness <span class="akv-subnav-exp">Exp</span></a>
+                                    @endif
                                 @endif
                             </div>
                         </details>
