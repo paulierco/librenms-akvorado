@@ -29,10 +29,10 @@
         @media print { .akv-fw-noprint, nav, .navbar, footer { display:none !important; } }
     </style>
 
-    <div class="panel panel-default" style="margin-top:12px">
+    <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
-                <strong>Firewall Migration Readiness Report</strong>
+                <strong>Akvorado — Firewall Migration Readiness Report</strong>
                 <span class="akv-badge-exp" title="Experimental evidence report — capped per time slice and based on sampled flows; verify manually before enforcing deny-all firewall policies">Experimental</span>
                 <small class="text-muted"> · Palo Alto / FortiGate policy evidence review</small>
             </div>

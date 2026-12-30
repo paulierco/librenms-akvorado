@@ -154,7 +154,7 @@ final class GlobalTrafficService
                 $requests = [
                     'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, 15, $focus, $limitType)],
                     'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', 15, $focus, $limitType)],
-                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', 12, $focus, $limitType)],
+                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', 15, $focus, $limitType)],
                     'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, 20, $focus, $limitType)],
                 ];
                 $responses = $this->client->postPool($requests);
@@ -209,7 +209,17 @@ final class GlobalTrafficService
         $exporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], 'l3bps', 15, 'ExporterAddress') : [];
         if ($raw['exporters'] === null) { $partial[] = 'exporters'; }
 
-        $ports = $raw['ports'] !== null ? FlowFormatter::rankings($raw['ports'], 'l3bps', 12, 'DstPort') : [];
+        $ports = $raw['ports'] !== null ? FlowFormatter::rankings($raw['ports'], 'l3bps', 15, 'DstPort') : [];
+        $ports = array_slice(array_values(array_filter(
+            $ports,
+            static function (array $row): bool {
+                $rawLabel = strtolower(trim((string) ($row['label'] ?? '')));
+                if ($rawLabel === '' || $rawLabel === 'other' || $rawLabel === '0') {
+                    return false;
+                }
+                return FlowFormatter::normalizePort($row['label'] ?? null) !== '0';
+            }
+        )), 0, 12);
         if ($raw['ports'] === null) { $partial[] = 'destination ports'; }
 
         $conversations = $raw['conversations'] !== null ? FlowFormatter::conversations($raw['conversations'], 20) : [];

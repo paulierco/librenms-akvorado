@@ -34,7 +34,7 @@
     $periodPresets = [15 => '15m', 60 => '1h', 360 => '6h', 1440 => '24h', 10080 => '7d'];
     $newPeers = is_array($result['newPeers'] ?? null) ? $result['newPeers'] : [];
 @endphp
-<div class="container-fluid akv-page akv-inv" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-inv">
     @include('akvorado-flow::partials.subnav', ['active' => 'investigator'])
     <style>
         .akv-inv { --akv-i-border:rgba(128,128,128,.25); --akv-i-muted:#6c757d; --akv-i-bar:#2b7de9; --akv-i-bar-bg:rgba(43,125,233,.12); --akv-i-chip-bg:rgba(43,125,233,.10); --akv-i-chip-ink:#1a5fb4; --akv-i-stripe:rgba(128,128,128,.045); --akv-i-hover:rgba(43,125,233,.075); --akv-i-rule:rgba(128,128,128,.16); --akv-i-hero:rgba(43,125,233,.055); --akv-i-node:#f3f4f6; --akv-i-node-stroke:rgba(128,128,128,.35); --akv-i-target-fill:rgba(16,128,100,.10); --akv-i-target-stroke:#108064; --akv-i-ink:#1f2937; }
@@ -83,15 +83,12 @@
                 @if($result && ($result['includedCount'] ?? 0) > 0)
                     <small class="text-muted" style="margin-left:8px">
                         Scoped to {{ $result['includedCount'] }}@if(($result['totalMapped'] ?? 0) > $result['includedCount']) of {{ $result['totalMapped'] }}@endif authorized exporter{{ $result['includedCount'] === 1 ? '' : 's' }}
-                        @if(!empty($result['generatedAt'])) · {{ $result['generatedAt'] }} @endif
                     </small>
                 @endif
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
-                <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Top talkers</a>
-                <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
-            </div>
+            @if(!empty($result['generatedAt']))
+                <small class="text-muted">Updated {{ $result['generatedAt'] }}</small>
+            @endif
         </div>
         <div class="panel-body">
             <form method="GET" action="{{ route('akvorado.investigator') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
@@ -99,8 +96,8 @@
                 <div class="form-group">
                     <label for="akv-inv-target" style="display:block;font-size:11px">IP address, CIDR, or MAC</label>
                     <input id="akv-inv-target" name="target" maxlength="64" value="{{ $rawTarget }}"
-                           placeholder="e.g. 10.65.20.45, 10.65.20.0/24, or 00:11:22:33:44:55"
-                           class="form-control input-sm" style="width:290px" required />
+                           placeholder="10.65.20.45, 10.65.20.0/24, or 00:11:22:33:44:55"
+                           class="form-control input-sm" style="width:330px;max-width:100%" required />
                 </div>
                 <div class="form-group">
                     <label style="display:block;font-size:11px">Time range</label>

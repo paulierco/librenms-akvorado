@@ -10,27 +10,23 @@
         return (bool) ($effective[$key] ?? $fallback);
     };
 @endphp
-<div class="container-fluid" style="max-width:1040px;margin:18px auto">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
-        <div>
-            <h3 style="margin:0">Akvorado Flow — Plugin Settings</h3>
-            <p class="text-muted" style="margin:4px 0 0">
-                Settings saved here are stored in the LibreNMS database and override <code>.env</code> values immediately (no <code>config:clear</code> needed).
+<div class="container-fluid akv-page">
+    @include('akvorado-flow::partials.subnav', ['active' => 'settings'])
+    <div class="panel panel-default">
+        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <div>
+                <strong>Akvorado — Plugin Settings</strong>
+                <small class="text-muted"> · Saved in LibreNMS database and override <code>.env</code> immediately (no <code>config:clear</code> needed)</small>
+            </div>
+            <div>
                 @if(!empty($hasStoredOverrides))
                     <span class="label label-info">UI overrides active</span>
                 @else
                     <span class="label label-default">Using .env defaults</span>
                 @endif
-            </p>
+            </div>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-            @if(!empty($effective['url']))
-                <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-sm"><i class="fa fa-area-chart"></i> Top Talkers</a>
-                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-sm"><i class="fa fa-search"></i> IP Investigator</a>
-                <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-sm"><i class="fa fa-list-alt"></i> Exporter Inventory</a>
-            @endif
-        </div>
-    </div>
+        <div class="panel-body">
 
     @if(session('akv_settings_saved'))
         <div class="alert alert-success">{{ session('akv_settings_saved') }}</div>
@@ -304,6 +300,8 @@
             @csrf
         </form>
     @endif
+        </div>
+    </div>
 </div>
 
 <script>

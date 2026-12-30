@@ -19,7 +19,7 @@
         return route('akvorado.path', $q);
     };
 @endphp
-<div class="container-fluid akv-page akv-pth" style="max-width:1280px;margin:18px auto">
+<div class="container-fluid akv-page akv-pth">
     @include('akvorado-flow::partials.subnav', ['active' => 'path'])
     <style>
         .akv-pth { --akv-p-border:rgba(128,128,128,.25); --akv-p-muted:#6c757d; --akv-p-ep-bg:rgba(128,128,128,.09); --akv-p-hop-bg:rgba(14,165,164,.10); --akv-p-hop-border:#0ea5a4; --akv-p-inf-bg:rgba(128,128,128,.07); --akv-p-inf-border:rgba(128,128,128,.45); --akv-p-stripe:rgba(128,128,128,.045); --akv-p-rule:rgba(128,128,128,.16); }
@@ -46,15 +46,10 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Akvorado — Network Traffic Path Investigator</strong>
-                @if(!empty($result['generatedAt']))
-                    <small class="text-muted" style="margin-left:8px">{{ $result['generatedAt'] }}</small>
-                @endif
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
-                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
-                <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Top talkers</a>
-            </div>
+            @if(!empty($result['generatedAt']))
+                <small class="text-muted">Updated {{ $result['generatedAt'] }}</small>
+            @endif
         </div>
         <div class="panel-body">
             <form method="GET" action="{{ route('akvorado.path') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">

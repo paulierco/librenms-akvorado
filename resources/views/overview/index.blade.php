@@ -29,7 +29,7 @@
     $deltaClass = $delta === null ? 'text-muted' : ($delta >= 0 ? 'akv-ov-up' : 'akv-ov-down');
     $groupLabel = $groupByOptions[$groupBy] ?? ucfirst($groupBy);
 @endphp
-<div class="container-fluid akv-page akv-ov" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-ov">
     @include('akvorado-flow::partials.subnav', ['active' => 'overview'])
     <style>
         .akv-ov { --akv-o-border:rgba(128,128,128,.25); --akv-o-muted:#6c757d; --akv-o-bar:#0ea5a4; --akv-o-bar-bg:rgba(14,165,164,.14); --akv-o-stripe:rgba(128,128,128,.045); --akv-o-hover:rgba(14,165,164,.08); --akv-o-rule:rgba(128,128,128,.16); }
@@ -61,14 +61,8 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Akvorado — Network Traffic Overview (Site &amp; Regional)</strong>
-                <small class="text-muted" style="margin-left:8px">{{ $overview['generatedAt'] }}</small>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <a href="{{ route('akvorado.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> Exporter health</a>
-                <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Top talkers</a>
-                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
-                <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
-            </div>
+            <small class="text-muted">Updated {{ $overview['generatedAt'] }}</small>
         </div>
         <div class="panel-body">
             @if($boundary !== 'external' && (int) ($overview['activeExporters'] ?? 0) > 1)
@@ -167,16 +161,24 @@
                         @endif
                     </div>
                 </div>
+                @php
+                    $expectedExp = (int) ($overview['expectedExporters'] ?? $overview['totalMapped'] ?? 0);
+                    $notCfgExp = (int) ($overview['notConfiguredExporters'] ?? 0);
+                @endphp
                 <div class="akv-ov-kpi">
                     <div class="akv-ov-kpi-label">Active exporters</div>
-                    <div class="akv-ov-kpi-val">{{ $overview['activeExporters'] }} / {{ $overview['totalMapped'] }}</div>
+                    <div class="akv-ov-kpi-val">{{ $overview['activeExporters'] }} / {{ $expectedExp }}</div>
                     <div class="akv-ov-kpi-sub">
                         @if($overview['silentExporters'] > 0)
-                            <a class="akv-ov-warn" href="{{ route('akvorado.exporters', array_filter(['location_id' => $locationId, 'group_id' => $groupId, 'os' => $os, 'role' => $role])) }}">
+                            <a class="akv-ov-warn" href="{{ route('akvorado.health', array_filter(['status' => 'no_flows', 'location_id' => $locationId, 'group_id' => $groupId, 'os' => $os, 'role' => $role])) }}">
                                 {{ $overview['silentExporters'] }} require investigation →
                             </a>
-                        @elseif($overview['totalMapped'] > 0)
-                            <span class="akv-ov-up">All mapped exporters sending</span>
+                            @if($notCfgExp > 0)<span class="text-muted"> · {{ $notCfgExp }} not configured</span>@endif
+                        @elseif($expectedExp > 0)
+                            <span class="akv-ov-up">All expected exporters sending</span>
+                            @if($notCfgExp > 0)<span class="text-muted"> · {{ $notCfgExp }} not configured</span>@endif
+                        @elseif($notCfgExp > 0)
+                            <span class="text-muted">{{ $notCfgExp }} devices not configured to export</span>
                         @else
                             No mapped exporters in scope
                         @endif
@@ -237,10 +239,18 @@
                             </span>
                             <div class="akv-ov-bar"><span style="width:{{ $row['bps'] > 0 ? max(1.5, min(100, 100 * ((float) $row['bps']) / $maxBps)) : 0 }}%"></span></div>
                             <span class="akv-ov-val">{{ $fmt::bitrate((float) $row['bps']) }}</span>
+                            @php
+                                $rowExpected = (int) ($row['expected'] ?? $row['mapped']);
+                                $rowUncfg = (int) ($row['unconfigured'] ?? 0);
+                            @endphp
                             <span class="akv-ov-meta">
-                                {{ $row['active'] }}/{{ $row['mapped'] }} active
-                                @if($row['silent'] > 0)
-                                    · <span class="akv-ov-warn">{{ $row['silent'] }} silent</span>
+                                @if($rowExpected > 0)
+                                    {{ $row['active'] }}/{{ $rowExpected }} active
+                                    @if($row['silent'] > 0)
+                                        · <span class="akv-ov-warn">{{ $row['silent'] }} silent</span>
+                                    @endif
+                                @else
+                                    {{ $rowUncfg > 0 ? $rowUncfg : $row['mapped'] }} not configured
                                 @endif
                             </span>
                         </div>

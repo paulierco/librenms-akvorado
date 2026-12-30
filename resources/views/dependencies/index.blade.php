@@ -24,7 +24,7 @@
         @media (max-width:768px) { .akv-dep-kpis { grid-template-columns:1fr; } }
     </style>
 
-    <div class="panel panel-default" style="margin-top:12px">
+    <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Akvorado — Application Dependency Mapping</strong>
@@ -38,7 +38,7 @@
             <form method="GET" action="{{ route('akvorado.dependencies') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
                 <div class="form-group">
                     <label for="akv-dep-target" style="display:block;font-size:11px">Source IP, CIDR subnet, or LibreNMS device</label>
-                    <input id="akv-dep-target" type="text" name="target" value="{{ $rawTarget }}" class="form-control input-sm" style="min-width:260px" placeholder="e.g. 10.65.20.45, 10.65.20.0/24, or PLC-01">
+                    <input id="akv-dep-target" type="text" name="target" value="{{ $rawTarget }}" class="form-control input-sm" style="width:315px;max-width:100%" placeholder="e.g. 10.65.20.45, 10.65.20.0/24, or PLC-01">
                 </div>
                 <div class="form-group">
                     <label for="akv-dep-recent" style="display:block;font-size:11px">Recent window</label>

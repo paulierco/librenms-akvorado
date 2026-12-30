@@ -25,7 +25,7 @@
     };
     $matrix = $ot['matrix'] ?? ['zoneOrder' => [], 'cells' => [], 'violations' => [], 'otInternetAlerts' => [], 'remoteAccessAlerts' => []];
 @endphp
-<div class="container-fluid akv-page akv-ot" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-ot">
     @include('akvorado-flow::partials.subnav', ['active' => 'ot'])
     <style>
         .akv-ot { --akv-ot-border:rgba(128,128,128,.25); --akv-ot-muted:#6c757d; --akv-ot-stripe:rgba(128,128,128,.045); --akv-ot-rule:rgba(128,128,128,.16); --akv-ot-none:#e5e7eb; --akv-ot-none-ink:#6b7280; }
@@ -65,15 +65,10 @@
             <div>
                 <strong>Akvorado — OT Security Dashboard</strong>
                 <span class="akv-badge-exp" title="Experimental heuristic evaluated over sampled top-N flow groups — not a complete firewall/IDS audit">Experimental</span>
-                @if(!empty($ot['generatedAt']))
-                    <small class="text-muted" style="margin-left:8px">{{ $ot['generatedAt'] }}</small>
-                @endif
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
-                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
-                <a href="{{ route('akvorado.health') }}" class="btn btn-default btn-xs"><i class="fa fa-heartbeat"></i> Exporter health</a>
-            </div>
+            @if(!empty($ot['generatedAt']))
+                <small class="text-muted">Updated {{ $ot['generatedAt'] }}</small>
+            @endif
         </div>
         <div class="panel-body">
             <form method="GET" action="{{ route('akvorado.ot') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">

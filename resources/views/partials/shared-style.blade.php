@@ -1,4 +1,14 @@
 <style data-akv-shared-style>
+    html:has(.akv-page) { scrollbar-gutter: stable; }
+    .akv-page {
+        width: 100%;
+        max-width: 100%;
+        margin: 10px 0 24px;
+        padding-left: 15px;
+        padding-right: 15px;
+        box-sizing: border-box;
+    }
+    .akv-page > .panel { margin-top: 0; }
     .akv-page, [data-akv-device-tab] {
         --akv-border: rgba(128, 128, 128, .24);
         --akv-muted: #6c757d;
@@ -19,15 +29,15 @@
         --akv-accent: #58a6ff;
     }
     .akv-subnav {
-        display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
-        margin: 10px 0 12px; padding: 6px 10px;
+        display: flex; flex-wrap: wrap; align-items: center; gap: 3px;
+        margin: 0 0 12px; padding: 6px 10px;
         border: 1px solid var(--akv-border); border-radius: 6px;
         background: var(--akv-stripe);
     }
     .akv-subnav-link {
         display: inline-flex; align-items: center; gap: 5px;
-        padding: 4px 9px; border-radius: 4px; font-size: 12px; font-weight: 500;
-        color: inherit; text-decoration: none !important;
+        padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 500;
+        color: inherit; text-decoration: none !important; white-space: nowrap;
         border: 1px solid transparent;
     }
     .akv-subnav-link:hover { background: var(--akv-hover); border-color: var(--akv-border); }

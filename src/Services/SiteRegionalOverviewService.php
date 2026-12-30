@@ -80,14 +80,15 @@ final class SiteRegionalOverviewService
      *     os:string,
      *     role:string,
      *     active:bool,
+     *     expected?:bool,
      *     rate_bps:float
      * }> $rows
-     * @return list<array{key:string,label:string,filterParam:?string,filterValue:?string,mapped:int,active:int,silent:int,bps:float}>
+     * @return list<array{key:string,label:string,filterParam:?string,filterValue:?string,mapped:int,expected:int,active:int,silent:int,unconfigured:int,bps:float}>
      */
     public static function aggregateLibreNmsGroups(array $rows, string $groupBy): array
     {
         $buckets = [];
-        $add = static function (string $key, string $label, ?string $param, ?string $val, bool $active, float $bps) use (&$buckets): void {
+        $add = static function (string $key, string $label, ?string $param, ?string $val, bool $active, bool $expected, float $bps) use (&$buckets): void {
             if (! isset($buckets[$key])) {
                 $buckets[$key] = [
                     'key' => $key,
@@ -95,42 +96,49 @@ final class SiteRegionalOverviewService
                     'filterParam' => $param,
                     'filterValue' => $val,
                     'mapped' => 0,
+                    'expected' => 0,
                     'active' => 0,
                     'silent' => 0,
+                    'unconfigured' => 0,
                     'bps' => 0.0,
                 ];
             }
             $buckets[$key]['mapped']++;
             if ($active) {
+                $buckets[$key]['expected']++;
                 $buckets[$key]['active']++;
-            } else {
+            } elseif ($expected) {
+                $buckets[$key]['expected']++;
                 $buckets[$key]['silent']++;
+            } else {
+                $buckets[$key]['unconfigured']++;
             }
             $buckets[$key]['bps'] += max(0.0, $bps);
         };
 
         foreach ($rows as $row) {
             $active = (bool) $row['active'];
+            $expected = array_key_exists('expected', $row) ? (bool) $row['expected'] : true;
             $bps = (float) $row['rate_bps'];
             switch ($groupBy) {
                 case 'group':
                     $groups = $row['groups'] ?? [];
                     if ($groups === []) {
-                        $add('__none', 'Ungrouped', null, null, $active, $bps);
+                        $add('__none', 'Ungrouped', null, null, $active, $expected, $bps);
                     } else {
                         foreach ($groups as $g) {
-                            $add('g:'.$g['id'], $g['name'], 'group_id', (string) $g['id'], $active, $bps);
+                            $add('g:'.$g['id'], $g['name'], 'group_id', (string) $g['id'], $active, $expected, $bps);
                         }
                     }
                     break;
                 case 'os':
                     $os = trim((string) ($row['os'] ?? ''));
-                    $add($os !== '' ? 'os:'.$os : '__unknown', $os !== '' ? $os : 'Unknown OS', $os !== '' ? 'os' : null, $os !== '' ? $os : null, $active, $bps);
+                    $add($os !== '' ? 'os:'.$os : '__unknown', $os !== '' ? $os : 'Unknown OS', $os !== '' ? 'os' : null, $os !== '' ? $os : null, $active, $expected, $bps);
                     break;
                 case 'role':
                     $role = trim((string) ($row['role'] ?? ''));
                     $label = $role !== '' ? ucfirst(str_replace(['_', '-'], ' ', $role)) : 'Unclassified';
-                    $add($role !== '' ? 'role:'.$role : '__unknown', $label, $role !== '' ? 'role' : null, $role !== '' ? $role : null, $active, $bps);
+                    $add($role !== '' ? 'role:'.$role : '__unknown', $label, $role !== '' ? 'role' : null, $role !== '' ? $role : null, $active, $expected, $bps);
                     break;
                 case 'location':
                 default:
@@ -142,6 +150,7 @@ final class SiteRegionalOverviewService
                         $locId !== null ? 'location_id' : null,
                         $locId !== null ? (string) $locId : null,
                         $active,
+                        $expected,
                         $bps
                     );
                     break;
@@ -150,7 +159,10 @@ final class SiteRegionalOverviewService
 
         $list = array_values($buckets);
         usort($list, static function (array $a, array $b): int {
-            return ($b['bps'] <=> $a['bps']) ?: ($b['mapped'] <=> $a['mapped']) ?: strcasecmp($a['label'], $b['label']);
+            return ($b['bps'] <=> $a['bps'])
+                ?: ($b['expected'] <=> $a['expected'])
+                ?: ($b['mapped'] <=> $a['mapped'])
+                ?: strcasecmp($a['label'], $b['label']);
         });
 
         return $list;
@@ -203,11 +215,14 @@ final class SiteRegionalOverviewService
         $observed = $this->inventory->observedAddresses();
         $observedRates = $observed['rates'] ?? [];
         $observedSet = $observed['addresses'] ?? [];
+        $known = $this->inventory->known();
+        $knownSet = $known['addresses'] ?? [];
 
         $mappedByCanonical = [];
         $exporterRows = [];
         $activeCount = 0;
         $silentCount = 0;
+        $notConfiguredCount = 0;
         $probeSumBps = 0.0;
 
         foreach ($devices as $device) {
@@ -224,12 +239,15 @@ final class SiteRegionalOverviewService
             }
             $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
             $isActive = isset($observedSet[$canonical]);
+            $isExpected = ! empty($resolved['confirmed']) || $isActive || isset($knownSet[$canonical]);
             $rateBps = (float) ($observedRates[$canonical] ?? 0.0);
             if ($isActive) {
                 $activeCount++;
                 $probeSumBps += max(0.0, $rateBps);
-            } else {
+            } elseif ($isExpected) {
                 $silentCount++;
+            } else {
+                $notConfiguredCount++;
             }
 
             $mappedByCanonical[$canonical] = [
@@ -255,6 +273,7 @@ final class SiteRegionalOverviewService
                 'os' => (string) ($device->os ?? ''),
                 'role' => (string) ($device->type ?? ''),
                 'active' => $isActive,
+                'expected' => $isExpected,
                 'rate_bps' => $rateBps,
             ];
         }
@@ -376,6 +395,8 @@ final class SiteRegionalOverviewService
             'boundary' => $boundary,
             'supportsExternalBoundary' => $supportsExternalBoundary,
             'totalMapped' => $totalMapped,
+            'expectedExporters' => $activeCount + $silentCount,
+            'notConfiguredExporters' => $notConfiguredCount,
             'includedExporters' => $includedExporters,
             'activeExporters' => $activeCount,
             'silentExporters' => $silentCount,

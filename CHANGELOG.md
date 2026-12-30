@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.34.4
+
+- **Consistent Full-Width Layout & Navigation Across All 10 Global Akvorado Pages:**
+  - Unified `.akv-page` shell width and margins in `shared-style.blade.php` across **Site Overview**, **Top Talkers**, **IP Investigator**, **Path Investigator**, **Dependencies**, **Exporter Health**, **Exporters**, **OT Security**, **Firewall Readiness**, and **Settings** so navigating between tabs no longer shifts page width or wraps the sub-navigation bar onto a second line.
+  - Added the shared top sub-navigation bar (`partials/subnav.blade.php`) to **Plugin Settings**, standardized `"Akvorado — "` panel headings across all 10 pages, and removed duplicate panel-header quick-jump buttons that duplicated the sub-navigation bar directly above them.
+  - Standardized input sizing (`input-sm` / `btn-sm` on **Exporter Inventory**) and widened search/target inputs on **IP Investigator**, **Dependencies**, and **Exporter Inventory** so placeholder text is no longer clipped.
+- **UI & Accuracy Fixes Across Global Views:**
+  - **Exporter Health (`ExporterHealthService::sortRows()`):** Fixed row ordering so active **Healthy** exporters appear right below issues (`No flows` / `Delayed`) instead of being buried underneath `Not configured` devices; added distinct dashed pill styling for `Not configured` rows.
+  - **Site Overview (`SiteRegionalOverviewService`):** Separated unconfirmed auto-matched devices (`not configured`) from genuinely expected silent exporters — matching **Exporter Health** instead of reporting non-exporting APs/sensors/UPS devices as `"require investigation"` / `"silent"`.
+  - **Network-wide Top Talkers (`GlobalTrafficService` & `global/index.blade.php`):** Excluded the unattributed port `0` placeholder from **Top Destination Ports**, styled `Other` in **Top Conversations** as muted text instead of pink `<code>`, and ensured tiny bitrate bars remain cleanly visible (`min-width: 2px`).
+
 ## v0.34.3
 
 - **Dedicated Switch Port & Service Port Columns in Top Talkers:**

@@ -226,6 +226,50 @@ final class ExporterHealthService
         return ['disagreement' => false, 'ratio' => $ratio, 'label' => sprintf('%.2f× Flow/SNMP', $ratio)];
     }
 
+    /**
+     * Order exporter health rows so actionable issues come first, followed by active Healthy
+     * exporters, then Idle/Down, and Not Configured devices at the very bottom.
+     *
+     * @param list<array<string,mixed>> $rows
+     * @return list<array<string,mixed>>
+     */
+    public static function sortRows(array $rows): array
+    {
+        $rank = static fn (string $status): int => match ($status) {
+            'no_flows' => 6,
+            'unknown' => 5,
+            'delayed' => 4,
+            'healthy' => 3,
+            'idle' => 2,
+            'device_down' => 1,
+            'not_configured' => 0,
+            default => 0,
+        };
+
+        usort($rows, static function (array $a, array $b) use ($rank): int {
+            $ra = $rank((string) ($a['status'] ?? ''));
+            $rb = $rank((string) ($b['status'] ?? ''));
+            if ($ra !== $rb) {
+                return $rb <=> $ra;
+            }
+            if (($a['severity'] ?? 0) > 0) {
+                $ageCmp = (($b['age_seconds'] ?? 999999) <=> ($a['age_seconds'] ?? 999999));
+                if ($ageCmp !== 0) {
+                    return $ageCmp;
+                }
+            } elseif (($a['status'] ?? '') === 'healthy') {
+                $bpsCmp = ((float) ($b['bitrate_bps'] ?? 0.0) <=> (float) ($a['bitrate_bps'] ?? 0.0));
+                if ($bpsCmp !== 0) {
+                    return $bpsCmp;
+                }
+            }
+
+            return strcasecmp((string) ($a['hostname'] ?? ''), (string) ($b['hostname'] ?? ''));
+        });
+
+        return $rows;
+    }
+
     /** Format an age in seconds as a concise human string (e.g. "3 sec ago", "4 min ago"). */
     public static function formatAge(?int $seconds): string
     {
@@ -442,12 +486,7 @@ final class ExporterHealthService
             ];
         }
 
-        // Sort worst problems first, then by age descending, then hostname.
-        usort($rows, static function (array $a, array $b): int {
-            return ($b['severity'] <=> $a['severity'])
-                ?: (($b['age_seconds'] ?? 999999) <=> ($a['age_seconds'] ?? 999999))
-                ?: strcasecmp($a['hostname'], $b['hostname']);
-        });
+        $rows = self::sortRows($rows);
 
         $totalEvaluated = count($rows);
         $expectedCount = max(0, $totalEvaluated - $counts['not_configured']);

@@ -26,7 +26,7 @@
         return route('akvorado.health', $q);
     };
 @endphp
-<div class="container-fluid akv-page akv-hlth" style="max-width:1380px;margin:18px auto">
+<div class="container-fluid akv-page akv-hlth">
     @include('akvorado-flow::partials.subnav', ['active' => 'health'])
     <style>
         .akv-hlth { --akv-h-border:rgba(128,128,128,.25); --akv-h-muted:#6c757d; --akv-h-stripe:rgba(128,128,128,.045); --akv-h-hover:rgba(43,125,233,.07); --akv-h-rule:rgba(128,128,128,.16); }
@@ -44,6 +44,7 @@
         .akv-hlth-pill.delayed { background:rgba(245,158,11,.18); color:#b45309; }
         .akv-hlth-pill.no_flows, .akv-hlth-pill.unknown { background:rgba(220,38,38,.16); color:#b91c1c; }
         .akv-hlth-pill.idle, .akv-hlth-pill.device_down { background:rgba(128,128,128,.18); color:var(--akv-h-muted); }
+        .akv-hlth-pill.not_configured { background:transparent; border:1px dashed var(--akv-h-border); color:var(--akv-h-muted); font-weight:500; }
         html.dark .akv-hlth-pill.healthy, body.dark .akv-hlth-pill.healthy { color:#4ade80; }
         html.dark .akv-hlth-pill.delayed, body.dark .akv-hlth-pill.delayed { color:#fbbf24; }
         html.dark .akv-hlth-pill.no_flows, body.dark .akv-hlth-pill.no_flows, html.dark .akv-hlth-pill.unknown, body.dark .akv-hlth-pill.unknown { color:#f87171; }
@@ -58,13 +59,8 @@
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Akvorado — Exporter Health Monitoring</strong>
-                <small class="text-muted" style="margin-left:8px">{{ $health['generatedAt'] }}</small>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
-                <a href="{{ route('akvorado.global') }}" class="btn btn-default btn-xs"><i class="fa fa-area-chart"></i> Top talkers</a>
-                <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
-            </div>
+            <small class="text-muted">Updated {{ $health['generatedAt'] }}</small>
         </div>
         <div class="panel-body">
             @if(!$health['collectorReachable'])
@@ -113,7 +109,7 @@
 
             <form method="GET" action="{{ route('akvorado.health') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin-bottom:14px">
                 <input type="hidden" name="status" value="{{ $statusFilter }}">
-                <div class="btn-group btn-group-sm" role="group" aria-label="Filter by health status">
+                <div class="btn-group btn-group-sm" role="group" aria-label="Filter by health status" style="flex-wrap:wrap">
                     @foreach([
                         'all' => 'All ('.$health['totalEvaluated'].')',
                         'attention' => 'Needs attention ('.($counts['no_flows'] + $counts['delayed'] + $counts['unknown']).')',
@@ -127,6 +123,7 @@
                         <a href="{{ $hUrl(['status' => $key]) }}" class="btn {{ $statusFilter === $key ? 'btn-primary' : 'btn-default' }}">{{ $label }}</a>
                     @endforeach
                 </div>
+                <div style="display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center">
                 @if(!empty($locations))
                     <select name="location_id" class="form-control input-sm" style="max-width:170px">
                         <option value="">All locations</option>
@@ -163,6 +160,7 @@
                 @if($statusFilter !== 'all' || !empty($locationId) || !empty($groupId) || !empty($os) || !empty($role))
                     <a href="{{ route('akvorado.health') }}" class="btn btn-default btn-sm">Reset</a>
                 @endif
+                </div>
             </form>
 
             @if(!empty($health['coverage']))

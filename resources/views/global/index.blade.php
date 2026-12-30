@@ -32,7 +32,7 @@
     $exporterMap = $summary['exporterMap'] ?? [];
     $periodPresets = [15 => '15m', 60 => '1h', 360 => '6h', 1440 => '24h', 10080 => '7d'];
 @endphp
-<div class="container-fluid akv-page akv-global-wrap" style="max-width:1400px;margin:22px auto">
+<div class="container-fluid akv-page akv-global-wrap">
     @include('akvorado-flow::partials.subnav', ['active' => 'global'])
     <style>
         .akv-global-wrap { --akv-g-border:#e5eaf2; --akv-g-card:#fff; --akv-g-muted:#68758a; --akv-g-ink:#1f2d42; --akv-g-chip-bg:#ecf3ff; --akv-g-chip-ink:#205a92; --akv-g-meter:#eef1f7; --akv-g-rule:#edf0f5; --akv-g-stripe:#f6f8fb; --akv-g-hover:#edf4fd; }
@@ -48,7 +48,7 @@
         .akv-global-row strong { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
         .akv-global-label { display:flex; align-items:center; gap:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
         .akv-global-meter { background:var(--akv-g-meter); border-radius:4px; height:6px; overflow:hidden; min-width:45px; }
-        .akv-global-meter > span { display:block; height:100%; background:#3897f0; border-radius:4px; }
+        .akv-global-meter > span { display:block; height:100%; background:#3897f0; border-radius:4px; min-width:2px; }
         .akv-global-badge { display:inline-block; padding:1px 6px; border-radius:4px; background:var(--akv-g-chip-bg); color:var(--akv-g-chip-ink); font-size:10px; font-weight:600; text-decoration:none!important; max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .akv-global-ptr { display:inline-block; padding:1px 6px; border-radius:4px; border:1px solid var(--akv-g-border); color:var(--akv-g-muted); font-size:10px; max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .akv-global-exclude { display:inline-block; padding:0 5px; border-radius:3px; border:1px solid var(--akv-g-border); color:var(--akv-g-muted); font-size:10px; font-weight:700; text-decoration:none!important; line-height:15px; }
@@ -64,6 +64,7 @@
         .akv-global-table tbody tr td:first-child { border-radius:5px 0 0 5px; }
         .akv-global-table tbody tr td:last-child { border-radius:0 5px 5px 0; }
         .akv-global-table th:last-child, .akv-global-table td:last-child { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+        .akv-global-table code { background:transparent; color:var(--akv-g-muted); font-size:11px; padding:0; }
         .akv-global-ambig { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:rgba(217,119,6,.14); border:1px solid rgba(217,119,6,.45); color:#b45309; font-size:10px; font-weight:600; vertical-align:middle; cursor:help; }
         @media (max-width:990px) { .akv-global-card { grid-column:span 12; } }
     </style>
@@ -75,15 +76,12 @@
                 @if(($summary['includedCount'] ?? 0) > 0)
                     <small class="text-muted" style="margin-left:8px">
                         Scoped to {{ $summary['includedCount'] }}@if(($summary['totalMapped'] ?? 0) > $summary['includedCount']) of {{ $summary['totalMapped'] }}@endif authorized exporter{{ $summary['includedCount'] === 1 ? '' : 's' }}
-                        @if(!empty($summary['generatedAt'])) · {{ $summary['generatedAt'] }} @endif
                     </small>
                 @endif
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <a href="{{ route('akvorado.overview') }}" class="btn btn-default btn-xs"><i class="fa fa-globe"></i> Site overview</a>
-                <a href="{{ route('akvorado.investigator') }}" class="btn btn-default btn-xs"><i class="fa fa-search"></i> IP Investigator</a>
-                <a href="{{ route('akvorado.exporters') }}" class="btn btn-default btn-xs"><i class="fa fa-list-alt"></i> Exporter inventory</a>
-            </div>
+            @if(!empty($summary['generatedAt']))
+                <small class="text-muted">Updated {{ $summary['generatedAt'] }}</small>
+            @endif
         </div>
         <div class="panel-body">
             @if(!empty($summary['multiExporterCaveat']))
@@ -291,10 +289,25 @@
                     <div class="akv-global-card">
                         <h4>Top Destination Ports</h4>
                         <div class="akv-global-sub">Average L3 bitrate by destination port across all included exporters</div>
-                        @php $maxPort = max(1.0, (float) ($summary['ports'][0]['value'] ?? 1)); @endphp
-                        @forelse($summary['ports'] as $row)
+                        @php
+                            $cleanPorts = [];
+                            foreach (($summary['ports'] ?? []) as $pRow) {
+                                $rawLbl = trim((string) ($pRow['label'] ?? ''));
+                                $lowLbl = strtolower($rawLbl);
+                                if ($lowLbl === '' || $lowLbl === 'other' || $lowLbl === '0') {
+                                    continue;
+                                }
+                                $pNum = $fmt::normalizePort($rawLbl);
+                                if ($pNum === '0') {
+                                    continue;
+                                }
+                                $cleanPorts[] = $pRow + ['_portNum' => $pNum];
+                            }
+                            $maxPort = max(1.0, (float) ($cleanPorts[0]['value'] ?? 1));
+                        @endphp
+                        @forelse($cleanPorts as $row)
                             @php
-                                $portNum = $fmt::normalizePort($row['label'] ?? null);
+                                $portNum = $row['_portNum'];
                                 $isPortNum = $portNum !== null;
                                 $portStr = $portNum ?? (string) ($row['label'] ?? '');
                                 $svc = $isPortNum ? ($fmt::serviceName('TCP', $portStr) ?? $fmt::serviceName('UDP', $portStr)
@@ -337,6 +350,8 @@
                                                     @if($validIp($flow['source']))
                                                         <a href="{{ $globalUrl(['src' => $flow['source']]) }}">{{ $flow['source'] }}</a>
                                                         <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_host' => $flow['source']]) }}" title="Exclude {{ $flow['source'] }}">−</a>
+                                                    @elseif(strcasecmp($flow['source'], 'Other') === 0)
+                                                        <span class="text-muted">Other</span>
                                                     @else
                                                         <code>{{ $flow['source'] }}</code>
                                                         @if($flow['source'] === '::')<a class="akv-global-exclude" href="{{ $globalUrl(['hide_non_ip' => '1']) }}" title="Hide non-IP (::)">−</a>@endif
@@ -347,6 +362,8 @@
                                                     @if($validIp($flow['destination']))
                                                         <a href="{{ $globalUrl(['dst' => $flow['destination']]) }}">{{ $flow['destination'] }}</a>
                                                         <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_host' => $flow['destination']]) }}" title="Exclude {{ $flow['destination'] }}">−</a>
+                                                    @elseif(strcasecmp($flow['destination'], 'Other') === 0)
+                                                        <span class="text-muted">Other</span>
                                                     @else
                                                         <code>{{ $flow['destination'] }}</code>
                                                     @endif
