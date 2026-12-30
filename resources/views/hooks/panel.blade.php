@@ -596,7 +596,7 @@
                 <div class="akv-card akv-stat akv-section" data-akv-section="traffic">
                     <div class="akv-stat-label">
                         {{ $isPort ? 'Latest combined port bucket' : 'Latest completed bucket' }}
-                        <span class="akv-help-tip" tabindex="0" title="{{ $bucketTooltip }}" aria-label="{{ $bucketTooltip }}">?</span>
+                        <span class="akv-help-tip" tabindex="0" role="button" data-akv-tip="{{ $bucketTooltip }}" aria-label="{{ $bucketTooltip }}">?</span>
                     </div>
                     <div class="akv-stat-value">{{ $fmt::readable((float)$curveTotal['last'],$metric) }}</div>
                 </div>
@@ -891,13 +891,13 @@
                                                 ? $rankPortRes['tooltip']
                                                 : ($entry['label'] === '::' ? 'Non-IP (::)' : $entry['label']);
                                         @endphp
-                                        <span class="akv-row-label" title="{{ $rankTitle }}">
+                                        <span class="akv-row-label"@if($rankPortRes === null || empty($rankPortRes['tooltip'])) title="{{ $rankTitle }}"@endif>
                                             @if($canDrill && $rankFilter !== [])
-                                                <a data-akv-filter-link href="{{ $drillUrl($rankFilter) }}">{{ $rankDisplayLabel }}</a>
+                                                <a data-akv-filter-link href="{{ $drillUrl($rankFilter) }}" @if($rankPortRes !== null && !empty($rankPortRes['tooltip'])) data-akv-tip="{{ $rankTitle }}" aria-description="{{ $rankTitle }}" @endif>{{ $rankDisplayLabel }}</a>
                                             @elseif($optionalRank && !empty($entry['isUnresolved']) && empty($entry['isOther']))
                                                 <span>Unreported</span>
                                             @else
-                                                <span>{{ $rankDisplayLabel }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }}</span>
+                                                <span @if($rankPortRes !== null && !empty($rankPortRes['tooltip'])) tabindex="0" data-akv-tip="{{ $rankTitle }}" aria-description="{{ $rankTitle }}" @endif>{{ $rankDisplayLabel }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }}</span>
                                             @endif
                                             @if($rankExclude !== null)
                                                 <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl($rankExclude) }}" title="Exclude {{ $rankDisplayLabel }}" aria-label="Exclude {{ $rankDisplayLabel }}">−</a>
@@ -906,7 +906,7 @@
                                     @endif
                                 </td>
                                 @if($isIpRankTable)
-                                    <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_list', 'switchInfo' => $rankSwitchInfo])</td>
+                                    <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_list', 'switchInfo' => $rankSwitchInfo, 'switchSide' => $rankSide])</td>
                                     <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'services', 'serviceInfo' => $rankServicePorts])</td>
                                 @endif
                                 <td class="akv-meter-col"><div class="akv-meter"><span style="width:{{ min(100, 100 * ((float)$entry['value']) / $maxRank) }}%"></span></div></td>
@@ -1012,8 +1012,12 @@
                                             $gPortName = $gPort['primary'];
                                             $gPortMeta = $gPortName !== null ? ($switchPortMap[$gPortName] ?? null) : null;
                                             $gPortTooltip = $gPort['all'] !== []
-                                                ? (($gPort['dir'] === 'out' ? 'Egress switch port: ' : 'Ingress switch port: ').implode(', ', $gPort['all']))
+                                                ? $fmt::formatDirectionPortsTooltip(
+                                                    $gPort['dir'] === 'out' ? [] : $gPort['all'],
+                                                    $gPort['dir'] === 'out' ? $gPort['all'] : []
+                                                )
                                                 : '';
+                                            $gBadgeTip = $gPortTooltip.($gPortMeta !== null && $gPortMeta['ifAlias'] !== '' ? ' — '.$gPortMeta['ifAlias'] : '');
                                         @endphp
                                         <tr class="akv-who-group{{ $gIsOther ? ' is-other' : '' }}">
                                             <td>@include('akvorado-flow::partials.host-cell', ['host' => $gHost, 'filterLink' => true])</td>
@@ -1021,12 +1025,12 @@
                                                 @if($gPortName !== null)
                                                     <span class="akv-port-cell">
                                                         @if($canDrill && $gPortMeta !== null)
-                                                            <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $gPortMeta['port_id'], 'lag_members' => null]) }}" title="{{ $gPortTooltip }}{{ $gPortMeta['ifAlias'] !== '' ? ' — '.$gPortMeta['ifAlias'] : '' }}">{{ $gPortName }}</a>
+                                                            <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $gPortMeta['port_id'], 'lag_members' => null]) }}" data-akv-tip="{{ $gBadgeTip }}" aria-description="{{ $gBadgeTip }}">{{ $gPortName }}</a>
                                                         @else
-                                                            <span class="akv-port-badge" title="{{ $gPortTooltip }}">{{ $gPortName }}</span>
+                                                            <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $gPortTooltip }}" aria-description="{{ $gPortTooltip }}">{{ $gPortName }}</span>
                                                         @endif
                                                         @if($gPort['more'] > 0)
-                                                            <span class="akv-port-more" title="{{ $gPortTooltip }}">+{{ $gPort['more'] }}</span>
+                                                            <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $gPortTooltip }}" aria-label="{{ $gPort['more'] }} additional switch {{ $gPort['more'] === 1 ? 'port' : 'ports' }}. {{ $gPortTooltip }}">+{{ $gPort['more'] }}</span>
                                                         @endif
                                                     </span>
                                                 @else
@@ -1052,8 +1056,12 @@
                                                 $pPortName = $pPort['primary'];
                                                 $pPortMeta = $pPortName !== null ? ($switchPortMap[$pPortName] ?? null) : null;
                                                 $pPortTooltip = $pPort['all'] !== []
-                                                    ? (($pPort['dir'] === 'out' ? 'Egress switch port: ' : 'Ingress switch port: ').implode(', ', $pPort['all']))
+                                                    ? $fmt::formatDirectionPortsTooltip(
+                                                        $pPort['dir'] === 'out' ? [] : $pPort['all'],
+                                                        $pPort['dir'] === 'out' ? $pPort['all'] : []
+                                                    )
                                                     : '';
+                                                $pBadgeTip = $pPortTooltip.($pPortMeta !== null && $pPortMeta['ifAlias'] !== '' ? ' — '.$pPortMeta['ifAlias'] : '');
                                             @endphp
                                             <tr class="akv-who-peer{{ $pIsOther ? ' is-other' : '' }}">
                                                 <td>
@@ -1066,12 +1074,12 @@
                                                     @if($pPortName !== null)
                                                         <span class="akv-port-cell">
                                                             @if($canDrill && $pPortMeta !== null)
-                                                                <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $pPortMeta['port_id'], 'lag_members' => null]) }}" title="{{ $pPortTooltip }}{{ $pPortMeta['ifAlias'] !== '' ? ' — '.$pPortMeta['ifAlias'] : '' }}">{{ $pPortName }}</a>
+                                                                <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $pPortMeta['port_id'], 'lag_members' => null]) }}" data-akv-tip="{{ $pBadgeTip }}" aria-description="{{ $pBadgeTip }}">{{ $pPortName }}</a>
                                                             @else
-                                                                <span class="akv-port-badge" title="{{ $pPortTooltip }}">{{ $pPortName }}</span>
+                                                                <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $pPortTooltip }}" aria-description="{{ $pPortTooltip }}">{{ $pPortName }}</span>
                                                             @endif
                                                             @if($pPort['more'] > 0)
-                                                                <span class="akv-port-more" title="{{ $pPortTooltip }}">+{{ $pPort['more'] }}</span>
+                                                                <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $pPortTooltip }}" aria-label="{{ $pPort['more'] }} additional switch {{ $pPort['more'] === 1 ? 'port' : 'ports' }}. {{ $pPortTooltip }}">+{{ $pPort['more'] }}</span>
                                                             @endif
                                                         </span>
                                                     @else
@@ -1162,7 +1170,7 @@
                                 <td>@include('akvorado-flow::partials.host-cell', ['host' => $dstHost, 'filterLink' => true])</td>
                                 <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairPorts' => $pairPorts])</td>
                                 <td>{{ $protoDisplay }}</td>
-                                <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $portDisplay }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}" aria-label="Exclude port {{ $flow['port'] }}">−</a>@else {{ $portDisplay }} @endif @if($svc)<span class="akv-svc-tag" @if($svcTip !== '') title="{{ $svcTip }}" @endif>{{ $svc }}</span>@endif</td>
+                                <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $portDisplay }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}" aria-label="Exclude port {{ $flow['port'] }}">−</a>@else {{ $portDisplay }} @endif @if($svc)<span class="akv-svc-tag" @if($svcTip !== '') tabindex="0" data-akv-tip="{{ $svcTip }}" aria-description="{{ $svcTip }}" @endif>{{ $svc }}</span>@endif</td>
                                 <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                             </tr>
                         @endforeach
@@ -1258,7 +1266,7 @@
                                             $sCellDisp = $sPortInfo !== null ? $sPortInfo['display'] : $fmt::displayAddress((string) $value);
                                             $sCellTip = $sPortInfo !== null ? (string) ($sPortInfo['tooltip'] ?? '') : '';
                                         @endphp
-                                        <td @if($sCellTip !== '') title="{{ $sCellTip }}" @endif>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$linkValue,'section'=>'sankey']) }}">{{ $sCellDisp }}</a>@else {{ $sCellDisp }} @endif
+                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$linkValue,'section'=>'sankey']) }}" @if($sCellTip !== '') data-akv-tip="{{ $sCellTip }}" aria-description="{{ $sCellTip }}" @endif>{{ $sCellDisp }}</a>@elseif($sCellTip !== '')<span tabindex="0" data-akv-tip="{{ $sCellTip }}" aria-description="{{ $sCellTip }}">{{ $sCellDisp }}</span>@else {{ $sCellDisp }} @endif
                                             @include('akvorado-flow::hooks.ip-badge', ['dev' => $colDev, 'showIfName' => true])
                                         </td>
                                     @endforeach
@@ -1332,7 +1340,7 @@
                                     <span style="font-size:11px;color:var(--akv-muted);font-weight:600">Active in flows:</span>
                                     @foreach($quickHealthPorts as $qIf)
                                         @php $qMeta = $healthPorts[$qIf]; @endphp
-                                        <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $qMeta['port_id'], 'section' => 'health', 'lag_members' => null]) }}" title="Inspect Port health for {{ $qIf }}{{ $qMeta['ifAlias'] !== '' ? ' — '.$qMeta['ifAlias'] : '' }}">{{ $qIf }}</a>
+                                        <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $qMeta['port_id'], 'section' => 'health', 'lag_members' => null]) }}" data-akv-tip="Inspect Port health for {{ $qIf }}{{ $qMeta['ifAlias'] !== '' ? ' — '.$qMeta['ifAlias'] : '' }}" aria-description="Inspect Port health for {{ $qIf }}{{ $qMeta['ifAlias'] !== '' ? ' — '.$qMeta['ifAlias'] : '' }}">{{ $qIf }}</a>
                                     @endforeach
                                 </div>
                             @endif
@@ -1378,6 +1386,7 @@
         <script type="application/json" class="akv-chart-payload">@json($chartPayload)</script>
         @include('akvorado-flow::hooks.chart-script')
         @include('akvorado-flow::hooks.sankey-script')
+        @include('akvorado-flow::partials.tooltip')
         @if($canNamePort)
             @include('akvorado-flow::partials.name-port-modal')
         @endif

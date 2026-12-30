@@ -455,7 +455,7 @@
                                                 <td>
                                                     <code>{{ $protoLabel }}</code>
                                                     @if($svcName !== null)
-                                                        <span class="akv-inv-badge" @if($svcTooltip !== '') title="{{ $svcTooltip }}" @endif>{{ $svcName }}</span>
+                                                        <span class="akv-inv-badge" @if($svcTooltip !== '') tabindex="0" data-akv-tip="{{ $svcTooltip }}" aria-description="{{ $svcTooltip }}" @endif>{{ $svcName }}</span>
                                                     @endif
                                                 </td>
                                                 <td style="text-align:right;font-variant-numeric:tabular-nums">{{ $fmt::bitrate((float) $flow['bps']) }}</td>
@@ -534,7 +534,7 @@
                                     <span class="akv-inv-label">
                                         <code>{{ $svc['label'] }}</code>
                                         @if(!empty($svc['service']))
-                                            <span class="akv-inv-badge" @if(!empty($svc['serviceTooltip'])) title="{{ $svc['serviceTooltip'] }}" @endif>{{ $svc['service'] }}</span>
+                                            <span class="akv-inv-badge" @if(!empty($svc['serviceTooltip'])) tabindex="0" data-akv-tip="{{ $svc['serviceTooltip'] }}" aria-description="{{ $svc['serviceTooltip'] }}" @endif>{{ $svc['service'] }}</span>
                                         @endif
                                     </span>
                                     <div class="akv-inv-bar"><span style="width:{{ min(100, 100 * ((float) $svc['value']) / $maxSvc) }}%"></span></div>

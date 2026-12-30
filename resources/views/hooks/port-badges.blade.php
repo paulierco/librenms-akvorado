@@ -38,14 +38,18 @@
         $moreCount = (int) ($resolvedPair['moreCount'] ?? 0);
         $moreTooltip = (string) ($resolvedPair['moreTooltip'] ?? '');
         $inTooltip = $inName !== null
-            ? ($inIsFdb
-                ? 'Source learned on this switch via FDB: '.$inName.(!empty($inFdb['vlan']) ? ' (VLAN '.$inFdb['vlan'].')' : '').($inAlias !== '' ? ' — '.$inAlias : '')
-                : 'Ingress switch port: '.implode(', ', $inInfo['all'] ?: [$inName]).($inAlias !== '' ? ' — '.$inAlias : ''))
+            ? ('In: '.implode(', ', $inInfo['all'] ?: [$inName])
+                .($inAlias !== '' ? ' — '.$inAlias : '')
+                .($inIsFdb ? "\nSource learned via FDB".(!empty($inFdb['vlan']) ? ' (VLAN '.$inFdb['vlan'].')' : '') : ''))
             : '';
         $outTooltip = $outName !== null
-            ? ($outIsFdb
-                ? 'Destination learned on this switch via FDB: '.$outName.(!empty($outFdb['vlan']) ? ' (VLAN '.$outFdb['vlan'].')' : '').($outAlias !== '' ? ' — '.$outAlias : '')
-                : 'Egress switch port: '.implode(', ', $outInfo['all'] ?: [$outName]).($outAlias !== '' ? ' — '.$outAlias : ''))
+            ? ('Out: '.implode(', ', $outInfo['all'] ?: [$outName])
+                .($outAlias !== '' ? ' — '.$outAlias : '')
+                .($outIsFdb ? "\nDestination learned via FDB".(!empty($outFdb['vlan']) ? ' (VLAN '.$outFdb['vlan'].')' : '') : ''))
+            : '';
+        $bothSameTooltip = ($inName !== null && $outName !== null && $inName === $outName)
+            ? (\LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::formatDirectionPortsTooltip($inInfo['all'] ?: [$inName], $outInfo['all'] ?: [$outName])
+                .($inAlias !== '' ? "\n".$inAlias : ''))
             : '';
     @endphp
     @if($inName === null && $outName === null)
@@ -53,12 +57,12 @@
     @elseif($inName !== null && $outName !== null && $inName === $outName)
         <span class="akv-port-cell">
             @if($canDrill && $inPortId)
-                <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => null]) }}" title="Switch port {{ $inName }}{{ $inAlias !== '' ? ' — '.$inAlias : '' }} · Click to filter">{{ $inName }}</a>
+                <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $bothSameTooltip }}" aria-description="{{ str_replace("\n", '; ', $bothSameTooltip) }}">{{ $inName }}</a>
             @else
-                <span class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" title="{{ $inTooltip }}">{{ $inName }}</span>
+                <span class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $bothSameTooltip }}" aria-description="{{ str_replace("\n", '; ', $bothSameTooltip) }}">{{ $inName }}</span>
             @endif
             @if($moreCount > 0)
-                <span class="akv-port-more" title="{{ $moreTooltip }}">+{{ $moreCount }}</span>
+                <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $moreTooltip }}" aria-label="{{ $moreCount }} additional switch {{ $moreCount === 1 ? 'port' : 'ports' }}. {{ str_replace("\n", '; ', $moreTooltip) }}">+{{ $moreCount }}</span>
             @endif
         </span>
     @else
@@ -66,12 +70,12 @@
             @if($inName !== null)
                 @if($outName === null && !$dstIsOther)<span class="akv-port-dir">in:</span>@endif
                 @if($canDrill && $inPortId)
-                    <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => null]) }}" title="{{ $inTooltip }} · Click to filter">{{ $inName }}</a>
+                    <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $inTooltip }}" aria-description="{{ str_replace("\n", '; ', $inTooltip) }}">{{ $inName }}</a>
                 @else
-                    <span class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" title="{{ $inTooltip }}">{{ $inName }}</span>
+                    <span class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $inTooltip }}" aria-description="{{ str_replace("\n", '; ', $inTooltip) }}">{{ $inName }}</span>
                 @endif
             @elseif($srcIsOther)
-                <span class="text-muted" title="Other aggregate — no switch port">—</span>
+                <span class="text-muted" data-akv-tip="Other aggregate — no switch port" aria-description="Other aggregate — no switch port">—</span>
             @endif
             @if(($inName !== null || $srcIsOther) && ($outName !== null || $dstIsOther))
                 <span class="akv-port-arrow" aria-hidden="true">→</span>
@@ -79,15 +83,15 @@
             @if($outName !== null)
                 @if($inName === null && !$srcIsOther)<span class="akv-port-dir">out:</span>@endif
                 @if($canDrill && $outPortId)
-                    <a class="akv-port-badge {{ $outIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $outPortId, 'lag_members' => null]) }}" title="{{ $outTooltip }} · Click to filter">{{ $outName }}</a>
+                    <a class="akv-port-badge {{ $outIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $outPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $outTooltip }}" aria-description="{{ str_replace("\n", '; ', $outTooltip) }}">{{ $outName }}</a>
                 @else
-                    <span class="akv-port-badge {{ $outIsFdb ? 'akv-port-fdb' : '' }}" title="{{ $outTooltip }}">{{ $outName }}</span>
+                    <span class="akv-port-badge {{ $outIsFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $outTooltip }}" aria-description="{{ str_replace("\n", '; ', $outTooltip) }}">{{ $outName }}</span>
                 @endif
             @elseif($dstIsOther)
-                <span class="text-muted" title="Other aggregate — no switch port">—</span>
+                <span class="text-muted" data-akv-tip="Other aggregate — no switch port" aria-description="Other aggregate — no switch port">—</span>
             @endif
             @if($moreCount > 0)
-                <span class="akv-port-more" title="{{ $moreTooltip }}">+{{ $moreCount }}</span>
+                <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $moreTooltip }}" aria-label="{{ $moreCount }} additional switch {{ $moreCount === 1 ? 'port' : 'ports' }}. {{ str_replace("\n", '; ', $moreTooltip) }}">+{{ $moreCount }}</span>
             @endif
         </span>
     @endif
@@ -109,16 +113,17 @@
                         );
                     $spSvcName = $sp['service'] ?? $spRes['name'];
                     $spTooltip = $spRes['tooltip'] ?? '';
-                    $spTitle = 'Filter to '.$sp['label'].($spSvcName ? ' '.$spSvcName : '').($spTooltip !== '' ? ' · '.$spTooltip : '');
+                    $spTitle = 'Filter to '.$sp['label'].($spSvcName ? ' '.$spSvcName : '').($spTooltip !== '' ? "\n".$spTooltip : '');
                 @endphp
                 @if($canDrill)
-                    <a class="akv-svc-badge" data-akv-filter-link href="{{ $drillUrl($spChange) }}" title="{{ $spTitle }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</a>
+                    <a class="akv-svc-badge" data-akv-filter-link href="{{ $drillUrl($spChange) }}" data-akv-tip="{{ $spTitle }}" aria-description="{{ str_replace("\n", '; ', $spTitle) }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</a>
                 @else
-                    <span class="akv-svc-badge" title="{{ $spTitle }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</span>
+                    <span class="akv-svc-badge" tabindex="0" data-akv-tip="{{ $spTitle }}" aria-description="{{ str_replace("\n", '; ', $spTitle) }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</span>
                 @endif
             @endforeach
             @if(($serviceInfo['more'] ?? 0) > 0)
-                <span class="akv-port-more" title="{{ $serviceInfo['more'] }} additional destination port(s) observed in detailed flows">+{{ $serviceInfo['more'] }}</span>
+                @php $svcMoreTip = $serviceInfo['more'].' additional destination port(s) observed in detailed flows'; @endphp
+                <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $svcMoreTip }}" aria-label="{{ $svcMoreTip }}">+{{ $serviceInfo['more'] }}</span>
             @endif
         </span>
     @else
@@ -129,6 +134,29 @@
         $swInfo = is_array($switchInfo ?? null) ? $switchInfo : ['ports' => $switchPorts, 'more' => []];
         $swList = is_array($swInfo['ports'] ?? null) ? $swInfo['ports'] : [];
         $swMore = is_array($swInfo['more'] ?? null) ? $swInfo['more'] : [];
+        $swSide = ($switchSide ?? 'source') === 'destination' ? 'destination' : 'source';
+        $swInAll = [];
+        $swOutAll = [];
+        foreach ($swList as $swItem) {
+            $n = (string) ($swItem['ifName'] ?? '');
+            if ($n === '') continue;
+            $d = is_string($swItem['dir'] ?? null) ? $swItem['dir'] : ($swSide === 'destination' ? 'out' : 'in');
+            if ($d === 'out') { $swOutAll[] = $n; } else { $swInAll[] = $n; }
+        }
+        foreach ($swMore as $mRaw) {
+            $mStr = trim((string) $mRaw);
+            if ($mStr === '') continue;
+            if (stripos($mStr, 'out:') === 0) {
+                $swOutAll[] = trim(substr($mStr, 4));
+            } elseif (stripos($mStr, 'in:') === 0) {
+                $swInAll[] = trim(substr($mStr, 3));
+            } elseif ($swSide === 'destination') {
+                $swOutAll[] = $mStr;
+            } else {
+                $swInAll[] = $mStr;
+            }
+        }
+        $swMoreTip = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::formatDirectionPortsTooltip($swInAll, $swOutAll);
     @endphp
     @if($swList !== [])
         <span class="akv-port-cell">
@@ -140,26 +168,24 @@
                     $swAlias = (string) ($swp['ifAlias'] ?? ($swMap['ifAlias'] ?? ''));
                     $swDir = is_string($swp['dir'] ?? null) ? $swp['dir'] : null;
                     $isFdb = ($swp['source'] ?? 'flow') === 'fdb';
-                    $dirPrefix = $swDir === 'out' ? 'Egress switch port: ' : ($swDir === 'in' ? 'Ingress switch port: ' : 'Switch port: ');
-                    $swTitle = ($isFdb ? 'FDB port on this switch: ' : $dirPrefix)
-                        .$swName
-                        .(!empty($swp['vlan']) ? ' (VLAN '.$swp['vlan'].')' : '')
+                    $dirLabel = ($swDir === 'out' || ($swDir === null && $swSide === 'destination')) ? 'Out: ' : 'In: ';
+                    $swTitle = $dirLabel.$swName
                         .($swAlias !== '' ? ' — '.$swAlias : '')
-                        .($canDrill && $swPortId ? ' · Click to filter' : '');
+                        .($isFdb ? "\nFDB port on this switch".(!empty($swp['vlan']) ? ' (VLAN '.$swp['vlan'].')' : '') : '');
                 @endphp
                 <span style="display:inline-flex;align-items:center;gap:3px;white-space:nowrap">
                     @if($swDir !== null)
                         <span class="akv-port-dir">{{ $swDir }}:</span>
                     @endif
                     @if($canDrill && $swPortId)
-                        <a class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $swPortId, 'lag_members' => null]) }}" title="{{ $swTitle }}">{{ $swName }}</a>
+                        <a class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $swPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $swTitle }}" aria-description="{{ str_replace("\n", '; ', $swTitle) }}">{{ $swName }}</a>
                     @else
-                        <span class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" title="{{ $swTitle }}">{{ $swName }}</span>
+                        <span class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $swTitle }}" aria-description="{{ str_replace("\n", '; ', $swTitle) }}">{{ $swName }}</span>
                     @endif
                 </span>
             @endforeach
             @if($swMore !== [])
-                <span class="akv-port-more" title="Also observed on: {{ implode(', ', $swMore) }}">+{{ count($swMore) }}</span>
+                <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $swMoreTip }}" aria-label="{{ count($swMore) }} additional switch {{ count($swMore) === 1 ? 'port' : 'ports' }}. {{ str_replace("\n", '; ', $swMoreTip) }}">+{{ count($swMore) }}</span>
             @endif
         </span>
     @else

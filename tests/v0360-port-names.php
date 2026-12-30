@@ -1268,7 +1268,7 @@ namespace {
         $check(
             $pSplit['in']['primary'] === '2/1/15' && $pSplit['out']['primary'] === '1/1/1' && $pSplit['moreCount'] === 0
             && $pMultiEgress['in']['primary'] === '2/1/10' && $pMultiEgress['out']['primary'] === '1/1/2' && $pMultiEgress['moreCount'] === 2
-            && str_contains($pMultiEgress['moreTooltip'], 'Egress:') && str_contains($pMultiEgress['moreTooltip'], '1/1/3') && str_contains($pMultiEgress['moreTooltip'], '1/1/4')
+            && $pMultiEgress['moreTooltip'] === "In: 2/1/10\nOut: 1/1/2, 1/1/3, 1/1/4"
             && $pFillExact['in']['primary'] === '2/1/20' && $pFillExact['out']['primary'] === '1/1/8'
             && $pNoOpposite['in']['primary'] === null // never uses opposite direction (9/9/9) or fallback (8/8/8)
             && $pFdb['in']['primary'] === '1/1/40' && $pFdb['in']['source'] === 'fdb'
@@ -1286,6 +1286,55 @@ namespace {
     } else {
         $check(false, 'Item 7: FlowFormatter::resolvePairSwitchPorts() exists');
     }
+
+    // =========================================================================
+    // TEST 9: Item 8 — Shared fast tooltip (one line per direction, zero double title, a11y, textContent-only)
+    // =========================================================================
+    $dirTip = FlowFormatter::formatDirectionPortsTooltip(['2/1/21', '1/1/24', '2/1/21'], ['1/1/23', '0/4']);
+    $tipPartialPath = $repo.'/resources/views/partials/tooltip.blade.php';
+    $tipPartialSrc = is_file($tipPartialPath) ? (string) file_get_contents($tipPartialPath) : '';
+    $badgeMultiHtml = renderBlade('akvorado-flow::hooks.port-badges', [
+        'mode' => 'switch_pair',
+        'pairPorts' => FlowFormatter::resolvePairSwitchPorts('198.51.100.11', '203.0.113.11', $convIfs7),
+        'switchPortMap' => ['2/1/10' => ['port_id' => 10, 'ifAlias' => 'Host'], '1/1/2' => ['port_id' => 2, 'ifAlias' => 'LAG']],
+        'canDrill' => true,
+        'drillUrl' => static fn (array $c): string => '/device/1/akvorado?'.http_build_query($c),
+    ]);
+    $hostTipHtml = renderBlade('akvorado-flow::partials.host-cell', [
+        'host' => \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::describe(
+            '198.51.100.44',
+            'very-long-switch-name-01.example.net <b>xss</b>',
+            '/device/44',
+            '/device/1/akvorado?src=198.51.100.44'
+        ),
+    ]);
+    $noTitleOnTipEl = static function (string $html): bool {
+        if (preg_match_all('/<[^>]+data-akv-tip="[^"]*"[^>]*>/', $html, $m)) {
+            foreach ($m[0] as $tag) {
+                if (preg_match('/\stitle="/i', $tag) === 1) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    $check(
+        $dirTip === "In: 2/1/21, 1/1/24\nOut: 1/1/23, 0/4"
+        && $tipPartialSrc !== ''
+        && str_contains($tipPartialSrc, 'el.textContent = text')
+        && ! str_contains($tipPartialSrc, 'innerHTML')
+        && str_contains($tipPartialSrc, 'akv-shared-tooltip')
+        && str_contains($tipPartialSrc, 'role\', \'tooltip\'')
+        && str_contains($badgeMultiHtml, 'class="akv-port-more" tabindex="0" role="button" data-akv-tip="In: 2/1/10')
+        && str_contains($badgeMultiHtml, 'Out: 1/1/2, 1/1/3, 1/1/4"')
+        && str_contains($badgeMultiHtml, 'aria-label=')
+        && str_contains($hostTipHtml, 'data-akv-tip="very-long-switch-name-01.example.net &lt;b&gt;xss&lt;/b&gt;"')
+        && $noTitleOnTipEl($badgeMultiHtml)
+        && $noTitleOnTipEl($hostTipHtml)
+        && $noTitleOnTipEl($devHtml)
+        && $noTitleOnTipEl($globHtml),
+        'Item 8: Shared fast tooltip formats ports one line per direction (In:/Out:), uses textContent only, makes +N keyboard-focusable with ARIA labels, and removes native title attributes on all data-akv-tip elements'
+    );
 
     echo "\nSummary: {$passes} passed, ".count($failures)." failed.\n";
     if ($failures !== []) {

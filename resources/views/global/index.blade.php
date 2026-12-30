@@ -285,24 +285,24 @@
                                         : ($rawLabel === '::' ? 'Non-IP (::)' : $rawLabel);
                                 @endphp
                                 <div class="akv-global-row">
-                                    <span class="akv-global-label" title="{{ $rankTitle }}">
-                                    @if($isIpDim)
-                                        @php
-                                            $rankHost = $hostCell::fromEnrichment(
-                                                $rawLabel,
-                                                $rankDev,
-                                                $rankFilter !== [] ? $globalUrl($rankFilter) : null,
-                                                $excludeChange !== null ? $globalUrl($excludeChange) : null,
-                                                !empty($row['isOther'])
-                                            );
-                                        @endphp
-                                        @include('akvorado-flow::partials.host-cell', ['host' => $rankHost, 'otherSuffix' => '(remainder)'])
-                                    @else
-                                        @if($rankFilter !== [])
-                                            <a style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" href="{{ $globalUrl($rankFilter) }}">{{ $displayRankLabel }}</a>
+                                    <span class="akv-global-label" @if(!$isIpDim && ($rankPortRes === null || empty($rankPortRes['tooltip']))) title="{{ $rankTitle }}" @endif>
+                                        @if($isIpDim)
+                                            @php
+                                                $rankHost = $hostCell::fromEnrichment(
+                                                    $rawLabel,
+                                                    $rankDev,
+                                                    $rankFilter !== [] ? $globalUrl($rankFilter) : null,
+                                                    $excludeChange !== null ? $globalUrl($excludeChange) : null,
+                                                    !empty($row['isOther'])
+                                                );
+                                            @endphp
+                                            @include('akvorado-flow::partials.host-cell', ['host' => $rankHost, 'otherSuffix' => '(remainder)'])
                                         @else
-                                            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ $displayRankLabel }}{{ !empty($row['isOther']) ? ' (remainder)' : '' }}</span>
-                                        @endif
+                                            @if($rankFilter !== [])
+                                                <a style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" href="{{ $globalUrl($rankFilter) }}" @if($rankPortRes !== null && !empty($rankPortRes['tooltip'])) data-akv-tip="{{ $rankTitle }}" aria-description="{{ $rankTitle }}" @endif>{{ $displayRankLabel }}</a>
+                                            @else
+                                                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" @if($rankPortRes !== null && !empty($rankPortRes['tooltip'])) tabindex="0" data-akv-tip="{{ $rankTitle }}" aria-description="{{ $rankTitle }}" @endif>{{ $displayRankLabel }}{{ !empty($row['isOther']) ? ' (remainder)' : '' }}</span>
+                                            @endif
                                         @if($excludeChange !== null)
                                             <a class="akv-global-exclude" href="{{ $globalUrl($excludeChange) }}" title="Exclude {{ $displayRankLabel }}" aria-label="Exclude {{ $displayRankLabel }}">−</a>
                                         @endif
@@ -349,12 +349,12 @@
                                 $svcTooltip = (string) ($portRes['tooltip'] ?? '');
                             @endphp
                             <div class="akv-global-row">
-                                <span class="akv-global-label" style="flex-wrap:wrap" @if($svcTooltip !== '') title="{{ $svcTooltip }}" @endif>
+                                <span class="akv-global-label" style="flex-wrap:wrap">
                                     @if($isPortNum)
-                                        <a href="{{ $globalUrl(['dst_port' => $portStr]) }}">{{ $portStr }}</a>
-                                        @if($svc)<small class="text-muted" title="{{ $svcTooltip }}">{{ $svc }}</small>@endif
+                                        <a href="{{ $globalUrl(['dst_port' => $portStr]) }}" @if($svcTooltip !== '') data-akv-tip="{{ $svcTooltip }}" aria-description="{{ $svcTooltip }}" @endif>{{ $portStr }}</a>
+                                        @if($svc)<small class="text-muted akv-port-svc" tabindex="0" data-akv-tip="{{ $svcTooltip }}" aria-description="{{ $svcTooltip }}">{{ $svc }}</small>@endif
                                         @if($canNamePort && empty($portRes['isCustom']))
-                                            <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="" data-port="{{ $portStr }}" title="Name this port in Settings">Name this port</button>
+                                            <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="" data-port="{{ $portStr }}" aria-label="Name port {{ $portStr }} in Settings">Name this port</button>
                                         @endif
                                         <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_port' => $portStr]) }}" title="Exclude port {{ $portStr }}" aria-label="Exclude port {{ $portStr }}">−</a>
                                     @else

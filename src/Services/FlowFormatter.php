@@ -1345,6 +1345,40 @@ final class FlowFormatter
     }
 
     /**
+     * Format switch port lists as one line per direction for tooltips:
+     *   "In: 2/1/21, 1/1/24\nOut: 1/1/23, 0/4"
+     *
+     * @param list<string> $inPorts
+     * @param list<string> $outPorts
+     */
+    public static function formatDirectionPortsTooltip(array $inPorts, array $outPorts = []): string
+    {
+        $clean = static function (array $ports): array {
+            $seen = [];
+            foreach ($ports as $p) {
+                $v = trim((string) $p);
+                if ($v !== '' && ! isset($seen[$v])) {
+                    $seen[$v] = true;
+                }
+            }
+
+            return array_keys($seen);
+        };
+
+        $lines = [];
+        $inList = $clean($inPorts);
+        $outList = $clean($outPorts);
+        if ($inList !== []) {
+            $lines[] = 'In: '.implode(', ', $inList);
+        }
+        if ($outList !== []) {
+            $lines[] = 'Out: '.implode(', ', $outList);
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
      * Resolve unified directional switch ports (`busiest ingress → busiest egress`) for a
      * conversation pair across Top conversations and Conversation explorer.
      *
@@ -1402,21 +1436,13 @@ final class FlowFormatter
             }
         }
 
-        $tooltipParts = [];
-        if ($in['all'] !== []) {
-            $tooltipParts[] = 'Ingress: '.implode(', ', $in['all']);
-        }
-        if ($out['all'] !== []) {
-            $tooltipParts[] = 'Egress: '.implode(', ', $out['all']);
-        }
-
         return [
             'in' => $in,
             'out' => $out,
             'srcIsOther' => $srcIsOther,
             'dstIsOther' => $dstIsOther,
             'moreCount' => count($extraDistinct),
-            'moreTooltip' => implode(' · ', $tooltipParts),
+            'moreTooltip' => self::formatDirectionPortsTooltip($in['all'], $out['all']),
         ];
     }
 
