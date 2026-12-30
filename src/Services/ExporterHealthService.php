@@ -115,9 +115,21 @@ final class ExporterHealthService
         int $delayedSeconds = self::DEFAULT_DELAYED_SECONDS,
         int $silentSeconds = self::DEFAULT_SILENT_SECONDS,
         float $unknownPctWarn = self::DEFAULT_UNKNOWN_PCT_WARN,
-        bool $expectedToExport = true
+        bool $expectedToExport = true,
+        bool $exporterStatusKnown = true
     ): array {
         if (! $expectedToExport) {
+            if (! $exporterStatusKnown) {
+                return [
+                    'status' => 'unknown',
+                    'label' => 'Status unverified',
+                    'severity' => 1,
+                    'reason' => $collectorReachable
+                        ? 'Akvorado exporter list is unavailable; could not verify whether this device is expected to export flows.'
+                        : 'Akvorado collector API and exporter list could not be reached.',
+                ];
+            }
+
             return [
                 'status' => 'not_configured',
                 'label' => 'Not configured',
@@ -306,9 +318,9 @@ final class ExporterHealthService
         $startIso = $now->sub(new \DateInterval('PT60M'))->format('Y-m-d\TH:i:s\Z');
 
         // 1. Collector health & per-exporter flow telemetry (3 parallel cached queries).
-        $exporterLimit = max(50, min(250, $this->client->dimensionsLimit()));
+        $exporterLimit = $this->client->boundedLimit(250);
         $cacheTtl = max(15, min(120, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0330-health:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
+        $cacheKey = 'akvorado-flow-v0346-health:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
 
         $collectorLastTs = null;
         $collectorLag = null;
@@ -367,7 +379,9 @@ final class ExporterHealthService
         }
 
         $known = $this->inventory->known();
-        $knownAddresses = $known['addresses'] ?? [];
+        $knownAvailable = ! empty($known['ok']);
+        $knownMessage = $knownAvailable ? '' : (string) ($known['message'] ?? 'Akvorado exporter inventory unavailable; status is unknown.');
+        $knownAddresses = $knownAvailable ? ($known['addresses'] ?? []) : [];
 
         // 2. Load authorized LibreNMS devices in scope.
         $deviceQuery = Device::query()->where('disabled', 0);
@@ -441,9 +455,10 @@ final class ExporterHealthService
 
             $snmpBps = $snmpRatesByDevice[(int) $device->device_id] ?? 0.0;
             $deviceUp = (int) ($device->status ?? 1) === 1;
-            $knownExporter = isset($knownAddresses[$canonical]);
+            $knownExporter = $knownAvailable && isset($knownAddresses[$canonical]);
             // Under IP auto-match (confirmed === false), switches that have never exported to
-            // Akvorado are NOT expected exporters and must not fire CRITICAL no_flows alerts.
+            // Akvorado are NOT expected exporters ONLY when known() succeeded. When known() fails,
+            // unconfirmed inactive devices cannot be verified and must be classified as unknown.
             $expectedToExport = ! empty($resolved['confirmed']) || $knownExporter || $ageSeconds !== null;
 
             $classification = self::classify(
@@ -457,7 +472,8 @@ final class ExporterHealthService
                 self::DEFAULT_DELAYED_SECONDS,
                 $silentSeconds,
                 $unknownPctWarn,
-                $expectedToExport
+                $expectedToExport,
+                $knownAvailable
             );
 
             $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
@@ -489,8 +505,8 @@ final class ExporterHealthService
         $rows = self::sortRows($rows);
 
         $totalEvaluated = count($rows);
-        $expectedCount = max(0, $totalEvaluated - $counts['not_configured']);
-        $eligibleForScore = max(0, $expectedCount - $counts['device_down'] - $counts['idle']);
+        $expectedCount = max(0, $totalEvaluated - $counts['not_configured'] - $counts['unknown']);
+        $eligibleForScore = max(0, $expectedCount - $counts['device_down'] - $counts['idle']) + $counts['unknown'];
         $healthyPct = $eligibleForScore > 0
             ? round(100.0 * $counts['healthy'] / $eligibleForScore, 1)
             : ($expectedCount > 0 ? 100.0 : 0.0);
@@ -502,7 +518,7 @@ final class ExporterHealthService
             if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn) {
                 $unknownMappingCount++;
             }
-            if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured'], true)) {
+            if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured', 'unknown'], true)) {
                 $disagreementCount++;
             }
             if ($r['age_seconds'] !== null && ($freshestAge === null || $r['age_seconds'] < $freshestAge)) {
@@ -515,7 +531,9 @@ final class ExporterHealthService
             'expectedExporters' => $expectedCount,
             'activeExporters' => $counts['healthy'] + $counts['delayed'],
             'silentExporters' => $counts['no_flows'],
+            'unknownExporters' => $counts['unknown'],
             'notConfiguredExporters' => $counts['not_configured'],
+            'knownAvailable' => $knownAvailable,
             'unknownMappingCount' => $unknownMappingCount,
             'disagreementCount' => $disagreementCount,
             'lastSuccessfulCollectionAge' => $freshestAge,
@@ -527,12 +545,14 @@ final class ExporterHealthService
         $overallSeverity = 0;
         if (! $collectorReachable || ($collectorLag !== null && $collectorLag > 600) || $counts['no_flows'] > 0) {
             $overallSeverity = 2;
-        } elseif (($collectorLag !== null && $collectorLag > 120) || $counts['delayed'] > 0) {
+        } elseif (($collectorLag !== null && $collectorLag > 120) || $counts['delayed'] > 0 || $counts['unknown'] > 0 || ! $knownAvailable) {
             $overallSeverity = 1;
         }
 
         return [
             'collectorReachable' => $collectorReachable,
+            'knownAvailable' => $knownAvailable,
+            'knownMessage' => $knownMessage,
             'collectorLastTs' => $collectorLastTs,
             'collectorLagSeconds' => $collectorLag,
             'collectorLagLabel' => $collectorLag !== null ? self::formatAge($collectorLag) : 'Unknown',

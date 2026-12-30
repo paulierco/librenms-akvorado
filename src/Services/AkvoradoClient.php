@@ -68,6 +68,12 @@ final class AkvoradoClient
         return $this->consoleConfiguration()['dimensionsLimit'];
     }
 
+    /** Clamp a requested graph/line or graph/sankey limit to Akvorado's console.dimensions-limit. */
+    public function boundedLimit(int $wanted): int
+    {
+        return max(1, min($wanted, $this->dimensionsLimit()));
+    }
+
     /** Return the newest ingested flow unix timestamp (UTC seconds), or null if unavailable. */
     public function flowLastTimestamp(): ?int
     {

@@ -96,17 +96,34 @@
                     Enter one or more source VLAN/subnet ranges (for example <code>Production VLAN=10.65.20.0/24</code>) to generate an evidence-based firewall rule review matrix with days observed, infrequent-flow flags, DNS/LibreNMS/Nautobot enrichment, and CSV/PDF export.
                 </div>
             @elseif(empty($report['ok']))
-                <div class="alert alert-warning">{{ $report['message'] ?? 'Firewall readiness report unavailable.' }}</div>
+                <div class="alert alert-danger" role="alert">{{ $report['message'] ?? 'Firewall readiness report unavailable.' }}</div>
             @else
+                @php
+                    $failedSlices = (int) ($report['failedSlices'] ?? 0);
+                    $requestedSlices = (int) ($report['requestedSlices'] ?? ($report['sliceCount'] ?? 1));
+                    $successfulSlices = (int) ($report['successfulSlices'] ?? ($report['sliceCount'] ?? 1));
+                    $showMigrationCol = !empty($report['compareAfterMigration']) && !empty($report['postMigrationAvailable']);
+                @endphp
+                @if($failedSlices > 0)
+                    <div class="alert alert-warning" role="alert" style="font-size:12px;margin-bottom:10px">
+                        <strong>Incomplete baseline slices:</strong> {{ $failedSlices }} of {{ $requestedSlices }} baseline time slice(s) failed to load from Akvorado.
+                        Window figures reflect only the {{ $successfulSlices }} successful slice(s); failed slices are not treated as empty traffic.
+                    </div>
+                @endif
+                @if(!empty($report['compareAfterMigration']) && empty($report['postMigrationAvailable']))
+                    <div class="alert alert-warning" role="alert" style="font-size:12px;margin-bottom:10px">
+                        <strong>Post-migration comparison unavailable:</strong> {{ $report['postMigrationWarning'] ?? 'The last-24h Akvorado query failed; before-vs-after migration status could not be computed.' }}
+                    </div>
+                @endif
                 <div class="akv-caveat-bar" role="status">
                     <strong>Evidence &amp; Coverage:</strong>
-                    {{ $report['includedExporters'] }}/{{ $report['totalExporters'] }} authorized exporters queried over {{ $report['observationDays'] }} days ({{ (int) ($report['sliceCount'] ?? 1) }} slices, top {{ (int) ($report['sliceLimit'] ?? 80) }} flows/slice) ·
+                    {{ $report['includedExporters'] }}/{{ $report['totalExporters'] }} authorized exporters queried over {{ $report['observationDays'] }} days ({{ $successfulSlices }}@if($failedSlices > 0)/{{ $requestedSlices }}@endif slices, top {{ (int) ($report['sliceLimit'] ?? 50) }} flows/slice) ·
                     {{ count($rows) }} unique flows · {{ (int) $report['infrequentCount'] }} infrequent ·
-                    @if(!empty($report['compareAfterMigration']))
+                    @if($showMigrationCol)
                         {{ (int) $report['droppedAfterCount'] }} dropped post-migration · {{ (int) $report['newAfterCount'] }} new post-migration ·
                     @endif
                     @if(!empty($report['truncated']))
-                        <strong>Truncated: {{ (int) $report['truncatedSlices'] }} slice(s) reached the top-{{ (int) ($report['sliceLimit'] ?? 80) }} cap</strong> (lower-volume flows may be omitted).
+                        <strong>Truncated: {{ (int) $report['truncatedSlices'] }} slice(s) reached the top-{{ (int) ($report['sliceLimit'] ?? 50) }} cap</strong> (lower-volume flows may be omitted).
                     @endif
                     <span class="akv-help-tip" title="{{ $report['caveat'] }}">?</span>
                 </div>
@@ -121,7 +138,7 @@
                                 <th>Port / Service</th>
                                 <th>Observed windows</th>
                                 <th>Last seen</th>
-                                @if(!empty($report['compareAfterMigration']))<th>Migration status</th>@endif
+                                @if($showMigrationCol)<th>Migration status</th>@endif
                                 <th style="text-align:right">Avg bitrate</th>
                             </tr>
                         </thead>
@@ -149,7 +166,7 @@
                                         @if(!empty($r['infrequent']))<span class="label label-warning" style="margin-left:4px">Infrequent</span>@endif
                                     </td>
                                     <td class="text-muted">{{ $r['lastSeen'] }}</td>
-                                    @if(!empty($report['compareAfterMigration']))
+                                    @if($showMigrationCol)
                                         <td>
                                             @php $md = $r['migrationDelta'] ?? 'preserved'; @endphp
                                             <span class="label {{ $md === 'dropped_after' ? 'label-danger' : ($md === 'new_after' ? 'label-warning' : 'label-success') }}">

@@ -139,23 +139,28 @@ final class GlobalTrafficService
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $filterExpression = FlowQuery::multiExporterFilter($exporterIps, $focus);
 
+        $rankLimit = $this->client->boundedLimit(15);
+        $convLimit = $this->client->boundedLimit(20);
+
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0100-global:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-global:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,
             'dimension' => $dimension,
             'limitType' => $limitType,
             'filter' => $filterExpression,
+            'rankLimit' => $rankLimit,
+            'convLimit' => $convLimit,
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType): array {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType, $rankLimit, $convLimit): array {
                 $requests = [
-                    'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, 15, $focus, $limitType)],
-                    'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', 15, $focus, $limitType)],
-                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', 15, $focus, $limitType)],
-                    'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, 20, $focus, $limitType)],
+                    'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, $rankLimit, $focus, $limitType)],
+                    'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', $rankLimit, $focus, $limitType)],
+                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', $rankLimit, $focus, $limitType)],
+                    'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, $convLimit, $focus, $limitType)],
                 ];
                 $responses = $this->client->postPool($requests);
                 $out = [];
@@ -203,13 +208,13 @@ final class GlobalTrafficService
             ];
         }
 
-        $rankings = $raw['rankings'] !== null ? FlowFormatter::rankings($raw['rankings'], $metric, 15, $dimension) : [];
+        $rankings = $raw['rankings'] !== null ? FlowFormatter::rankings($raw['rankings'], $metric, $rankLimit, $dimension) : [];
         if ($raw['rankings'] === null) { $partial[] = 'top talkers'; }
 
-        $exporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], 'l3bps', 15, 'ExporterAddress') : [];
+        $exporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], 'l3bps', $rankLimit, 'ExporterAddress') : [];
         if ($raw['exporters'] === null) { $partial[] = 'exporters'; }
 
-        $ports = $raw['ports'] !== null ? FlowFormatter::rankings($raw['ports'], 'l3bps', 15, 'DstPort') : [];
+        $ports = $raw['ports'] !== null ? FlowFormatter::rankings($raw['ports'], 'l3bps', $rankLimit, 'DstPort') : [];
         $ports = array_slice(array_values(array_filter(
             $ports,
             static function (array $row): bool {
@@ -222,7 +227,7 @@ final class GlobalTrafficService
         )), 0, 12);
         if ($raw['ports'] === null) { $partial[] = 'destination ports'; }
 
-        $conversations = $raw['conversations'] !== null ? FlowFormatter::conversations($raw['conversations'], 20) : [];
+        $conversations = $raw['conversations'] !== null ? FlowFormatter::conversations($raw['conversations'], $convLimit) : [];
         if ($raw['conversations'] === null) { $partial[] = 'conversations'; }
 
         $ipsToEnrich = [];

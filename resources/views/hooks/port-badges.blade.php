@@ -159,45 +159,4 @@
     @else
         <span class="text-muted">—</span>
     @endif
-@elseif($mode === 'talker_meta')
-    @if($switchPorts !== [] || !empty($serviceInfo['ports']))
-        <div class="akv-talker-ports">
-            @foreach($switchPorts as $swp)
-                @php
-                    $swName = $swp['ifName'];
-                    $swMap = $switchPortMap[$swName] ?? null;
-                    $swPortId = $swp['port_id'] ?? ($swMap['port_id'] ?? null);
-                    $swAlias = $swp['ifAlias'] ?? ($swMap['ifAlias'] ?? '');
-                    $isFdb = ($swp['source'] ?? 'flow') === 'fdb';
-                    $swTitle = ($isFdb ? 'FDB port on this switch: ' : 'Switch port: ')
-                        .$swName
-                        .(!empty($swp['vlan']) ? ' (VLAN '.$swp['vlan'].')' : '')
-                        .($swAlias !== '' ? ' — '.$swAlias : '')
-                        .($canDrill && $swPortId ? ' · Click to filter' : '');
-                @endphp
-                @if($canDrill && $swPortId)
-                    <a class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $swPortId, 'lag_members' => null]) }}" title="{{ $swTitle }}"><i class="fa fa-plug" aria-hidden="true"></i> {{ $swName }}</a>
-                @else
-                    <span class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" title="{{ $swTitle }}"><i class="fa fa-plug" aria-hidden="true"></i> {{ $swName }}</span>
-                @endif
-            @endforeach
-            @foreach(($serviceInfo['ports'] ?? []) as $sp)
-                @php
-                    $spChange = ['dst_port' => $sp['port']];
-                    if (!empty($sp['protoNum'])) {
-                        $spChange['proto'] = $sp['protoNum'];
-                    }
-                    $spTitle = 'Filter to '.$sp['label'].($sp['service'] ? ' ('.$sp['service'].')' : '');
-                @endphp
-                @if($canDrill)
-                    <a class="akv-svc-badge" data-akv-filter-link href="{{ $drillUrl($spChange) }}" title="{{ $spTitle }}">{{ $sp['label'] }}@if($sp['service']) <span class="akv-svc-name">{{ $sp['service'] }}</span>@endif</a>
-                @else
-                    <span class="akv-svc-badge" title="{{ $spTitle }}">{{ $sp['label'] }}@if($sp['service']) <span class="akv-svc-name">{{ $sp['service'] }}</span>@endif</span>
-                @endif
-            @endforeach
-            @if(($serviceInfo['more'] ?? 0) > 0)
-                <span class="akv-port-more" title="{{ $serviceInfo['more'] }} additional destination port(s) observed">+{{ $serviceInfo['more'] }}</span>
-            @endif
-        </div>
-    @endif
 @endif

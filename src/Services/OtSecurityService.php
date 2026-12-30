@@ -419,11 +419,16 @@ final class OtSecurityService
         $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
         $prevStartIso = $startDt->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
 
+        $generalLimit = $this->client->boundedLimit(100);
+        $otPortLimit = $this->client->boundedLimit(60);
+
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0190-ot:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-ot:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'filter' => $scopeFilter,
+            'generalLimit' => $generalLimit,
+            'otPortLimit' => $otPortLimit,
         ]));
 
         try {
@@ -437,7 +442,7 @@ final class OtSecurityService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $scopeFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 100, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $generalLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'ot_flows' => [
@@ -445,7 +450,7 @@ final class OtSecurityService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $otPortFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $otPortLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'prev_ot_flows' => [
@@ -453,7 +458,7 @@ final class OtSecurityService
                         'payload' => [
                             'start' => $prevStartIso, 'end' => $startIso,
                             'filter' => $otPortFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $otPortLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ];
@@ -473,13 +478,39 @@ final class OtSecurityService
             return ['ok' => false, 'empty' => false, 'message' => 'Could not reach Akvorado for OT security telemetry.', 'zonesConfigured' => $zones !== [], 'zones' => $zones];
         }
 
-        $detailed = $raw['detailed'] !== null ? FlowFormatter::detailedFlows($raw['detailed'], 100) : [];
-        $otFlows = $raw['ot_flows'] !== null ? FlowFormatter::detailedFlows($raw['ot_flows'], 60) : [];
-        $prevOtConvs = $raw['prev_ot_flows'] !== null ? FlowFormatter::conversations($raw['prev_ot_flows'], 60) : [];
+        $detailedFailed = ($raw['detailed'] ?? null) === null;
+        $otFlowsFailed = ($raw['ot_flows'] ?? null) === null;
+        $prevOtFailed = ($raw['prev_ot_flows'] ?? null) === null;
+
+        if ($detailedFailed && $otFlowsFailed) {
+            return [
+                'ok' => false,
+                'empty' => false,
+                'message' => 'Akvorado OT security queries failed (both general and OT-port flow queries returned errors). Policy compliance could not be evaluated.',
+                'zonesConfigured' => $zones !== [],
+                'zones' => $zones,
+            ];
+        }
+
+        $partial = [];
+        if ($detailedFailed) {
+            $partial[] = 'General cross-zone flows (detailed query failed) — zone policy matrix and violation counts are incomplete.';
+        }
+        if ($otFlowsFailed) {
+            $partial[] = 'Industrial / OT-port flows (ot_flows query failed) — OT protocol detection, OT assets, and new OT relationships are incomplete.';
+        }
+        if ($prevOtFailed) {
+            $partial[] = 'Previous-period OT baseline (prev_ot_flows query failed) — new OT relationship detection is unavailable.';
+        }
+        $policyEvaluationIncomplete = $detailedFailed || $otFlowsFailed;
+
+        $detailed = ! $detailedFailed ? FlowFormatter::detailedFlows($raw['detailed'], $generalLimit) : [];
+        $otFlows = ! $otFlowsFailed ? FlowFormatter::detailedFlows($raw['ot_flows'], $otPortLimit) : [];
+        $prevOtConvs = ! $prevOtFailed ? FlowFormatter::conversations($raw['prev_ot_flows'], $otPortLimit) : [];
 
         // Combine general + OT flows for zone matrix & policy evaluation.
         $allFlows = array_merge($detailed, $otFlows);
-        $truncated = count($detailed) >= 100 || count($otFlows) >= 60;
+        $truncated = count($detailed) >= $generalLimit || count($otFlows) >= $otPortLimit;
         $matrix = self::evaluateFlows($allFlows, $zones, $approvedMatrix);
 
         // Summarize observed OT protocols (port-based estimate).
@@ -625,8 +656,12 @@ final class OtSecurityService
             'experimental' => true,
             'truncated' => $truncated,
             'evaluatedFlowCount' => count($allFlows),
-            'generalLimit' => 100,
-            'otPortLimit' => 60,
+            'generalLimit' => $generalLimit,
+            'otPortLimit' => $otPortLimit,
+            'partial' => $partial,
+            'policyEvaluationIncomplete' => $policyEvaluationIncomplete,
+            'otFlowsAvailable' => ! $otFlowsFailed,
+            'prevOtAvailable' => ! $prevOtFailed,
             'matrix' => $matrix,
             'otProtocols' => $otProtocolSummary,
             'otAssets' => array_slice($otAssets, 0, 20, true),

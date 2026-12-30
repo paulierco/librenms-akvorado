@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.34.6
+
+> **Important upgrade notice:** On Akvorado installations using the default `console.dimensions-limit` (50), **OT Security** and **Firewall Readiness** (as well as Dependency Mapping and switch-level anomaly port lookups) sent `limit` values above 50, which Akvorado rejected with an HTTP error — causing **OT Security** and **Firewall Readiness** to silently display empty results or `0 violations`. **Please re-check your OT Security and Firewall Readiness pages after updating to `v0.34.6`.**
+
+- **Respect Akvorado `console.dimensions-limit` Across All Graph Queries:**
+  - Added `AkvoradoClient::boundedLimit(int $wanted): int` and applied it across `OtSecurityService`, `FirewallMigrationService`, `DependencyMapService`, `AnomalyDetectionService`, `ExporterHealthService` (fixing `max(50, ...)` ignoring limits below 50), `ExporterInventory`, `TrafficService`, `GlobalTrafficService`, `IpInvestigatorService`, `PathInvestigationService`, `SiteRegionalOverviewService`, `BroadcastMulticastService`, `QosAnalysisService`, `SpikeInvestigationService`, `LanPortInvestigationService`, `PortVisibility`, and `PeriodComparison`.
+  - Updated formatter caps, truncation detection, `generalLimit`/`otPortLimit`/`sliceLimit`, and caveat text to reflect the effective bounded limit, and bumped cache key prefixes with the effective limit included so stale failed responses are never reused.
+- **Never Report Failed Queries as "No Findings":**
+  - **OT Security (`OtSecurityService`, `ot/index.blade.php`):** Returns `ok = false` when both `detailed` and `ot_flows` fail; when any subset of `detailed`, `ot_flows`, or `prev_ot_flows` fails, returns explicit `partial` warnings shown above the KPIs and marks KPI cards as `Incomplete` / `Unavailable` rather than displaying a clean `0 violations`.
+  - **Firewall Readiness (`FirewallMigrationService`, `firewall/index.blade.php`):** Returns `ok = false` when all baseline slices fail; counts and displays failed slices and excludes them from `X/Y windows` denominators instead of treating failed slices as empty traffic; flags unavailable post-migration comparisons without showing false `Preserved`/`Dropped after` statuses.
+  - **Dependency Mapping (`DependencyMapService`, `dependencies/index.blade.php`):** Explicitly reports Akvorado query failures when both queries fail; when only the `recent` query fails, preserves baseline dependencies without falsely classifying them as `Missing communication`.
+- **Port-Scoped FDB Authorization (`IpEnricher::resolveLocalSwitchPorts()`):**
+  - Restricted local switch FDB port resolution to ports the viewer is permitted to view (`Port::hasAccess($viewer)` + `Gate::forUser($viewer)->allows('view', $port)`), closing an information leak for port-restricted users on `PortTab`.
+  - Ranked all switch FDB candidates first so when an IP's best access port is hidden from the viewer, no result is returned rather than falling back to a visible trunk/uplink port.
+- **Correct Switch Port Resolution for Egress-Only Exporters:**
+  - Extracted `FlowFormatter::resolveTalkerSwitchPorts()` from `panel.blade.php` and fixed the priority order to `primary direction → local FDB → opposite direction → directional fallback (in:/out:)`, so an endpoint attached to `1/1/5` on an egress-only exporter resolves to `1/1/5` via the reverse flow instead of `out: 2/1/1` (uplink).
+- **Site Overview & Exporter Health Verification and Count/Link Alignment:**
+  - Checked `$known['ok']` in both `ExporterHealthService` and `SiteRegionalOverviewService`: when Akvorado's `widget/exporters` list is unavailable, unconfirmed inactive devices are classified as `unknown` (`Status unverified`) with a visible warning rather than `not_configured` (preventing false `"All expected exporters sending"` banners).
+  - Aligned Site Overview's `"N require investigation →"` count (`attentionExporters = no_flows + delayed + unknown`, excluding `device_down` and `idle`) with Exporter Health's `status=attention` filter, and added `unknown` and `not_configured` to `ExporterHealthController`'s allowed status filters.
+- **Cleanup:**
+  - Removed duplicate `AkvoradoTab::buildSwitchPortMap()` in favor of `IpEnricher::switchPortMap()`.
+  - Removed the unused `talker_meta` branch from `resources/views/hooks/port-badges.blade.php` (and unused `.akv-talker-ports` CSS).
+  - Aligned `TrafficService`'s `conversationInterfaces` request and formatter cap to `FlowQuery::CONVERSATION_IF_LIMIT` (`30`, matching `FlowQuery::sankey()`'s cap and bounded by `dimensions-limit`).
+
 ## v0.34.5
 
 - **Spacious, Uncrowded Communications Map (Sankey):**

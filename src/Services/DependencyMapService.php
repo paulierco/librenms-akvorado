@@ -115,7 +115,7 @@ final class DependencyMapService
      * classify each service relationship as Expected, Newly observed, or Missing communication.
      *
      * @param ?list<array{destination:string,protocol:string,port:string,bps:float}> $baseline Null if baseline query failed
-     * @param list<array{destination:string,protocol:string,port:string,bps:float}> $recent
+     * @param ?list<array{destination:string,protocol:string,port:string,bps:float}> $recent Null if recent query failed
      * @param float $minBps Minimum bitrate noise floor
      * @return array{
      *     dependencies:list<array<string,mixed>>,
@@ -123,12 +123,13 @@ final class DependencyMapService
      *     newCount:int,
      *     missingCount:int,
      *     filteredReplyCount:int,
-     *     baselineAvailable:bool
+     *     baselineAvailable:bool,
+     *     recentAvailable:bool
      * }
      */
     public static function classifyDependencies(
         ?array $baseline,
-        array $recent,
+        ?array $recent,
         float $minBps = 10_000.0,
         int $recentMinutes = 60,
         bool $includeEphemeralReplies = false
@@ -147,13 +148,15 @@ final class DependencyMapService
         }
 
         $recentMap = [];
-        foreach ($recent as $row) {
-            if (! $includeEphemeralReplies && self::isLikelyEphemeralReply((string) $row['protocol'], (string) $row['port'])) {
-                $filteredReplyCount++;
-                continue;
+        if ($recent !== null) {
+            foreach ($recent as $row) {
+                if (! $includeEphemeralReplies && self::isLikelyEphemeralReply((string) $row['protocol'], (string) $row['port'])) {
+                    $filteredReplyCount++;
+                    continue;
+                }
+                $k = $row['destination'].'|'.$row['protocol'].'|'.$row['port'];
+                $recentMap[$k] = $row;
             }
-            $k = $row['destination'].'|'.$row['protocol'].'|'.$row['port'];
-            $recentMap[$k] = $row;
         }
 
         $allKeys = array_unique(array_merge(array_keys($baseMap), array_keys($recentMap)));
@@ -180,6 +183,10 @@ final class DependencyMapService
             if ($baseline === null) {
                 $class = self::CLASS_EXPECTED;
                 $lastSeen = 'Active (baseline unavailable)';
+                $expectedCount++;
+            } elseif ($recent === null) {
+                $class = self::CLASS_EXPECTED;
+                $lastSeen = 'Baseline only (recent query unavailable)';
                 $expectedCount++;
             } elseif ($b !== null && $r !== null) {
                 $class = self::CLASS_EXPECTED;
@@ -229,6 +236,7 @@ final class DependencyMapService
             'missingCount' => $missingCount,
             'filteredReplyCount' => $filteredReplyCount,
             'baselineAvailable' => $baseline !== null,
+            'recentAvailable' => $recent !== null,
         ];
     }
 
@@ -314,12 +322,15 @@ final class DependencyMapService
         $recentStartIso = $recentStartDt->format('Y-m-d\TH:i:s\Z');
         $baseStartIso = $recentStartDt->sub(new \DateInterval('P'.$baselineDays.'D'))->format('Y-m-d\TH:i:s\Z');
 
+        $depLimit = $this->client->boundedLimit(60);
+
         $cacheTtl = max(30, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0280-deps:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-deps:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'filter' => $fullFilter,
             'recent' => $recentMinutes,
             'baseDays' => $baselineDays,
+            'limit' => $depLimit,
         ]));
 
         try {
@@ -333,7 +344,7 @@ final class DependencyMapService
                         'payload' => [
                             'start' => $baseStartIso, 'end' => $recentStartIso,
                             'filter' => $fullFilter, 'dimensions' => ['DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $depLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'recent' => [
@@ -341,7 +352,7 @@ final class DependencyMapService
                         'payload' => [
                             'start' => $recentStartIso, 'end' => $endIso,
                             'filter' => $fullFilter, 'dimensions' => ['DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 60, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $depLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ]);
@@ -361,11 +372,11 @@ final class DependencyMapService
         }
 
         if ($raw['baseline'] === null && $raw['recent'] === null) {
-            return ['ok' => false, 'message' => 'Akvorado returned neither historical nor recent flow data for this target.'];
+            return ['ok' => false, 'message' => 'Akvorado dependency queries failed (both historical baseline and recent queries returned errors).'];
         }
 
-        $baseRows = $raw['baseline'] !== null ? self::extractDependencies($raw['baseline'], 60) : null;
-        $recentRows = $raw['recent'] !== null ? self::extractDependencies($raw['recent'], 60) : [];
+        $baseRows = $raw['baseline'] !== null ? self::extractDependencies($raw['baseline'], $depLimit) : null;
+        $recentRows = $raw['recent'] !== null ? self::extractDependencies($raw['recent'], $depLimit) : null;
 
         $classified = self::classifyDependencies($baseRows, $recentRows, 10_000.0, $recentMinutes, $includeEphemeralReplies);
 
@@ -379,6 +390,8 @@ final class DependencyMapService
             'resolvedDevice' => $resolvedDevice,
             'recentMinutes' => $recentMinutes,
             'baselineDays' => $baselineDays,
+            'queryLimit' => $depLimit,
+            'truncated' => (is_array($baseRows) && count($baseRows) >= $depLimit) || (is_array($recentRows) && count($recentRows) >= $depLimit),
             'dependencies' => $classified['dependencies'],
             'expectedCount' => $classified['expectedCount'],
             'newCount' => $classified['newCount'],
@@ -386,6 +399,7 @@ final class DependencyMapService
             'includeEphemeral' => $includeEphemeralReplies,
             'missingCount' => $classified['missingCount'],
             'baselineAvailable' => $classified['baselineAvailable'],
+            'recentAvailable' => $classified['recentAvailable'],
             'ipDevices' => $ipDevices,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];

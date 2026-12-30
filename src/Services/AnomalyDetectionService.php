@@ -853,13 +853,20 @@ final class AnomalyDetectionService
         $hasDstCountry = in_array('DstCountry', $advertised, true);
         $hasDstAs = in_array('DstAS', $advertised, true);
 
+        $baseLimit = $this->boundedLimit(50);
+        $obsLimit = $this->boundedLimit(25);
+        $portIfLimit = $this->boundedLimit(60);
+        $convIfLimit = $this->boundedLimit(40);
+
         $cacheTtl = max(60, min(600, (int) config('akvorado-flow.cache_seconds', 60) * 3));
-        $cacheKey = 'akvorado-flow-v0250-anomalies:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-anomalies:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'filter' => $baseFilter,
             'days' => $baseSpanDays,
             'res' => $spec['key'],
             'endTs' => $endTs,
+            'baseLimit' => $baseLimit,
+            'obsLimit' => $obsLimit,
         ]));
 
         $cacheHit = false;
@@ -907,7 +914,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $baseStartIso, 'end' => $obsStartIso,
                             'filter' => $baseFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $baseLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'conv_obs' => [
@@ -915,7 +922,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso, 'end' => $endIso,
                             'filter' => $baseFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $obsLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'port_base' => [
@@ -923,7 +930,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $baseStartIso, 'end' => $obsStartIso,
                             'filter' => $baseFilter, 'dimensions' => ['Proto', 'DstPort'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $baseLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'port_obs' => [
@@ -931,7 +938,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso, 'end' => $endIso,
                             'filter' => $baseFilter, 'dimensions' => ['Proto', 'DstPort'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $obsLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ];
@@ -942,7 +949,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $baseStartIso, 'end' => $obsStartIso,
                             'filter' => $baseFilter, 'dimensions' => ['DstCountry'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
+                            'limit' => $baseLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
                         ],
                     ];
                     $requests['country_obs'] = [
@@ -950,7 +957,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso, 'end' => $endIso,
                             'filter' => $baseFilter, 'dimensions' => ['DstCountry'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
+                            'limit' => $obsLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
                         ],
                     ];
                 }
@@ -960,7 +967,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $baseStartIso, 'end' => $obsStartIso,
                             'filter' => $baseFilter, 'dimensions' => ['DstAS'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
+                            'limit' => $baseLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
                         ],
                     ];
                     $requests['as_obs'] = [
@@ -968,7 +975,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso, 'end' => $endIso,
                             'filter' => $baseFilter, 'dimensions' => ['DstAS'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
+                            'limit' => $obsLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
                         ],
                     ];
                 }
@@ -1066,15 +1073,15 @@ final class AnomalyDetectionService
         );
         $newPorts = (($raw['port_obs'] ?? null) !== null && ($raw['port_base'] ?? null) !== null)
             ? self::detectNovelItems(
-                $mapPorts(FlowFormatter::protocolPorts($raw['port_obs'], 25), 25),
-                $mapPorts(FlowFormatter::protocolPorts($raw['port_base'], 50), 50),
+                $mapPorts(FlowFormatter::protocolPorts($raw['port_obs'], $obsLimit), $obsLimit),
+                $mapPorts(FlowFormatter::protocolPorts($raw['port_base'], $baseLimit), $baseLimit),
                 $minBps * 0.1,
                 10
             )
             : [];
 
         // Verified novel conversations: run bounded targeted historical queries for candidates
-        // missing from the top-50 historical ranking so long-standing low-rank flows (e.g. PLC->SCADA)
+        // missing from the historical ranking so long-standing low-rank flows (e.g. PLC->SCADA)
         // are never falsely classified as new.
         $mapConv = static fn (array $rows): array => array_map(
             static fn (array $r): array => [
@@ -1085,8 +1092,8 @@ final class AnomalyDetectionService
             ],
             $rows
         );
-        $convCurrent = ($raw['conv_obs'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_obs'], 25)) : [];
-        $convBaseline = ($raw['conv_base'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_base'], 50)) : null;
+        $convCurrent = ($raw['conv_obs'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_obs'], $obsLimit)) : [];
+        $convBaseline = ($raw['conv_base'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_base'], $baseLimit)) : null;
 
         $targetedPresence = [];
         $verifyReqs = [];
@@ -1143,13 +1150,15 @@ final class AnomalyDetectionService
         $ifCacheKey = null;
         $ifCached = null;
         if ($ifName === null && ($portIfClauses !== [] || $convIfClauses !== [])) {
-            $ifCacheKey = 'akvorado-flow-v0342-anom-if:'.hash('sha256', json_encode([
+            $ifCacheKey = 'akvorado-flow-v0346-anom-if:'.hash('sha256', json_encode([
                 'url' => (string) config('akvorado-flow.url', ''),
                 'filter' => $baseFilter,
                 'obsStart' => $obsStartIso,
                 'end' => $endIso,
                 'ports' => $portIfClauses,
                 'convs' => $convIfClauses,
+                'portIfLimit' => $portIfLimit,
+                'convIfLimit' => $convIfLimit,
             ]));
             try {
                 $cachedIf = $forceRefresh ? null : Cache::get($ifCacheKey);
@@ -1170,7 +1179,7 @@ final class AnomalyDetectionService
                             'end' => $endIso,
                             'filter' => '('.$baseFilter.') AND ('.implode(' OR ', $portIfClauses).')',
                             'dimensions' => ['Proto', 'DstPort', 'InIfName', 'OutIfName'],
-                            'limit' => 60,
+                            'limit' => $portIfLimit,
                             'limitType' => 'avg',
                             'units' => 'l3bps',
                             'bidirectional' => false,
@@ -1185,7 +1194,7 @@ final class AnomalyDetectionService
                             'end' => $endIso,
                             'filter' => '('.$baseFilter.') AND ('.implode(' OR ', $convIfClauses).')',
                             'dimensions' => ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'],
-                            'limit' => 40,
+                            'limit' => $convIfLimit,
                             'limitType' => 'avg',
                             'units' => 'l3bps',
                             'bidirectional' => false,
@@ -1219,7 +1228,7 @@ final class AnomalyDetectionService
                     if (isset($verifyReqs['__port_if'])) {
                         $pRes = $verifyRes['__port_if'] ?? null;
                         if (is_array($pRes) && ! empty($pRes['ok']) && is_array($pRes['data'] ?? null)) {
-                            $portIfMap = FlowFormatter::portInterfaces($pRes['data'], 80);
+                            $portIfMap = FlowFormatter::portInterfaces($pRes['data'], $portIfLimit);
                         } else {
                             $ifOk = false;
                         }
@@ -1227,7 +1236,7 @@ final class AnomalyDetectionService
                     if (isset($verifyReqs['__conv_if'])) {
                         $cRes = $verifyRes['__conv_if'] ?? null;
                         if (is_array($cRes) && ! empty($cRes['ok']) && is_array($cRes['data'] ?? null)) {
-                            $convIfMap = FlowFormatter::conversationInterfaces($cRes['data'], 60)['byPair'];
+                            $convIfMap = FlowFormatter::conversationInterfaces($cRes['data'], $convIfLimit)['byPair'];
                         } else {
                             $ifOk = false;
                         }
@@ -1272,12 +1281,12 @@ final class AnomalyDetectionService
         $unverifiedConversations = $convNovelty['unverified'];
 
         // New destination countries & ASNs (when advertised)
-        $mapRank = static function (?array $payload, string $dim): array {
+        $mapRank = static function (?array $payload, string $dim, int $lim): array {
             if ($payload === null) {
                 return [];
             }
             $out = [];
-            foreach (FlowFormatter::rankings($payload, 'l3bps', 50, $dim) as $r) {
+            foreach (FlowFormatter::rankings($payload, 'l3bps', $lim, $dim) as $r) {
                 if (! empty($r['isOther']) || ! empty($r['isUnresolved'])) {
                     continue;
                 }
@@ -1287,10 +1296,10 @@ final class AnomalyDetectionService
             return $out;
         };
         $newCountries = ($hasDstCountry && ($raw['country_obs'] ?? null) !== null && ($raw['country_base'] ?? null) !== null)
-            ? self::detectNovelItems($mapRank($raw['country_obs'], 'DstCountry'), $mapRank($raw['country_base'], 'DstCountry'), $minBps * 0.1, 10)
+            ? self::detectNovelItems($mapRank($raw['country_obs'], 'DstCountry', $obsLimit), $mapRank($raw['country_base'], 'DstCountry', $baseLimit), $minBps * 0.1, 10)
             : [];
         $newAsns = ($hasDstAs && ($raw['as_obs'] ?? null) !== null && ($raw['as_base'] ?? null) !== null)
-            ? self::detectNovelItems($mapRank($raw['as_obs'], 'DstAS'), $mapRank($raw['as_base'], 'DstAS'), $minBps * 0.1, 10)
+            ? self::detectNovelItems($mapRank($raw['as_obs'], 'DstAS', $obsLimit), $mapRank($raw['as_base'], 'DstAS', $baseLimit), $minBps * 0.1, 10)
             : [];
 
         $totalSignals = count($bpsResult['anomalies'])
@@ -1363,5 +1372,15 @@ final class AnomalyDetectionService
         }
 
         return $out;
+    }
+
+    private function boundedLimit(int $wanted): int
+    {
+        if (method_exists($this->client, 'boundedLimit')) {
+            return $this->client->boundedLimit($wanted);
+        }
+        $max = method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50;
+
+        return max(1, min($wanted, $max));
     }
 }

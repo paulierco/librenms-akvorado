@@ -67,6 +67,10 @@
                 <div class="alert alert-danger" role="alert">
                     <strong>Akvorado collector unavailable:</strong> Could not reach the Akvorado Console API. Exporter silence cannot be distinguished from a collector outage.
                 </div>
+            @elseif(isset($health['knownAvailable']) && !$health['knownAvailable'])
+                <div class="alert alert-warning" role="alert">
+                    <strong>Exporter status could not be verified:</strong> {{ $health['knownMessage'] ?: "Akvorado's exporter list (widget/exporters) was unavailable." }} Unconfirmed inactive devices are counted as <strong>Status unverified</strong> instead of Not configured.
+                </div>
             @endif
 
             @if(!empty($health['coverage']['exportersTruncated']))
@@ -82,7 +86,7 @@
                         </span>
                         <span style="font-size:15px;font-weight:600;margin-left:6px">Healthy exporters</span>
                         <small class="text-muted" style="margin-left:8px">
-                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows · {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down · {{ (int) ($counts['not_configured'] ?? 0) }} not configured)
+                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows @if(($counts['unknown'] ?? 0) > 0)· {{ $counts['unknown'] }} unverified @endif· {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down · {{ (int) ($counts['not_configured'] ?? 0) }} not configured)
                         </small>
                     </div>
                     <div style="font-size:12px">
@@ -115,6 +119,7 @@
                         'attention' => 'Needs attention ('.($counts['no_flows'] + $counts['delayed'] + $counts['unknown']).')',
                         'no_flows' => 'No flows ('.$counts['no_flows'].')',
                         'delayed' => 'Delayed ('.$counts['delayed'].')',
+                        'unknown' => 'Unknown ('.(int) ($counts['unknown'] ?? 0).')',
                         'healthy' => 'Healthy ('.$counts['healthy'].')',
                         'idle' => 'Idle ('.$counts['idle'].')',
                         'device_down' => 'Down ('.$counts['device_down'].')',
@@ -169,7 +174,7 @@
                     <strong>Fleet Coverage:</strong>
                     Expected: <strong>{{ $cov['expectedExporters'] }}</strong> ·
                     Active: <strong>{{ $cov['activeExporters'] }}</strong> ·
-                    Silent: <strong>{{ $cov['silentExporters'] }}</strong> ·
+                    Silent: <strong>{{ $cov['silentExporters'] }}</strong> @if(!empty($cov['unknownExporters']))· Unverified: <strong>{{ $cov['unknownExporters'] }}</strong> @endif·
                     Unknown interface mappings: <strong>{{ $cov['unknownMappingCount'] }}</strong> ·
                     Flow/SNMP disagreement (sampling ratio check): <strong>{{ $cov['disagreementCount'] }}</strong> ·
                     Last successful collection: <strong>{{ $cov['lastSuccessfulCollectionLabel'] }}</strong>

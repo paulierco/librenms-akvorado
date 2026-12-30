@@ -194,6 +194,8 @@ final class QosAnalysisService
         $prevRows = [];
         $unmarkedVoice = false;
 
+        $dscpLimit = $this->client->boundedLimit(30);
+
         try {
             $res = $this->client->postPool([
                 'cur_dscp' => [
@@ -201,7 +203,7 @@ final class QosAnalysisService
                     'payload' => [
                         'start' => $startIso, 'end' => $endIso,
                         'filter' => $baseFilter, 'dimensions' => [$dscpDim],
-                        'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
+                        'limit' => $dscpLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
                     ],
                 ],
                 'prev_dscp' => [
@@ -209,7 +211,7 @@ final class QosAnalysisService
                     'payload' => [
                         'start' => $prevStartIso, 'end' => $startIso,
                         'filter' => $baseFilter, 'dimensions' => [$dscpDim],
-                        'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
+                        'limit' => $dscpLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 24,
                     ],
                 ],
                 'unmarked_sip' => [
@@ -224,10 +226,10 @@ final class QosAnalysisService
             ]);
 
             if (! empty($res['cur_dscp']['ok']) && is_array($res['cur_dscp']['data'] ?? null)) {
-                $curRows = FlowFormatter::rankings($res['cur_dscp']['data'], 'l3bps', 30, $dscpDim);
+                $curRows = FlowFormatter::rankings($res['cur_dscp']['data'], 'l3bps', $dscpLimit, $dscpDim);
             }
             if (! empty($res['prev_dscp']['ok']) && is_array($res['prev_dscp']['data'] ?? null)) {
-                $prevRows = FlowFormatter::rankings($res['prev_dscp']['data'], 'l3bps', 30, $dscpDim);
+                $prevRows = FlowFormatter::rankings($res['prev_dscp']['data'], 'l3bps', $dscpLimit, $dscpDim);
             }
             if (! empty($res['unmarked_sip']['ok']) && is_array($res['unmarked_sip']['data'] ?? null)) {
                 $unmarkedVoice = (float) (FlowFormatter::line($res['unmarked_sip']['data'], 'l3bps', $minutes, true)['avg'] ?? 0.0) > 0.0;

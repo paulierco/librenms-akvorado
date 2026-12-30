@@ -140,34 +140,61 @@
             @elseif(!empty($ot['empty']))
                 <div class="alert alert-warning" style="margin-top:14px">{{ $ot['message'] }}</div>
             @else
+                @if(!empty($ot['partial']))
+                    <div class="alert alert-warning" role="alert" style="margin-top:14px;margin-bottom:10px;font-size:12px">
+                        <strong>Incomplete OT telemetry:</strong> One or more Akvorado queries failed, so counts below are partial and zero findings do not confirm policy compliance.
+                        <ul style="margin:6px 0 0;padding-left:18px">
+                            @foreach($ot['partial'] as $missingNote)
+                                <li>{{ $missingNote }}</li>
+                            @endforeach
+                        </ul>
+                    </div>
+                @endif
                 <div class="akv-caveat-bar" role="status">
                     <strong>Experimental · Sampled &amp; Bounded View:</strong>
-                    Evaluated {{ (int) ($ot['evaluatedFlowCount'] ?? 0) }} flow groups (capped at top {{ (int) ($ot['generalLimit'] ?? 100) }} general + top {{ (int) ($ot['otPortLimit'] ?? 60) }} OT-port flows).
+                    Evaluated {{ (int) ($ot['evaluatedFlowCount'] ?? 0) }} flow groups (capped at top {{ (int) ($ot['generalLimit'] ?? 50) }} general + top {{ (int) ($ot['otPortLimit'] ?? 50) }} OT-port flows).
                     @if(!empty($ot['truncated']))
                         <strong>Results hit the top-N query limit and are truncated</strong> — low-volume unauthorized flows may not appear.
                     @endif
                     <span class="akv-help-tip" title="{{ $matrix['statelessCaveat'] ?? 'Stateless flow telemetry cannot always prove session initiation.' }}">?</span>
                 </div>
+                @php
+                    $policyIncomplete = !empty($ot['policyEvaluationIncomplete']);
+                    $otFlowsAvail = $ot['otFlowsAvailable'] ?? true;
+                    $prevOtAvail = $ot['prevOtAvailable'] ?? true;
+                    $violCount = count($matrix['violations']);
+                    $otInetCount = count($matrix['otInternetAlerts']);
+                    $raCount = count($matrix['remoteAccessAlerts']);
+                    $newOtCount = count($ot['newOtPairs'] ?? []);
+                @endphp
                 <div class="akv-ot-kpis">
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">Observed OT assets</div>
-                        <div class="akv-ot-kpi-val">{{ count($ot['otAssets'] ?? []) }}</div>
+                        <div class="akv-ot-kpi-val {{ $policyIncomplete ? 'warn' : '' }}">{{ count($ot['otAssets'] ?? []) }} @if($policyIncomplete)<small style="font-size:11px;font-weight:500">(partial)</small>@endif</div>
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">Matrix policy violations</div>
-                        <div class="akv-ot-kpi-val {{ count($matrix['violations']) > 0 ? 'crit' : '' }}">{{ count($matrix['violations']) }}</div>
+                        <div class="akv-ot-kpi-val {{ $violCount > 0 ? 'crit' : ($policyIncomplete ? 'warn' : '') }}">
+                            @if($policyIncomplete && $violCount === 0) Incomplete @else {{ $violCount }}@if($policyIncomplete)+@endif @endif
+                        </div>
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">OT ↔ Internet flows</div>
-                        <div class="akv-ot-kpi-val {{ count($matrix['otInternetAlerts']) > 0 ? 'crit' : '' }}">{{ count($matrix['otInternetAlerts']) }}</div>
+                        <div class="akv-ot-kpi-val {{ $otInetCount > 0 ? 'crit' : ($policyIncomplete ? 'warn' : '') }}">
+                            @if($policyIncomplete && $otInetCount === 0) Incomplete @else {{ $otInetCount }}@if($policyIncomplete)+@endif @endif
+                        </div>
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">Remote access to OT</div>
-                        <div class="akv-ot-kpi-val {{ count($matrix['remoteAccessAlerts']) > 0 ? 'warn' : '' }}">{{ count($matrix['remoteAccessAlerts']) }}</div>
+                        <div class="akv-ot-kpi-val {{ ($raCount > 0 || $policyIncomplete) ? 'warn' : '' }}">
+                            @if($policyIncomplete && $raCount === 0) Incomplete @else {{ $raCount }}@if($policyIncomplete)+@endif @endif
+                        </div>
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">New OT relationships</div>
-                        <div class="akv-ot-kpi-val">{{ count($ot['newOtPairs'] ?? []) }}</div>
+                        <div class="akv-ot-kpi-val {{ (! $otFlowsAvail || ! $prevOtAvail) ? 'warn' : '' }}">
+                            @if(! $otFlowsAvail || ! $prevOtAvail) Unavailable @else {{ $newOtCount }} @endif
+                        </div>
                     </div>
                 </div>
 
@@ -226,6 +253,8 @@
                                     @endforeach
                                 </tbody>
                             </table>
+                        @elseif(! $otFlowsAvail)
+                            <p class="text-warning" style="font-size:12px">OT-port query failed; industrial protocol telemetry could not be evaluated.</p>
                         @else
                             <p class="text-muted" style="font-size:12px">No traffic observed on well-known OT/ICS ports (Modbus 502, S7comm 102, OPC UA 4840, EtherNet/IP 44818, BACnet 47808, DNP3 20000, MQTT 1883/8883) in this window.</p>
                         @endif
@@ -249,6 +278,8 @@
                                     @endforeach
                                 </tbody>
                             </table></div>
+                        @elseif($policyIncomplete)
+                            <p class="text-warning" style="font-size:12px">Policy evaluation was incomplete because an Akvorado query failed; zero observed violations in the partial dataset does not confirm compliance.</p>
                         @else
                             <p class="text-muted" style="font-size:12px">No zone matrix violations found within the {{ (int) ($ot['evaluatedFlowCount'] ?? 0) }} evaluated top-N flow groups (sampled/bounded view — not an exhaustive compliance check).</p>
                         @endif
@@ -281,6 +312,8 @@
                                     @endforeach
                                 </tbody>
                             </table></div>
+                        @elseif($policyIncomplete)
+                            <p class="text-warning" style="font-size:12px">Remote-access evaluation was incomplete because an Akvorado query failed.</p>
                         @else
                             <p class="text-muted" style="font-size:12px">No remote-access protocol flows detected to/from the OT zone.</p>
                         @endif

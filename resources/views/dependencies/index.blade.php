@@ -82,17 +82,31 @@
                     Enter a source <strong>IP address</strong>, <strong>CIDR subnet</strong>, or <strong>LibreNMS device hostname</strong> to build its historical communication profile and detect <strong>missing expected communications</strong> (such as a production machine that stopped talking to its Historian, SAP, or DNS server).
                 </div>
             @elseif(empty($result['ok']))
-                <div class="alert alert-warning" style="margin-top:14px">{{ $result['message'] ?? 'Dependency mapping unavailable.' }}</div>
+                <div class="alert alert-danger" role="alert" style="margin-top:14px">{{ $result['message'] ?? 'Dependency mapping unavailable.' }}</div>
             @else
+                @php
+                    $baseAvail = !empty($result['baselineAvailable']);
+                    $recentAvail = $result['recentAvailable'] ?? true;
+                    $compareAvail = $baseAvail && $recentAvail;
+                @endphp
+                @if(! $baseAvail)
+                    <div class="alert alert-warning" role="alert" style="margin-top:14px;margin-bottom:0">
+                        Historical baseline query failed; showing active dependencies only without missing/new classification.
+                    </div>
+                @elseif(! $recentAvail)
+                    <div class="alert alert-warning" role="alert" style="margin-top:14px;margin-bottom:0">
+                        Recent traffic query failed; showing historical baseline dependencies only — baseline services are not marked as missing.
+                    </div>
+                @endif
                 <div class="akv-dep-kpis">
                     <div class="akv-dep-kpi">
                         <div class="akv-dep-kpi-lbl">Missing communication</div>
-                        <div class="akv-dep-kpi-val" style="color:{{ ($result['missingCount'] ?? 0) > 0 ? '#dc2626' : '#16a34a' }}">{{ (int) ($result['missingCount'] ?? 0) }}</div>
+                        <div class="akv-dep-kpi-val" style="color:{{ ! $compareAvail ? '#d97706' : (($result['missingCount'] ?? 0) > 0 ? '#dc2626' : '#16a34a') }}">{{ $compareAvail ? (int) ($result['missingCount'] ?? 0) : '—' }}</div>
                         <div class="text-muted" style="font-size:11px">Present in {{ $result['baselineDays'] }}d baseline, absent in last {{ $result['recentMinutes'] }}m</div>
                     </div>
                     <div class="akv-dep-kpi">
                         <div class="akv-dep-kpi-lbl">Newly observed</div>
-                        <div class="akv-dep-kpi-val" style="color:{{ ($result['newCount'] ?? 0) > 0 ? '#d97706' : '#16a34a' }}">{{ (int) ($result['newCount'] ?? 0) }}</div>
+                        <div class="akv-dep-kpi-val" style="color:{{ ! $compareAvail ? '#d97706' : (($result['newCount'] ?? 0) > 0 ? '#d97706' : '#16a34a') }}">{{ $compareAvail ? (int) ($result['newCount'] ?? 0) : '—' }}</div>
                         <div class="text-muted" style="font-size:11px">Active now, absent from {{ $result['baselineDays'] }}d baseline</div>
                     </div>
                     <div class="akv-dep-kpi">
@@ -106,9 +120,6 @@
                     <div class="text-muted" style="font-size:11px;margin-bottom:10px">
                         <i class="fa fa-filter" aria-hidden="true"></i> Excluded {{ (int) $result['filteredReplyCount'] }} probable server-to-client ephemeral reply flow(s) (dst port &ge; 32768).
                     </div>
-                @endif
-                @if(empty($result['baselineAvailable']))
-                    <div class="alert alert-warning">Historical baseline telemetry was unavailable; showing active dependencies only without missing/new classification.</div>
                 @endif
 
                 @if(count($deps) > 0)

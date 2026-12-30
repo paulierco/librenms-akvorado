@@ -65,6 +65,15 @@
             <small class="text-muted">Updated {{ $overview['generatedAt'] }}</small>
         </div>
         <div class="panel-body">
+            @if(isset($overview['collectorReachable']) && !$overview['collectorReachable'])
+                <div class="alert alert-danger" role="alert" style="margin-top:0;font-size:12px">
+                    <strong>Akvorado collector unavailable:</strong> Could not reach the Akvorado Console API; exporter activity and status could not be verified.
+                </div>
+            @elseif(isset($overview['knownAvailable']) && !$overview['knownAvailable'])
+                <div class="alert alert-warning" role="alert" style="margin-top:0;font-size:12px">
+                    <strong>Exporter status could not be verified:</strong> {{ !empty($overview['knownMessage']) ? $overview['knownMessage'] : "Akvorado's exporter list was unavailable." }} Unconfirmed inactive devices are counted as unknown instead of not configured.
+                </div>
+            @endif
             @if($boundary !== 'external' && (int) ($overview['activeExporters'] ?? 0) > 1)
                 <div class="akv-caveat-bar" role="note" style="margin-top:0">
                     <i class="fa fa-info-circle" aria-hidden="true"></i>
@@ -164,18 +173,34 @@
                 @php
                     $expectedExp = (int) ($overview['expectedExporters'] ?? $overview['totalMapped'] ?? 0);
                     $notCfgExp = (int) ($overview['notConfiguredExporters'] ?? 0);
+                    $unknownExp = (int) ($overview['unknownExporters'] ?? 0);
+                    $downExp = (int) ($overview['downExporters'] ?? 0);
+                    $idleExp = (int) ($overview['idleExporters'] ?? 0);
+                    $attentionExp = (int) ($overview['attentionExporters'] ?? $overview['silentExporters'] ?? 0);
+                    $knownAvail = $overview['knownAvailable'] ?? true;
                 @endphp
                 <div class="akv-ov-kpi">
                     <div class="akv-ov-kpi-label">Active exporters</div>
                     <div class="akv-ov-kpi-val">{{ $overview['activeExporters'] }} / {{ $expectedExp }}</div>
                     <div class="akv-ov-kpi-sub">
-                        @if($overview['silentExporters'] > 0)
-                            <a class="akv-ov-warn" href="{{ route('akvorado.health', array_filter(['status' => 'no_flows', 'location_id' => $locationId, 'group_id' => $groupId, 'os' => $os, 'role' => $role])) }}">
-                                {{ $overview['silentExporters'] }} require investigation →
+                        @if($attentionExp > 0)
+                            <a class="akv-ov-warn" href="{{ route('akvorado.health', array_filter(['status' => 'attention', 'location_id' => $locationId, 'group_id' => $groupId, 'os' => $os, 'role' => $role])) }}">
+                                {{ $attentionExp }} require investigation →
                             </a>
+                            @if($unknownExp > 0)<span class="text-muted"> · {{ $unknownExp }} unverified</span>@endif
+                            @if($downExp > 0)<span class="text-muted"> · {{ $downExp }} down</span>@endif
+                            @if($idleExp > 0)<span class="text-muted"> · {{ $idleExp }} idle</span>@endif
                             @if($notCfgExp > 0)<span class="text-muted"> · {{ $notCfgExp }} not configured</span>@endif
+                        @elseif(! $knownAvail)
+                            <span class="akv-ov-warn">Exporter status could not be verified</span>
                         @elseif($expectedExp > 0)
-                            <span class="akv-ov-up">All expected exporters sending</span>
+                            @if((int) ($overview['activeExporters'] ?? 0) === $expectedExp)
+                                <span class="akv-ov-up">All expected exporters sending</span>
+                            @else
+                                <span class="akv-ov-up">No flow outages</span>
+                                @if($downExp > 0)<span class="text-muted"> · {{ $downExp }} down</span>@endif
+                                @if($idleExp > 0)<span class="text-muted"> · {{ $idleExp }} idle</span>@endif
+                            @endif
                             @if($notCfgExp > 0)<span class="text-muted"> · {{ $notCfgExp }} not configured</span>@endif
                         @elseif($notCfgExp > 0)
                             <span class="text-muted">{{ $notCfgExp }} devices not configured to export</span>
@@ -241,6 +266,7 @@
                             <span class="akv-ov-val">{{ $fmt::bitrate((float) $row['bps']) }}</span>
                             @php
                                 $rowExpected = (int) ($row['expected'] ?? $row['mapped']);
+                                $rowUnknown = (int) ($row['unknown'] ?? 0);
                                 $rowUncfg = (int) ($row['unconfigured'] ?? 0);
                             @endphp
                             <span class="akv-ov-meta">
@@ -249,6 +275,11 @@
                                     @if($row['silent'] > 0)
                                         · <span class="akv-ov-warn">{{ $row['silent'] }} silent</span>
                                     @endif
+                                    @if($rowUnknown > 0)
+                                        · <span class="akv-ov-warn">{{ $rowUnknown }} unknown</span>
+                                    @endif
+                                @elseif($rowUnknown > 0)
+                                    <span class="akv-ov-warn">{{ $rowUnknown }} unknown</span>
                                 @else
                                     {{ $rowUncfg > 0 ? $rowUncfg : $row['mapped'] }} not configured
                                 @endif

@@ -406,14 +406,15 @@ final class FirewallMigrationService
         $baselineDays = $compareAfterMigration ? max(1, $observationDays - 1) : $observationDays;
         $numSlices = min(7, max(1, $baselineDays));
         $sliceSeconds = (int) floor(($baselineDays * 86400) / $numSlices);
-        $sliceLimit = 80;
+        $sliceLimit = $this->client->boundedLimit(80);
 
         $cacheTtl = max(60, min(600, (int) config('akvorado-flow.cache_seconds', 60) * 3));
-        $cacheKey = 'akvorado-flow-v0330-fw:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-fw:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'filter' => $filter,
             'days' => $observationDays,
             'cmp' => $compareAfterMigration,
+            'sliceLimit' => $sliceLimit,
         ]));
 
         try {
@@ -466,9 +467,14 @@ final class FirewallMigrationService
 
         $slices = [];
         $truncatedSlices = 0;
+        $failedSlices = 0;
         for ($i = 0; $i < $numSlices; $i++) {
             $payload = $raw['slice_'.$i] ?? null;
-            $flows = is_array($payload) ? FlowFormatter::detailedFlows($payload, $sliceLimit) : [];
+            if (! is_array($payload)) {
+                $failedSlices++;
+                continue;
+            }
+            $flows = FlowFormatter::detailedFlows($payload, $sliceLimit);
             if (count($flows) >= $sliceLimit) {
                 $truncatedSlices++;
             }
@@ -479,13 +485,40 @@ final class FirewallMigrationService
                 'flows' => $flows,
             ];
         }
-        $postFlows = $compareAfterMigration && is_array($raw['post_mig'] ?? null)
-            ? FlowFormatter::detailedFlows($raw['post_mig'], $sliceLimit)
-            : null;
-        if ($postFlows !== null && count($postFlows) >= $sliceLimit) {
-            $truncatedSlices++;
+
+        $successfulSlices = count($slices);
+        if ($successfulSlices === 0) {
+            return [
+                'ok' => false,
+                'message' => sprintf(
+                    'All Akvorado queries failed while building the firewall readiness report (%d/%d baseline time slices failed).',
+                    $failedSlices,
+                    $numSlices
+                ),
+                'requestedSlices' => $numSlices,
+                'successfulSlices' => 0,
+                'failedSlices' => $failedSlices,
+                'sliceLimit' => $sliceLimit,
+            ];
         }
 
+        $postMigrationAvailable = null;
+        $postMigrationWarning = null;
+        $postFlows = null;
+        if ($compareAfterMigration) {
+            if (is_array($raw['post_mig'] ?? null)) {
+                $postMigrationAvailable = true;
+                $postFlows = FlowFormatter::detailedFlows($raw['post_mig'], $sliceLimit);
+                if (count($postFlows) >= $sliceLimit) {
+                    $truncatedSlices++;
+                }
+            } else {
+                $postMigrationAvailable = false;
+                $postMigrationWarning = 'Post-migration (last 24h) query failed; before-vs-after comparison is unavailable.';
+            }
+        }
+
+        // Only pass successful slices so failed slices are never treated as "no traffic" in X/Y windows.
         $matrix = self::buildReadinessMatrix($slices, $sourceSpecs, $baselineDays, $groupBySubnet, $postFlows);
 
         $ips = array_values(array_unique(array_column($matrix['rows'], 'sampleDstIp')));
@@ -499,13 +532,18 @@ final class FirewallMigrationService
             'experimental' => true,
             'observationDays' => $observationDays,
             'baselineDays' => $baselineDays,
-            'sliceCount' => $numSlices,
+            'sliceCount' => $successfulSlices,
+            'requestedSlices' => $numSlices,
+            'successfulSlices' => $successfulSlices,
+            'failedSlices' => $failedSlices,
             'sliceLimit' => $sliceLimit,
             'truncatedSlices' => $truncatedSlices,
             'truncated' => $truncatedSlices > 0,
             'retentionDays' => $retentionDays,
             'groupBySubnet' => $groupBySubnet,
             'compareAfterMigration' => $compareAfterMigration,
+            'postMigrationAvailable' => $postMigrationAvailable,
+            'postMigrationWarning' => $postMigrationWarning,
             'totalExporters' => count($exporterIps),
             'includedExporters' => count($selectedExporters),
             'rows' => $matrix['rows'],

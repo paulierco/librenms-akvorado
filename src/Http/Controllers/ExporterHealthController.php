@@ -34,7 +34,7 @@ final class ExporterHealthController
         if ($os !== null && ! isset($osOptions[$os])) { $os = null; }
         if ($role !== null && ! isset($roleOptions[$role])) { $role = null; }
 
-        $allowedFilters = ['all', 'attention', 'no_flows', 'delayed', 'healthy', 'idle', 'device_down'];
+        $allowedFilters = ['all', 'attention', 'no_flows', 'delayed', 'unknown', 'healthy', 'idle', 'device_down', 'not_configured'];
         $statusFilter = is_string($request->query('status')) && in_array($request->query('status'), $allowedFilters, true)
             ? $request->query('status')
             : 'all';

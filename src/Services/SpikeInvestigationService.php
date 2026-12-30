@@ -360,12 +360,18 @@ final class SpikeInvestigationService
         $exporterFilter = FlowQuery::filter($exporterIp, null, 'both', []);
         $unkFilter = $exporterFilter.' AND InIfName = ""';
 
+        $curConvLimit = $this->client->boundedLimit(20);
+        $prevConvLimit = $this->client->boundedLimit(30);
+        $curProtoLimit = $this->client->boundedLimit(15);
+        $prevProtoLimit = $this->client->boundedLimit(20);
+
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0180-spike:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-spike:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'filter' => $portFilter,
             'start' => $bounds !== null ? $startIso : (string) $durSec,
             'end' => $bounds !== null ? $endIso : 'live',
+            'limit' => $prevConvLimit,
         ]));
 
         try {
@@ -376,7 +382,11 @@ final class SpikeInvestigationService
                 $prevEndIso,
                 $portFilter,
                 $exporterFilter,
-                $unkFilter
+                $unkFilter,
+                $curConvLimit,
+                $prevConvLimit,
+                $curProtoLimit,
+                $prevProtoLimit
             ): array {
                 $requests = [
                     'cur_line' => [
@@ -389,19 +399,19 @@ final class SpikeInvestigationService
                     ],
                     'cur_conv' => [
                         'endpoint' => 'graph/sankey',
-                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => ['SrcAddr', 'DstAddr'], 'limit' => 20, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => ['SrcAddr', 'DstAddr'], 'limit' => $curConvLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
                     ],
                     'prev_conv' => [
                         'endpoint' => 'graph/sankey',
-                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => ['SrcAddr', 'DstAddr'], 'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => ['SrcAddr', 'DstAddr'], 'limit' => $prevConvLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
                     ],
                     'cur_proto' => [
                         'endpoint' => 'graph/sankey',
-                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => ['Proto', 'DstPort'], 'limit' => 15, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => ['Proto', 'DstPort'], 'limit' => $curProtoLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
                     ],
                     'prev_proto' => [
                         'endpoint' => 'graph/sankey',
-                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => ['Proto', 'DstPort'], 'limit' => 20, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
+                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => ['Proto', 'DstPort'], 'limit' => $prevProtoLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false],
                     ],
                     'exp_total' => [
                         'endpoint' => 'graph/line',
@@ -442,16 +452,16 @@ final class SpikeInvestigationService
         $curUtilPct = ($ifSpeed > 0.0 && $curPeak > 0.0) ? min(100.0, round(100.0 * $curPeak / $ifSpeed, 1)) : null;
         $prevUtilPct = ($ifSpeed > 0.0 && $prevAvg > 0.0) ? min(100.0, round(100.0 * $prevAvg / $ifSpeed, 1)) : null;
 
-        $curConvs = $raw['cur_conv'] !== null ? FlowFormatter::conversations($raw['cur_conv'], 20) : [];
-        $prevConvs = $raw['prev_conv'] !== null ? FlowFormatter::conversations($raw['prev_conv'], 30) : [];
+        $curConvs = $raw['cur_conv'] !== null ? FlowFormatter::conversations($raw['cur_conv'], $curConvLimit) : [];
+        $prevConvs = $raw['prev_conv'] !== null ? FlowFormatter::conversations($raw['prev_conv'], $prevConvLimit) : [];
         $convComparison = self::compareConversations($curConvs, $prevConvs);
         $changeAttribution = self::attributeTrafficChange($curConvs, $prevConvs, $curAvg > 0.0 ? $curAvg : null, $prevAvg > 0.0 ? $prevAvg : null);
 
         $topSources = FlowFormatter::topTalkers($curConvs, 'source', 6);
         $topDestinations = FlowFormatter::topTalkers($curConvs, 'destination', 6);
 
-        $curProto = $raw['cur_proto'] !== null ? FlowFormatter::portBreakdown(FlowFormatter::protocolPorts($raw['cur_proto'], 15), 10) : [];
-        $prevProto = $raw['prev_proto'] !== null ? FlowFormatter::portBreakdown(FlowFormatter::protocolPorts($raw['prev_proto'], 20), 15) : [];
+        $curProto = $raw['cur_proto'] !== null ? FlowFormatter::portBreakdown(FlowFormatter::protocolPorts($raw['cur_proto'], $curProtoLimit), 10) : [];
+        $prevProto = $raw['prev_proto'] !== null ? FlowFormatter::portBreakdown(FlowFormatter::protocolPorts($raw['prev_proto'], $prevProtoLimit), 15) : [];
         $protocolChanges = self::compareProtocols($curProto, $prevProto);
 
         // Exporter health context
