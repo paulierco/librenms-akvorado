@@ -170,7 +170,8 @@
                     @if(!empty($ot['truncated']))
                         <strong>Results hit the top-N query limit and are truncated</strong> — low-volume unauthorized flows may not appear.
                     @endif
-                    <span class="akv-help-tip" title="{{ $matrix['statelessCaveat'] ?? 'Stateless flow telemetry cannot always prove session initiation.' }}">?</span>
+                    @php $otStatelessTip = $matrix['statelessCaveat'] ?? 'Stateless flow telemetry cannot always prove session initiation.'; @endphp
+                    <span class="akv-help-tip" tabindex="0" role="button" data-akv-tip="{{ $otStatelessTip }}" aria-label="{{ $otStatelessTip }}">?</span>
                 </div>
                 @php
                     $policyIncomplete = !empty($ot['policyEvaluationIncomplete']);

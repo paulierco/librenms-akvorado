@@ -69,7 +69,7 @@ From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.35.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-akvorado 0.36.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -83,7 +83,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.35.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-akvorado 0.36.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 Enable **akvorado-flow** in the LibreNMS plugin settings (**Overview → Plugins → Plugin Admin**). You can configure all plugin options directly in the web UI under **Overview → Plugins → Akvorado — Settings** (admin-only, takes effect immediately and overrides `.env`), or via LibreNMS `.env`:
@@ -112,6 +112,8 @@ AKVORADO_FLOW_EXPORTER_MAP='{"123":"192.0.2.10","switch.example.net":"192.0.2.20
 | AKVORADO_FLOW_ADVANCED_FILTER | false | Opt-in raw Akvorado filter expression box with live server-side `/filter/validate` and `/filter/complete` (always scoped to the authorized exporter) |
 | AKVORADO_FLOW_OT_SECURITY_ENABLED | false (auto-on on upgrade if `ot_zones` is configured) | Opt-in experimental OT Security page and `/api/v1/akvorado/ot-security` endpoint |
 | AKVORADO_FLOW_FIREWALL_READINESS_ENABLED | false | Opt-in experimental Firewall Readiness page and CSV export |
+| AKVORADO_FLOW_CUSTOM_PORT_NAMES | Empty | Custom display-only port service names (`UDP/51835=WireGuard`, `8443=UniFi`, one per line; blank lines and `#` comments preserved) |
+| AKVORADO_FLOW_COMMUNITY_PORT_NAMES | false | Opt-in bundled Wikipedia community port names (CC BY-SA 4.0, loaded offline with zero external requests) |
 | AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
 | AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
 
@@ -204,4 +206,6 @@ php tests/diagnose-port.php 192.0.2.10 '1/1/1' 60
 
 ## License
 
-[MIT](LICENSE)
+The plugin source code is licensed under [MIT](LICENSE).
+
+The optional bundled community port name dataset ([`resources/data/community-ports.json`](resources/data/community-ports.json), off by default) is derived from Wikipedia’s [List of TCP and UDP port numbers](https://en.wikipedia.org/wiki/List_of_TCP_and_UDP_port_numbers) and is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) — see [`resources/data/NOTICE-community-ports.md`](resources/data/NOTICE-community-ports.md) for the exact revision and attribution details.

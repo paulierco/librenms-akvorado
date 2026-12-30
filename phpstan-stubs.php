@@ -118,6 +118,9 @@ namespace App\Models {
         public int $device_id;
         public int $high_ifIndex;
         public int $low_ifIndex;
+        public ?int $high_port_id;
+        public ?int $low_port_id;
+        public ?string $ifStackStatus;
     }
 
     class User extends Model
@@ -190,6 +193,39 @@ namespace App\Models {
         public static function setPref(User $user, string $pref, mixed $value): void {}
 
         public static function forgetPref(User $user, string $pref): void {}
+    }
+
+    class Plugin extends Model
+    {
+        public int $plugin_id;
+        public string $plugin_name;
+        public bool $plugin_active;
+        public int $version;
+        /** @var array<string,mixed> */
+        public array $settings = [];
+
+        /**
+         * @param array<string,mixed> $attributes
+         * @param array<string,mixed> $values
+         */
+        public static function firstOrCreate(array $attributes, array $values = []): self
+        {
+            return new self();
+        }
+    }
+}
+
+namespace App\Plugins {
+    use Illuminate\Support\Collection;
+    use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+
+    class PluginManager implements PluginManagerInterface
+    {
+        /** @var ?Collection<string,\App\Models\Plugin> */
+        private ?Collection $plugins = null;
+        public function pluginEnabled(string $name): bool { return true; }
+        public function getSettings(string $name): array { return []; }
+        public function setSettings(string $name, array $settings): bool { return true; }
     }
 }
 

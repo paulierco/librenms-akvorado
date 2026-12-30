@@ -214,6 +214,7 @@
         }
         series.forEach((s,i)=>{
             const b=document.createElement('button');b.type='button';b.className='akv-legend-item';b.setAttribute('aria-pressed','true');
+            if(typeof s.title==='string' && s.title!==''){b.setAttribute('data-akv-tip',s.title);b.setAttribute('aria-description',s.title);}
             const dot=document.createElement('span');
             dot.className=data.lines ? 'akv-line-key' : 'akv-dot';
             if(data.lines){
@@ -369,7 +370,7 @@
             const activeSlice=focusIdx>=0 && exploded.has(focusIdx) ? slices[focusIdx] : null;
             const centerTop=activeSlice ? niceNumber(activeSlice.value,'l3bps') : niceNumber(total,'l3bps');
             const centerSub=activeSlice
-                ? String(activeSlice.item.label)+(activeSlice.item.service?' ('+String(activeSlice.item.service)+')':'')
+                ? (activeSlice.item.displayLabel ? String(activeSlice.item.displayLabel) : String(activeSlice.item.label)+(activeSlice.item.service?' ('+String(activeSlice.item.service)+')':''))
                 : 'ranked flows';
             ctx.textAlign='center';
             ctx.textBaseline='middle';
@@ -440,7 +441,9 @@
                 hoverIdx=nextHover;
                 if(hoverIdx>=0){
                     const s=slices[hoverIdx];
-                    canvas.title=String(s.item.label)+(s.item.service?' ('+String(s.item.service)+')':'')+' — '+niceNumber(s.value,'l3bps')+' ('+s.pct.toFixed(1)+'%) · Click to pop out';
+                    const lbl=s.item.displayLabel ? String(s.item.displayLabel) : String(s.item.label)+(s.item.service?' ('+String(s.item.service)+')':'');
+                    const srcNote=(typeof s.item.tooltip==='string' && s.item.tooltip!=='') ? ' · '+s.item.tooltip : '';
+                    canvas.title=lbl+' — '+niceNumber(s.value,'l3bps')+' ('+s.pct.toFixed(1)+'%)'+srcNote+' · Click to pop out';
                 }else{
                     canvas.title='';
                 }
@@ -469,12 +472,27 @@
             dotBtn.appendChild(dot);
             dotBtn.addEventListener('click',()=>toggleSlice(i));
             left.appendChild(dotBtn);
-            const text=String(item.label)+(item.service ? ' ('+String(item.service)+')' : '');
+            const text=item.displayLabel ? String(item.displayLabel) : String(item.label)+(item.service ? ' ('+String(item.service)+')' : '');
+            const tip=(typeof item.tooltip==='string' && item.tooltip!=='') ? item.tooltip : '';
             if(typeof item.url==='string' && item.url!==''){
                 const a=document.createElement('a');a.className='akv-donut-link';a.setAttribute('data-akv-filter-link','');a.href=item.url;a.textContent=text;
+                if(tip!==''){a.setAttribute('data-akv-tip',tip);a.setAttribute('aria-description',tip);}
                 left.appendChild(a);
             }else{
-                left.appendChild(document.createTextNode(text));
+                const lblSpan=document.createElement('span');lblSpan.textContent=text;
+                if(tip!==''){lblSpan.setAttribute('tabindex','0');lblSpan.setAttribute('data-akv-tip',tip);lblSpan.setAttribute('aria-description',tip);}
+                left.appendChild(lblSpan);
+            }
+            if(item.canName && item.namePort){
+                const nBtn=document.createElement('button');
+                nBtn.type='button';
+                nBtn.className='akv-name-port-btn';
+                nBtn.setAttribute('data-akv-name-port','');
+                nBtn.setAttribute('data-proto',String(item.nameProto||''));
+                nBtn.setAttribute('data-port',String(item.namePort));
+                nBtn.title='Name this port in Settings';
+                nBtn.textContent='Name this port';
+                left.appendChild(nBtn);
             }
             const right=document.createElement('strong');right.textContent=(100*finite(item.value)/total).toFixed(1)+'%';
             row.appendChild(left);row.appendChild(right);

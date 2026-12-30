@@ -143,10 +143,10 @@ ok(str_contains($settingsHook, "Gate::allows('plugin.admin')") && str_contains($
     && ! str_contains($settingsHook, '$user->can(') && ! str_contains($settingsMenuHook, '$user->can('),
     'SettingsHook and SettingsMenu authorize via Gate::allows(plugin.admin) rather than container-resolved empty User');
 ok(str_contains($routes, 'akvorado.settings.update') && str_contains($routes, 'akvorado.settings.reset')
-    && str_contains($routes, 'akvorado.settings.test'),
-    'settings update, reset, and test routes registered');
-ok(substr_count($ctrl, "Gate::authorize('plugin.admin')") === 3,
-    'AkvoradoSettingsController enforces plugin.admin authorization on update, reset, and test');
+    && str_contains($routes, 'akvorado.settings.test') && str_contains($routes, 'akvorado.port-names.store'),
+    'settings update, reset, test, and port-names routes registered');
+ok(substr_count($ctrl, "Gate::authorize('plugin.admin')") === 4,
+    'AkvoradoSettingsController enforces plugin.admin authorization on update, reset, test, and storePortName');
 ok(str_contains($view, 'akv-test-conn') && str_contains($view, 'bearer_token_mode')
     && str_contains($menuView, "route('plugin.settings'"),
     'settings view includes live connection test, 3-state token mode, and menu entry');

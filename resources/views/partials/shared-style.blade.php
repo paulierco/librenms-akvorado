@@ -159,3 +159,4 @@
         .akv-exclude-btn, .akv-global-exclude { opacity: 1; }
     }
 </style>
+@include('akvorado-flow::partials.tooltip')

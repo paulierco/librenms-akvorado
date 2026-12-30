@@ -125,7 +125,7 @@
                     @if(!empty($report['truncated']))
                         <strong>Truncated: {{ (int) $report['truncatedSlices'] }} slice(s) reached the top-{{ (int) ($report['sliceLimit'] ?? 50) }} cap</strong> (lower-volume flows may be omitted).
                     @endif
-                    <span class="akv-help-tip" title="{{ $report['caveat'] }}">?</span>
+                    <span class="akv-help-tip" tabindex="0" role="button" data-akv-tip="{{ $report['caveat'] }}" aria-label="{{ $report['caveat'] }}">?</span>
                 </div>
 
                 @if(count($rows) > 0)
@@ -159,7 +159,7 @@
                                     <td>{{ $r['protocol'] }}</td>
                                     <td>
                                         <code>{{ $r['port'] }}</code>
-                                        @if(!empty($r['service']))<span class="label label-info" style="margin-left:4px">{{ $r['service'] }}</span>@endif
+                                        @if(!empty($r['service']))<span class="label label-info" style="margin-left:4px" @if(!empty($r['serviceTooltip'])) tabindex="0" data-akv-tip="{{ $r['serviceTooltip'] }}" aria-description="{{ $r['serviceTooltip'] }}" @endif>{{ $r['service'] }}</span>@endif
                                     </td>
                                     <td>
                                         {{ $r['daysLabel'] }}

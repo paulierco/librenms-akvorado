@@ -11,10 +11,13 @@
                 @if($hc['nameUrl'])
                     <a class="akv-host-name{{ $hc['kind'] === 'ambiguous' ? ' is-ambiguous' : ($hc['kind'] === 'ptr' ? ' is-ptr' : '') }}"
                        href="{{ $hc['nameUrl'] }}"
-                       title="{{ $hc['nameTitle'] }}">{{ $hc['name'] }}</a>
+                       data-akv-tip="{{ $hc['nameTitle'] }}"
+                       aria-description="{{ $hc['nameTitle'] }}">{{ $hc['name'] }}</a>
                 @else
                     <span class="akv-host-name{{ $hc['kind'] === 'ambiguous' ? ' is-ambiguous' : ($hc['kind'] === 'ptr' ? ' is-ptr' : '') }}"
-                          title="{{ $hc['nameTitle'] }}">{{ $hc['name'] }}</span>
+                          tabindex="0"
+                          data-akv-tip="{{ $hc['nameTitle'] }}"
+                          aria-description="{{ $hc['nameTitle'] }}">{{ $hc['name'] }}</span>
                 @endif
             </span>
             @if($hc['ip'] !== '')

@@ -1234,12 +1234,26 @@ final class AnomalyDetectionService
 
         // Unexpected destination ports — compute before secondary pool so we can resolve
         // switch interfaces (InIfName/OutIfName) for them in parallel with conversation verification.
+        // Note: isEphemeralPort() uses FlowFormatter::serviceName() (custom + built-in ONLY) so
+        // enabling community names never alters anomaly counts or which ports are flagged.
         $mapPorts = static fn (array $rows, int $lim): array => array_map(
             static fn (array $r): array => [
                 'key' => $r['label'],
                 'label' => $r['label'],
                 'bps' => (float) $r['value'],
-                'extra' => ['service' => $r['service'], 'proto' => $r['proto'], 'port' => $r['port']],
+                'service_name' => $r['service_name'] ?? $r['service'],
+                'service_name_source' => $r['service_name_source'] ?? null,
+                'extra' => [
+                    'service' => $r['service'],
+                    'service_name' => $r['service_name'] ?? $r['service'],
+                    'service_name_source' => $r['service_name_source'] ?? null,
+                    'serviceTooltip' => $r['serviceTooltip'] ?? null,
+                    'serviceAlternatives' => $r['serviceAlternatives'] ?? [],
+                    'serviceIsCustom' => (bool) ($r['serviceIsCustom'] ?? false),
+                    'ianaName' => $r['ianaName'] ?? null,
+                    'proto' => $r['proto'],
+                    'port' => $r['port'],
+                ],
             ],
             FlowFormatter::portAnalytics($rows, $lim)
         );

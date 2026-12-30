@@ -14,6 +14,8 @@ use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver;
+use RuntimeException;
 
 /**
  * Admin-only controller for saving, resetting, and testing UI-managed Akvorado settings.
@@ -24,24 +26,119 @@ final class AkvoradoSettingsController
     {
         Gate::authorize('plugin.admin');
 
-        $existing = $plugins->getSettings(AkvoradoFlowServiceProvider::NAME);
         $rawInput = $request->input('settings', []);
         if (! is_array($rawInput)) {
             return redirect()->back()->with('akv_settings_error', 'Invalid settings payload.');
         }
 
+        $submittedHash = is_string($request->input('settings_custom_port_names_hash'))
+            ? trim((string) $request->input('settings_custom_port_names_hash'))
+            : '';
+
         try {
-            $sanitized = PluginSettings::sanitizeInput($rawInput, $existing);
-        } catch (InvalidArgumentException $e) {
+            $outcome = PluginSettings::withSettingsLock(function () use ($plugins, $rawInput, $submittedHash): array {
+                $existing = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $plugins);
+                $currentCustom = array_key_exists('custom_port_names', $existing)
+                    ? (string) $existing['custom_port_names']
+                    : (string) config('akvorado-flow.custom_port_names', '');
+                $currentHash = PluginSettings::customPortNamesHash($currentCustom);
+
+                if ($submittedHash !== '' && ! hash_equals($currentHash, $submittedHash)) {
+                    return [
+                        'ok' => false,
+                        'conflict' => true,
+                        'latestCustom' => $currentCustom,
+                        'error' => 'Custom port names changed since this settings page was opened (another administrator may have saved a name). Nothing was overwritten — please review the latest saved entries below before saving again.',
+                    ];
+                }
+
+                try {
+                    $sanitized = PluginSettings::sanitizeInput($rawInput, $existing);
+                } catch (InvalidArgumentException $e) {
+                    return ['ok' => false, 'conflict' => false, 'error' => $e->getMessage()];
+                }
+
+                PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $sanitized, $plugins);
+                config([
+                    'akvorado-flow.custom_port_names' => (string) ($sanitized['custom_port_names'] ?? ''),
+                    'akvorado-flow.community_port_names' => (bool) ($sanitized['community_port_names'] ?? false),
+                ]);
+                PortNameResolver::resetCache();
+
+                return ['ok' => true, 'url' => (string) ($sanitized['url'] ?? config('akvorado-flow.url', ''))];
+            });
+        } catch (RuntimeException $e) {
             return redirect()->back()->withInput()->with('akv_settings_error', $e->getMessage());
         }
 
-        $plugins->setSettings(AkvoradoFlowServiceProvider::NAME, $sanitized);
-        $this->flushConfigCaches((string) ($sanitized['url'] ?? config('akvorado-flow.url', '')));
+        if (! $outcome['ok']) {
+            $resp = redirect()->back()->withInput()->with('akv_settings_error', (string) $outcome['error']);
+            if (! empty($outcome['conflict'])) {
+                $resp = $resp->with('akv_settings_latest_custom_ports', (string) ($outcome['latestCustom'] ?? ''));
+            }
+
+            return $resp;
+        }
+
+        $this->flushConfigCaches((string) ($outcome['url'] ?? ''));
 
         return redirect()
             ->route('plugin.settings', ['plugin' => AkvoradoFlowServiceProvider::NAME])
             ->with('akv_settings_saved', 'Akvorado settings saved and active immediately.');
+    }
+
+    /**
+     * Admin-only quick endpoint for the inline "Name this port" action.
+     * Re-reads stored settings inside an exclusive lock and appends only this entry
+     * so concurrent saves never lose each other's port names.
+     */
+    public function storePortName(Request $request, PluginManagerInterface $plugins): JsonResponse|RedirectResponse
+    {
+        Gate::authorize('plugin.admin');
+
+        $rawProto = is_scalar($request->input('protocol')) ? trim((string) $request->input('protocol')) : '';
+        $rawPort = is_scalar($request->input('port')) ? trim((string) $request->input('port')) : '';
+        $rawName = is_scalar($request->input('name')) ? (string) $request->input('name') : '';
+
+        if (! ctype_digit($rawPort) || (int) $rawPort < 1 || (int) $rawPort > 65535) {
+            return $this->portNameResponse($request, false, 'Port must be a number between 1 and 65535.', 422);
+        }
+        $portInt = (int) $rawPort;
+        $protoClean = strtoupper($rawProto);
+        if ($protoClean !== '' && $protoClean !== 'TCP' && $protoClean !== 'UDP') {
+            return $this->portNameResponse($request, false, 'Protocol must be TCP, UDP, or empty (both TCP & UDP).', 422);
+        }
+
+        try {
+            $savedEntry = PluginSettings::withSettingsLock(static function () use ($plugins, $protoClean, $portInt, $rawName): string {
+                $existing = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $plugins);
+                $currentCustom = array_key_exists('custom_port_names', $existing)
+                    ? (string) $existing['custom_port_names']
+                    : (string) config('akvorado-flow.custom_port_names', '');
+                $updatedCustom = PluginSettings::appendCustomPortName($currentCustom, $protoClean !== '' ? $protoClean : null, $portInt, $rawName);
+                $existing['custom_port_names'] = $updatedCustom;
+                PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $existing, $plugins);
+                config(['akvorado-flow.custom_port_names' => $updatedCustom]);
+                PortNameResolver::resetCache();
+
+                return ($protoClean !== '' ? $protoClean.'/' : '').$portInt.'='.trim($rawName);
+            });
+        } catch (InvalidArgumentException $e) {
+            return $this->portNameResponse($request, false, $e->getMessage(), 422);
+        } catch (RuntimeException $e) {
+            return $this->portNameResponse($request, false, $e->getMessage(), 503);
+        }
+
+        return $this->portNameResponse($request, true, 'Saved custom port name ('.$savedEntry.').', 200);
+    }
+
+    private function portNameResponse(Request $request, bool $ok, string $message, int $status): JsonResponse|RedirectResponse
+    {
+        if ($request->wantsJson() || $request->expectsJson()) {
+            return response()->json(['ok' => $ok, 'message' => $message], $status);
+        }
+
+        return redirect()->back()->with($ok ? 'akv_settings_saved' : 'akv_settings_error', $message);
     }
 
     public function reset(PluginManagerInterface $plugins): RedirectResponse
@@ -49,7 +146,18 @@ final class AkvoradoSettingsController
         Gate::authorize('plugin.admin');
 
         $oldUrl = (string) config('akvorado-flow.url', '');
-        $plugins->setSettings(AkvoradoFlowServiceProvider::NAME, []);
+        try {
+            PluginSettings::withSettingsLock(static function () use ($plugins): void {
+                PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, [], $plugins);
+                config([
+                    'akvorado-flow.custom_port_names' => '',
+                    'akvorado-flow.community_port_names' => false,
+                ]);
+                PortNameResolver::resetCache();
+            });
+        } catch (RuntimeException $e) {
+            return redirect()->back()->with('akv_settings_error', $e->getMessage());
+        }
         $this->flushConfigCaches($oldUrl);
 
         return redirect()

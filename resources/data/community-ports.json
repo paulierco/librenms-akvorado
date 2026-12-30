@@ -1,0 +1,5640 @@
+{
+    "source": "https://en.wikipedia.org/wiki/List_of_TCP_and_UDP_port_numbers",
+    "revision": 1393645540,
+    "revision_date": "2026-12-28T05:40:29Z",
+    "license": "CC BY-SA 4.0",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "attribution": "Derived from Wikipedia contributors, 'List of TCP and UDP port numbers', licensed under CC BY-SA 4.0.",
+    "entry_count": 1805,
+    "tcp": {
+        "1": [
+            "TCPMUX"
+        ],
+        "7": [
+            "Echo Protocol"
+        ],
+        "9": [
+            "Discard Protocol"
+        ],
+        "11": [
+            "Active Users (systat service)"
+        ],
+        "13": [
+            "Daytime Protocol"
+        ],
+        "15": [
+            "Previously netstat service"
+        ],
+        "17": [
+            "Quote of the Day (QOTD)"
+        ],
+        "18": [
+            "Message Send Protocol"
+        ],
+        "19": [
+            "Character Generator Protocol (CHARGEN)"
+        ],
+        "20": [
+            "FTP"
+        ],
+        "21": [
+            "FTP"
+        ],
+        "22": [
+            "SSH"
+        ],
+        "23": [
+            "Telnet protocol"
+        ],
+        "24": [
+            "\"any private mail system\""
+        ],
+        "25": [
+            "SMTP"
+        ],
+        "28": [
+            "Palo Alto Networks' Panorama High…"
+        ],
+        "37": [
+            "Time Protocol"
+        ],
+        "43": [
+            "WHOIS protocol"
+        ],
+        "49": [
+            "TACACS Login Host protocol"
+        ],
+        "53": [
+            "Domain Name System (DNS)"
+        ],
+        "70": [
+            "Gopher protocol"
+        ],
+        "79": [
+            "Finger protocol"
+        ],
+        "80": [
+            "HTTP"
+        ],
+        "81": [
+            "TorPark onion routing"
+        ],
+        "88": [
+            "Kerberos authentication system"
+        ],
+        "90": [
+            "PointCast (dotcom)"
+        ],
+        "95": [
+            "SUPDUP"
+        ],
+        "101": [
+            "NIC host name"
+        ],
+        "102": [
+            "TSAP"
+        ],
+        "104": [
+            "DICOM"
+        ],
+        "105": [
+            "CCSO Nameserver"
+        ],
+        "106": [
+            "macOS Server, (macOS) password server"
+        ],
+        "107": [
+            "Remote User Telnet Service (RTelnet)"
+        ],
+        "108": [
+            "SNA"
+        ],
+        "109": [
+            "Post Office Protocol, version 2 (POP2)"
+        ],
+        "110": [
+            "Post Office Protocol, version 3 (POP3)"
+        ],
+        "111": [
+            "ONC RPC"
+        ],
+        "112": [
+            "McIDAS Data Transmission Protocol"
+        ],
+        "113": [
+            "Ident",
+            "auth"
+        ],
+        "115": [
+            "Simple File Transfer Protocol"
+        ],
+        "117": [
+            "UUCP Mapping Project (path service)"
+        ],
+        "118": [
+            "Structured Query Language (SQL) Services"
+        ],
+        "119": [
+            "NNTP"
+        ],
+        "126": [
+            "Formerly Unisys Unitary Login"
+        ],
+        "135": [
+            "DCE endpoint resolution",
+            "Microsoft EPMAP (End Point Mapper)"
+        ],
+        "137": [
+            "NetBIOS Name Service"
+        ],
+        "139": [
+            "NetBIOS Session Service"
+        ],
+        "143": [
+            "IMAP"
+        ],
+        "152": [
+            "Background File Transfer Program (BFTP)"
+        ],
+        "153": [
+            "SGMP"
+        ],
+        "156": [
+            "Structured Query Language (SQL) Service"
+        ],
+        "158": [
+            "DMSP"
+        ],
+        "162": [
+            "SNMPTRAP"
+        ],
+        "170": [
+            "Network PostScript print server"
+        ],
+        "175": [
+            "VMNET service using NJE"
+        ],
+        "177": [
+            "XDMCP"
+        ],
+        "179": [
+            "BGP"
+        ],
+        "194": [
+            "Internet Relay Chat (IRC)"
+        ],
+        "199": [
+            "SNMP Unix Multiplexer (SMUX)"
+        ],
+        "201": [
+            "AppleTalk Routing Maintenance"
+        ],
+        "202": [
+            "AppleTalk Name Binding"
+        ],
+        "204": [
+            "AppleTalk Echo"
+        ],
+        "206": [
+            "AppleTalk Zone Information"
+        ],
+        "209": [
+            "Quick Mail Transfer Protocol"
+        ],
+        "210": [
+            "ANSI Z39.50"
+        ],
+        "213": [
+            "Internetwork Packet Exchange (IPX)"
+        ],
+        "218": [
+            "Message posting protocol (MPP)"
+        ],
+        "220": [
+            "IMAP"
+        ],
+        "259": [
+            "Efficient Short Remote Operations (ESRO)"
+        ],
+        "262": [
+            "Arcisdms"
+        ],
+        "264": [
+            "Border Gateway Multicast Protocol (BGMP)"
+        ],
+        "280": [
+            "http-mgmt"
+        ],
+        "300": [
+            "ThinLinc Web Access, Spartan protocol"
+        ],
+        "308": [
+            "Novastor Online Backup"
+        ],
+        "311": [
+            "macOS Server Admin"
+        ],
+        "312": [
+            "macOS Xsan administration"
+        ],
+        "318": [
+            "PKIX Time Stamp Protocol (TSP)"
+        ],
+        "323": [
+            "Resource Public Key Infrastructure"
+        ],
+        "350": [
+            "MATIP"
+        ],
+        "351": [
+            "MATIP type B"
+        ],
+        "356": [
+            "cloanto-net-1"
+        ],
+        "366": [
+            "On-Demand Mail Relay (ODMR)"
+        ],
+        "369": [
+            "Rpc2portmap"
+        ],
+        "370": [
+            "codaauth2, Coda authentication server"
+        ],
+        "371": [
+            "ClearCase albd"
+        ],
+        "376": [
+            "Amiga Envoy Network Inquiry Protocol"
+        ],
+        "383": [
+            "HP data alarm manager"
+        ],
+        "384": [
+            "A Remote Network Server System"
+        ],
+        "387": [
+            "AURP"
+        ],
+        "388": [
+            "Unidata LDM near real-time data…"
+        ],
+        "389": [
+            "LDAP"
+        ],
+        "399": [
+            "Digital Equipment Corporation DECnet+…"
+        ],
+        "401": [
+            "Uninterruptible power supply (UPS)"
+        ],
+        "427": [
+            "Service Location Protocol (SLP)"
+        ],
+        "433": [
+            "NNTP"
+        ],
+        "434": [
+            "Mobile IP Agent (RFC 5944)"
+        ],
+        "443": [
+            "HTTPS"
+        ],
+        "444": [
+            "SNPP"
+        ],
+        "445": [
+            "Microsoft-DS Active Directory",
+            "Microsoft-DS SMB file sharing"
+        ],
+        "464": [
+            "Kpasswd:Kerberos Change/Set password"
+        ],
+        "465": [
+            "Message Submission over TLS protocol",
+            "URL Rendezvous Directory for Cisco SSM"
+        ],
+        "475": [
+            "tcpnethaspsrv"
+        ],
+        "491": [
+            "GO-Global remote access and application…"
+        ],
+        "497": [
+            "Retrospect"
+        ],
+        "502": [
+            "Modbus Protocol"
+        ],
+        "504": [
+            "Citadel"
+        ],
+        "510": [
+            "FCP"
+        ],
+        "512": [
+            "Rexec, Remote Process Execution"
+        ],
+        "513": [
+            "rlogin"
+        ],
+        "514": [
+            "Remote Shell"
+        ],
+        "515": [
+            "Line Printer Daemon (LPD), print service"
+        ],
+        "520": [
+            "efs, extended file name server"
+        ],
+        "524": [
+            "NCP"
+        ],
+        "530": [
+            "Remote procedure call (RPC)"
+        ],
+        "532": [
+            "netnews"
+        ],
+        "540": [
+            "Unix-to-Unix Copy Protocol (UUCP)"
+        ],
+        "542": [
+            "commerce (Commerce Applications)"
+        ],
+        "543": [
+            "klogin, Kerberos login"
+        ],
+        "544": [
+            "kshell, Kerberos Remote shell"
+        ],
+        "546": [
+            "DHCPv6 client"
+        ],
+        "547": [
+            "DHCPv6 server"
+        ],
+        "548": [
+            "Apple Filing Protocol (AFP) over TCP"
+        ],
+        "550": [
+            "new-rwho, new-who"
+        ],
+        "554": [
+            "Real Time Streaming Protocol (RTSP)"
+        ],
+        "556": [
+            "Remotefs, RFS, rfs_server"
+        ],
+        "563": [
+            "NNTP over TLS/SSL (NNTPS)"
+        ],
+        "564": [
+            "9P (Plan 9)"
+        ],
+        "587": [
+            "Email Message Submission"
+        ],
+        "591": [
+            "FileMaker 6.0 Web Sharing"
+        ],
+        "593": [
+            "HTTP RPC Ep Map"
+        ],
+        "601": [
+            "Reliable Syslog Service"
+        ],
+        "604": [
+            "TUNNEL profile"
+        ],
+        "625": [
+            "Open Directory Proxy (ODProxy)"
+        ],
+        "631": [
+            "Internet Printing Protocol (IPP)",
+            "CUPS administration console"
+        ],
+        "635": [
+            "RLZ DBase"
+        ],
+        "636": [
+            "LDAPS"
+        ],
+        "639": [
+            "Multicast Source Discovery Protocol"
+        ],
+        "641": [
+            "SupportSoft Nexus Remote Command"
+        ],
+        "643": [
+            "SANity"
+        ],
+        "646": [
+            "LDP"
+        ],
+        "647": [
+            "DHCP Failover protocol"
+        ],
+        "648": [
+            "Registry Registrar Protocol (RRP)"
+        ],
+        "651": [
+            "IEEE-MMS"
+        ],
+        "653": [
+            "SupportSoft Nexus Remote Command (data)"
+        ],
+        "654": [
+            "MMS"
+        ],
+        "655": [
+            "Tinc VPN daemon"
+        ],
+        "657": [
+            "IBM RMC protocol"
+        ],
+        "660": [
+            "macOS Server administration"
+        ],
+        "662": [
+            "Network File System v3 statd"
+        ],
+        "666": [
+            "Doom",
+            "airserv-ng"
+        ],
+        "674": [
+            "ACAP"
+        ],
+        "684": [
+            "CORBA IIOP SSL"
+        ],
+        "688": [
+            "REALM-RUSD"
+        ],
+        "690": [
+            "VATP"
+        ],
+        "691": [
+            "MS Exchange Routing"
+        ],
+        "694": [
+            "Linux-HA high-availability heartbeat"
+        ],
+        "695": [
+            "IEEE Media Management System over SSL"
+        ],
+        "700": [
+            "EPP"
+        ],
+        "701": [
+            "LMP"
+        ],
+        "702": [
+            "IRIS over BEEP"
+        ],
+        "706": [
+            "Secure Internet Live Conferencing (SILC)"
+        ],
+        "711": [
+            "Cisco Tag Distribution Protocol"
+        ],
+        "712": [
+            "TBRPF"
+        ],
+        "749": [
+            "Kerberos administration"
+        ],
+        "751": [
+            "kerberos_master, Kerberos authentication"
+        ],
+        "753": [
+            "Reverse Routing Header (RRH)"
+        ],
+        "754": [
+            "tell send",
+            "krb5_prop, Kerberos v5 slave propagation"
+        ],
+        "760": [
+            "krbupdate [kreg], Kerberos registration"
+        ],
+        "777": [
+            "machine socket eXtension [msx] protocol"
+        ],
+        "782": [
+            "Conserver serial-console management…"
+        ],
+        "783": [
+            "SpamAssassin spamd daemon"
+        ],
+        "800": [
+            "mdbs-daemon"
+        ],
+        "802": [
+            "MODBUS/TCP Security"
+        ],
+        "808": [
+            "Microsoft Net.TCP Port Sharing Service"
+        ],
+        "829": [
+            "Certificate Management Protocol"
+        ],
+        "830": [
+            "NETCONF over SSH"
+        ],
+        "831": [
+            "NETCONF over BEEP"
+        ],
+        "832": [
+            "NETCONF for SOAP over HTTPS"
+        ],
+        "833": [
+            "NETCONF for SOAP over BEEP"
+        ],
+        "843": [
+            "Adobe Flash"
+        ],
+        "847": [
+            "DHCP Failover protocol"
+        ],
+        "848": [
+            "GDOI"
+        ],
+        "853": [
+            "DNS over TLS (RFC 7858)"
+        ],
+        "860": [
+            "iSCSI (RFC 3720)"
+        ],
+        "861": [
+            "OWAMP control (RFC 4656)"
+        ],
+        "862": [
+            "TWAMP control (RFC 5357)"
+        ],
+        "873": [
+            "rsync file synchronization protocol"
+        ],
+        "888": [
+            "cddbp",
+            "HCL BigFix Remote Control"
+        ],
+        "892": [
+            "Network File System v3 mountd"
+        ],
+        "897": [
+            "Brocade SMI-S RPC"
+        ],
+        "898": [
+            "Brocade SMI-S RPC SSL"
+        ],
+        "902": [
+            "VMware ESXi"
+        ],
+        "903": [
+            "VMware ESXi"
+        ],
+        "953": [
+            "BIND remote name daemon control (RNDC)"
+        ],
+        "981": [
+            "Remote HTTPS management for firewall…"
+        ],
+        "987": [
+            "Microsoft Remote Web Workplace"
+        ],
+        "988": [
+            "Lustre (file system) Protocol (data)."
+        ],
+        "989": [
+            "FTPS Protocol (data), FTP over TLS/SSL"
+        ],
+        "990": [
+            "FTPS Protocol (control)"
+        ],
+        "991": [
+            "Netnews Administration System (NAS)"
+        ],
+        "992": [
+            "Telnet protocol over TLS/SSL"
+        ],
+        "993": [
+            "IMAPS"
+        ],
+        "995": [
+            "POP3S"
+        ],
+        "1010": [
+            "ThinLinc web-based administration…"
+        ],
+        "1023": [
+            "z/OS Network File System"
+        ],
+        "1029": [
+            "Microsoft DCOM services"
+        ],
+        "1058": [
+            "nim"
+        ],
+        "1059": [
+            "nimreg"
+        ],
+        "1080": [
+            "SOCKS proxy"
+        ],
+        "1085": [
+            "WebObjects"
+        ],
+        "1098": [
+            "rmiactivation"
+        ],
+        "1099": [
+            "rmiregistry"
+        ],
+        "1112": [
+            "ESET virus updates"
+        ],
+        "1119": [
+            "Battle.net chat/game protocol"
+        ],
+        "1144": [
+            "fuscript used by Blackmagic Design…"
+        ],
+        "1167": [
+            "Cisco IP SLA (Service Assurance Agent)"
+        ],
+        "1194": [
+            "OpenVPN"
+        ],
+        "1198": [
+            "The cajo project Free dynamic…"
+        ],
+        "1212": [
+            "Equalsocial Fediverse protocol"
+        ],
+        "1214": [
+            "Kazaa"
+        ],
+        "1220": [
+            "QuickTime Streaming Server…"
+        ],
+        "1234": [
+            "Infoseek search agent"
+        ],
+        "1241": [
+            "Nessus Security Scanner"
+        ],
+        "1270": [
+            "SCOM"
+        ],
+        "1293": [
+            "Internet Protocol Security (IPSec)"
+        ],
+        "1311": [
+            "Windows RxMon.exe",
+            "Dell OpenManage HTTPS"
+        ],
+        "1314": [
+            "Festival Speech Synthesis System server"
+        ],
+        "1319": [
+            "AMX ICSP"
+        ],
+        "1341": [
+            "Qubes (Manufacturing Execution System)"
+        ],
+        "1344": [
+            "Internet Content Adaptation Protocol"
+        ],
+        "1352": [
+            "HCL Notes / Domino (RPC) protocol"
+        ],
+        "1360": [
+            "Mimer SQL"
+        ],
+        "1414": [
+            "IBM MQ"
+        ],
+        "1417": [
+            "Timbuktu Service 1 Port"
+        ],
+        "1418": [
+            "Timbuktu Service 2 Port"
+        ],
+        "1419": [
+            "Timbuktu Service 3 Port"
+        ],
+        "1420": [
+            "Timbuktu Service 4 Port, Tauri"
+        ],
+        "1431": [
+            "RGTP"
+        ],
+        "1433": [
+            "MSSQL"
+        ],
+        "1434": [
+            "MSSQL"
+        ],
+        "1476": [
+            "WiFi Pineapple Hak5."
+        ],
+        "1481": [
+            "AIRS data interchange."
+        ],
+        "1492": [
+            "Sid Meier's CivNet"
+        ],
+        "1494": [
+            "ICA"
+        ],
+        "1500": [
+            "IBM Tivoli Storage Manager server"
+        ],
+        "1501": [
+            "IBM Tivoli Storage Manager client…"
+        ],
+        "1503": [
+            "Windows Live Messenger"
+        ],
+        "1512": [
+            "WINS"
+        ],
+        "1513": [
+            "Garena game client"
+        ],
+        "1521": [
+            "nCUBE License Manager",
+            "Oracle database default listener"
+        ],
+        "1524": [
+            "ingreslock, ingres"
+        ],
+        "1527": [
+            "Oracle Net Services",
+            "Apache Derby Network Server"
+        ],
+        "1533": [
+            "IBM Sametime Virtual Places Chat"
+        ],
+        "1540": [
+            "1C:Enterprise server agent (ragent)"
+        ],
+        "1541": [
+            "1C:Enterprise master cluster manager"
+        ],
+        "1542": [
+            "1C:Enterprise configuration repository…"
+        ],
+        "1545": [
+            "1C:Enterprise cluster administration…"
+        ],
+        "1547": [
+            "Laplink"
+        ],
+        "1550": [
+            "1C:Enterprise debug server",
+            "Gadu-Gadu (direct client-to-client)"
+        ],
+        "1581": [
+            "MIL STD 2045-47001 VMF",
+            "IBM Tivoli Storage Manager web client"
+        ],
+        "1583": [
+            "Pervasive PSQL"
+        ],
+        "1589": [
+            "Cisco VLAN Query Protocol (VQP)"
+        ],
+        "1604": [
+            "DarkComet remote administration tool"
+        ],
+        "1626": [
+            "iSketch"
+        ],
+        "1627": [
+            "iSketch"
+        ],
+        "1628": [
+            "LonTalk normal"
+        ],
+        "1629": [
+            "LonTalk urgent"
+        ],
+        "1666": [
+            "Perforce"
+        ],
+        "1677": [
+            "Novell GroupWise clients in…"
+        ],
+        "1688": [
+            "KMS"
+        ],
+        "1701": [
+            "Layer 2 Forwarding Protocol (L2F)"
+        ],
+        "1707": [
+            "Windward Studios games (vdmplay)"
+        ],
+        "1719": [
+            "H.323 registration and alternate…"
+        ],
+        "1720": [
+            "H.323 call signaling"
+        ],
+        "1723": [
+            "Point-to-Point Tunneling Protocol (PPTP)"
+        ],
+        "1755": [
+            "MMS"
+        ],
+        "1761": [
+            "Novell ZENworks"
+        ],
+        "1776": [
+            "Emergency management information system"
+        ],
+        "1801": [
+            "Microsoft Message Queuing"
+        ],
+        "1812": [
+            "RADIUS authentication protocol, radius"
+        ],
+        "1813": [
+            "RADIUS accounting protocol, radius-acct"
+        ],
+        "1863": [
+            "MSNP"
+        ],
+        "1880": [
+            "Node-RED"
+        ],
+        "1883": [
+            "MQTT (formerly MQ Telemetry Transport)"
+        ],
+        "1935": [
+            "Macromedia Flash Communications Server…",
+            "RTMP"
+        ],
+        "1965": [
+            "Gemini"
+        ],
+        "1972": [
+            "InterSystems Caché"
+        ],
+        "1984": [
+            "Big Brother",
+            "Arweave mining node"
+        ],
+        "1998": [
+            "Cisco X.25 over TCP (XOT) service"
+        ],
+        "2000": [
+            "SCCP"
+        ],
+        "2010": [
+            "Artemis: Spaceship Bridge Simulator"
+        ],
+        "2019": [
+            "Caddy admin API endpoint"
+        ],
+        "2033": [
+            "Civilization IV multiplayer"
+        ],
+        "2049": [
+            "Network File System (NFS)"
+        ],
+        "2056": [
+            "Civilization IV multiplayer"
+        ],
+        "2080": [
+            "Autodesk NLM (FLEXlm)"
+        ],
+        "2082": [
+            "cPanel default"
+        ],
+        "2083": [
+            "Secure RADIUS Service (radsec)",
+            "cPanel default TLS"
+        ],
+        "2086": [
+            "GNUnet",
+            "WebHost Manager default"
+        ],
+        "2087": [
+            "WebHost Manager default TLS"
+        ],
+        "2095": [
+            "cPanel default web mail"
+        ],
+        "2096": [
+            "cPanel default TLS web mail"
+        ],
+        "2100": [
+            "Warzone 2100 multiplayer"
+        ],
+        "2101": [
+            "NTRIP"
+        ],
+        "2102": [
+            "Zephyr Notification Service server"
+        ],
+        "2103": [
+            "Zephyr Notification Service serv-hm…"
+        ],
+        "2104": [
+            "Zephyr Notification Service hostmanager"
+        ],
+        "2123": [
+            "GTP control messages (GTP-C)"
+        ],
+        "2142": [
+            "TDMoIP (TDM over IP)"
+        ],
+        "2152": [
+            "GTP user data messages (GTP-U)"
+        ],
+        "2159": [
+            "GDB remote debug port"
+        ],
+        "2181": [
+            "EForward-document transport system",
+            "Apache ZooKeeper default client port"
+        ],
+        "2195": [
+            "Apple Push Notification Service"
+        ],
+        "2196": [
+            "Apple Push Notification Service"
+        ],
+        "2197": [
+            "Apple Push Notification Service"
+        ],
+        "2210": [
+            "NOAAPORT Broadcast Network"
+        ],
+        "2211": [
+            "EMWIN"
+        ],
+        "2221": [
+            "ESET anti-virus updates"
+        ],
+        "2222": [
+            "EtherNet/IP implicit messaging for IO…",
+            "DirectAdmin Access"
+        ],
+        "2240": [
+            "General Dynamics Remote Encryptor…"
+        ],
+        "2261": [
+            "CoMotion master"
+        ],
+        "2262": [
+            "CoMotion backup"
+        ],
+        "2283": [
+            "Immich server"
+        ],
+        "2351": [
+            "AIM game LAN network port"
+        ],
+        "2368": [
+            "Ghost (blogging platform)"
+        ],
+        "2369": [
+            "Default for BMC Control-M/Server…"
+        ],
+        "2370": [
+            "Default for BMC Control-M/Server"
+        ],
+        "2372": [
+            "Default for K9 Web Protection/parental…"
+        ],
+        "2375": [
+            "Docker REST API (plain)"
+        ],
+        "2376": [
+            "Docker REST API (SSL)"
+        ],
+        "2377": [
+            "Docker Swarm cluster management…"
+        ],
+        "2379": [
+            "CoreOS etcd client communication",
+            "KGS Go Server"
+        ],
+        "2380": [
+            "CoreOS etcd server communication"
+        ],
+        "2399": [
+            "FileMaker Data Access Layer (ODBC/JDBC)"
+        ],
+        "2401": [
+            "CVS version control system…"
+        ],
+        "2404": [
+            "IEC 60870-5-104"
+        ],
+        "2424": [
+            "OrientDB database listening for binary…"
+        ],
+        "2426": [
+            "VCMP"
+        ],
+        "2427": [
+            "MGCP"
+        ],
+        "2447": [
+            "ovwdb"
+        ],
+        "2456": [
+            "Valheim"
+        ],
+        "2459": [
+            "XRPL"
+        ],
+        "2480": [
+            "OrientDB database listening for HTTP…"
+        ],
+        "2483": [
+            "Oracle database listening for insecure…"
+        ],
+        "2484": [
+            "Oracle database listening for SSL…"
+        ],
+        "2500": [
+            "NetFS communication"
+        ],
+        "2535": [
+            "MADCAP"
+        ],
+        "2541": [
+            "LonTalk/IP"
+        ],
+        "2593": [
+            "Ultima Online servers"
+        ],
+        "2598": [
+            "ICA"
+        ],
+        "2599": [
+            "Ultima Online servers"
+        ],
+        "2628": [
+            "DICT"
+        ],
+        "2638": [
+            "SQL Anywhere database server"
+        ],
+        "2710": [
+            "XBT Tracker"
+        ],
+        "2727": [
+            "MGCP"
+        ],
+        "2761": [
+            "DICOM over Integrated Secure…"
+        ],
+        "2762": [
+            "DICOM over TLS"
+        ],
+        "2775": [
+            "Short Message Peer-to-Peer (SMPP)"
+        ],
+        "2809": [
+            "corbaloc:iiop URL"
+        ],
+        "2811": [
+            "gsi ftp, per the GridFTP specification"
+        ],
+        "2827": [
+            "I2P BOB Bridge"
+        ],
+        "2944": [
+            "Megaco text H.248"
+        ],
+        "2945": [
+            "Megaco binary (ASN.1) H.248"
+        ],
+        "2947": [
+            "gpsd, GPS daemon"
+        ],
+        "2967": [
+            "Symantec System Center agent (SSC-AGENT)"
+        ],
+        "2989": [
+            "Zarkov Intelligent Agent Communication"
+        ],
+        "3000": [
+            "Ruby on Rails development default",
+            "Bun",
+            "Meteor development default",
+            "Resilio Sync, spun from BitTorrent Sync.",
+            "Create React App",
+            "Gogs and Gitea (self-hosted Git service)",
+            "Grafana"
+        ],
+        "3001": [
+            "Honeywell Prowatch"
+        ],
+        "3003": [
+            "Immich machine learning"
+        ],
+        "3004": [
+            "iSync"
+        ],
+        "3010": [
+            "KWS Connector"
+        ],
+        "3020": [
+            "CIFS"
+        ],
+        "3050": [
+            "gds-db (Interbase/Firebird databases)"
+        ],
+        "3052": [
+            "APC PowerChute Network"
+        ],
+        "3074": [
+            "Xbox LIVE and Games for Windows"
+        ],
+        "3090": [
+            "Senforce Session Services"
+        ],
+        "3101": [
+            "BlackBerry Enterprise Server…"
+        ],
+        "3128": [
+            "Squid caching web proxy"
+        ],
+        "3225": [
+            "Fibre Channel over IP (FCIP)"
+        ],
+        "3233": [
+            "WhiskerControl research control protocol"
+        ],
+        "3260": [
+            "iSCSI"
+        ],
+        "3268": [
+            "msft-gc"
+        ],
+        "3269": [
+            "msft-gc-ssl"
+        ],
+        "3283": [
+            "Net Assistant",
+            "Apple Remote Desktop 2.0 or later"
+        ],
+        "3305": [
+            "Odette File Transfer Protocol (OFTP)"
+        ],
+        "3306": [
+            "MySQL database system"
+        ],
+        "3323": [
+            "DECE GEODI Server"
+        ],
+        "3333": [
+            "Eggdrop, an IRC bot default port",
+            "Network Caller ID server",
+            "CruiseControl.rb",
+            "OpenOCD (gdbserver)"
+        ],
+        "3344": [
+            "Repetier-Server"
+        ],
+        "3351": [
+            "Pervasive PSQL"
+        ],
+        "3386": [
+            "GTP' 3GPP GSM/UMTS CDR logging protocol"
+        ],
+        "3389": [
+            "Microsoft Terminal Server officially…"
+        ],
+        "3396": [
+            "Novell NDPS Printer Agent"
+        ],
+        "3412": [
+            "xmlBlaster"
+        ],
+        "3423": [
+            "Xware xTrm Communication Protocol"
+        ],
+        "3424": [
+            "Xware xTrm Communication Protocol over…"
+        ],
+        "3435": [
+            "Pacom Security User Port"
+        ],
+        "3455": [
+            "Resource Reservation Protocol (RSVP)"
+        ],
+        "3478": [
+            "STUN, a protocol for NAT traversal",
+            "TURN",
+            "STUN Behavior Discovery"
+        ],
+        "3479": [
+            "PlayStation Network"
+        ],
+        "3480": [
+            "PlayStation Network"
+        ],
+        "3483": [
+            "Slim Devices SlimProto protocol"
+        ],
+        "3493": [
+            "Network UPS Tools (NUT)"
+        ],
+        "3503": [
+            "MPLS LSP-echo Port"
+        ],
+        "3516": [
+            "Smartcard Port"
+        ],
+        "3535": [
+            "SMTP alternate"
+        ],
+        "3551": [
+            "Apcupsd Information Port"
+        ],
+        "3601": [
+            "SAP Message Server Port"
+        ],
+        "3632": [
+            "Distcc, distributed compiler"
+        ],
+        "3645": [
+            "Cyc"
+        ],
+        "3655": [
+            "Advanced Systems Concepts"
+        ],
+        "3659": [
+            "Apple SASL"
+        ],
+        "3667": [
+            "Information Exchange"
+        ],
+        "3671": [
+            "KNXnet/IP(EIBnet/IP)"
+        ],
+        "3689": [
+            "DAAP"
+        ],
+        "3690": [
+            "Subversion (SVN) version control system"
+        ],
+        "3702": [
+            "WS-Discovery"
+        ],
+        "3721": [
+            "ES File Explorer FTP server"
+        ],
+        "3724": [
+            "Some Blizzard games",
+            "Club Penguin Disney online game for kids"
+        ],
+        "3725": [
+            "Netia NA-ER Port"
+        ],
+        "3749": [
+            "CimTrak registered port"
+        ],
+        "3768": [
+            "RBLcheckd server daemon"
+        ],
+        "3804": [
+            "Harman Professional HiQnet protocol"
+        ],
+        "3825": [
+            "RedSeal Networks client/server…"
+        ],
+        "3826": [
+            "WarMUX game server",
+            "RedSeal Networks client/server…"
+        ],
+        "3830": [
+            "System Management Agent"
+        ],
+        "3835": [
+            "RedSeal Networks client/server…"
+        ],
+        "3856": [
+            "ERP Server Application used by F10…"
+        ],
+        "3868": [
+            "Diameter base protocol (RFC 3588)"
+        ],
+        "3872": [
+            "Oracle Enterprise Manager Remote Agent"
+        ],
+        "3880": [
+            "IGRS"
+        ],
+        "3900": [
+            "udt_os, IBM UniData UDT OS"
+        ],
+        "3911": [
+            "prnstatus, Printer Status Port"
+        ],
+        "3978": [
+            "OpenTTD game",
+            "Palo Alto Networks' Panorama management…"
+        ],
+        "3979": [
+            "OpenTTD game"
+        ],
+        "3999": [
+            "Norman distributed scanning service"
+        ],
+        "4000": [
+            "Diablo II game"
+        ],
+        "4001": [
+            "Microsoft Ants game",
+            "CoreOS etcd client communication",
+            "InterPlanetary File System swarm node"
+        ],
+        "4018": [
+            "Protocol information and warnings"
+        ],
+        "4035": [
+            "IBM Rational Developer for System z…"
+        ],
+        "4045": [
+            "Solaris lockd NFS lock daemon/manager"
+        ],
+        "4050": [
+            "Mud Master Chat protocol (MMCP)"
+        ],
+        "4061": [
+            "Ice RPC Locator"
+        ],
+        "4063": [
+            "OMERO"
+        ],
+        "4064": [
+            "OMERO"
+        ],
+        "4070": [
+            "Amazon Alexa"
+        ],
+        "4089": [
+            "OpenCORE Remote Control Service"
+        ],
+        "4090": [
+            "Kerio"
+        ],
+        "4093": [
+            "PxPlus Client server interface ProvideX"
+        ],
+        "4096": [
+            "Ascom Timeplex Bridge Relay Element"
+        ],
+        "4105": [
+            "Shofar (ShofarNexus)"
+        ],
+        "4111": [
+            "Xgrid"
+        ],
+        "4116": [
+            "Smartcard-TLS"
+        ],
+        "4125": [
+            "Microsoft Remote Web Workplace…"
+        ],
+        "4172": [
+            "Teradici PCoIP"
+        ],
+        "4190": [
+            "ManageSieve"
+        ],
+        "4195": [
+            "AWS protocol for cloud remoting solution"
+        ],
+        "4197": [
+            "Harman International's HControl…"
+        ],
+        "4198": [
+            "Couch Potato Android app"
+        ],
+        "4200": [
+            "Angular app"
+        ],
+        "4201": [
+            "TinyMUD and various derivatives"
+        ],
+        "4213": [
+            "DuckDB UI default port"
+        ],
+        "4222": [
+            "NATS server default port"
+        ],
+        "4226": [
+            "Aleph One, a computer game"
+        ],
+        "4242": [
+            "Orthanc",
+            "Quassel distributed IRC client"
+        ],
+        "4243": [
+            "Docker implementations",
+            "CrashPlan"
+        ],
+        "4244": [
+            "Viber"
+        ],
+        "4303": [
+            "Simple Railroad Command Protocol (SRCP)"
+        ],
+        "4307": [
+            "TrueConf Client"
+        ],
+        "4321": [
+            "Referral Whois (RWhois) Protocol"
+        ],
+        "4420": [
+            "NVM Express over Fabrics storage access"
+        ],
+        "4444": [
+            "Oracle WebCenter Content: Content Server",
+            "Metasploit's default listener port",
+            "Xvfb X server virtual frame buffer…",
+            "OpenOCD (Telnet)"
+        ],
+        "4455": [
+            "OBS Studio built-in WebSocket plugin…"
+        ],
+        "4460": [
+            "NTS"
+        ],
+        "4486": [
+            "Integrated Client Message Service (ICMS)"
+        ],
+        "4488": [
+            "Apple Wide Area Connectivity Service"
+        ],
+        "4560": [
+            "default Log4j socketappender port"
+        ],
+        "4567": [
+            "Sinatra default server port in…"
+        ],
+        "4604": [
+            "Identity Registration Protocol"
+        ],
+        "4605": [
+            "Direct End to End Secure Chat Protocol"
+        ],
+        "4662": [
+            "OrbitNet Message Service",
+            "Default for older versions of eMule"
+        ],
+        "4664": [
+            "Google Desktop Search"
+        ],
+        "4711": [
+            "eMule optional web interface"
+        ],
+        "4713": [
+            "PulseAudio sound server"
+        ],
+        "4723": [
+            "Appium open source automation tool"
+        ],
+        "4724": [
+            "Default bootstrap port to use on device…"
+        ],
+        "4728": [
+            "Computer Associates Desktop and Server…"
+        ],
+        "4730": [
+            "Gearman's job server"
+        ],
+        "4739": [
+            "IP Flow Information Export"
+        ],
+        "4747": [
+            "Apprentice"
+        ],
+        "4753": [
+            "SIMON (service and discovery)"
+        ],
+        "4840": [
+            "OPC UA Connection Protocol and OPC UA…"
+        ],
+        "4843": [
+            "OPC UA TCP Protocol over TLS/SSL for…"
+        ],
+        "4847": [
+            "Web Fresh Communication"
+        ],
+        "4848": [
+            "Java GlassFish Application Server…"
+        ],
+        "4894": [
+            "LysKOM Protocol A"
+        ],
+        "4900": [
+            "HFSQL Mantra Server from PC SOFT"
+        ],
+        "4949": [
+            "Munin Resource Monitoring Tool"
+        ],
+        "4950": [
+            "Cylon Controls UC32 Communications Port"
+        ],
+        "5000": [
+            "UPnP",
+            "VTun, VPN Software",
+            "ASP.NET Core",
+            "Synology Inc",
+            "Flask Development Webserver",
+            "Heroku console access",
+            "Docker Registry",
+            "AT&T U-verse public",
+            "High-Speed SECS Message Services",
+            "3CX Phone System Management Console/Web…",
+            "RidgeRun GStreamer Daemon (GSTD)",
+            "Apple's AirPlay Receiver",
+            "AWS Elastic Beanstalk Proxy server",
+            "Frigate NVR unauthenticated UI & API"
+        ],
+        "5001": [
+            "Slingbox and Slingplayer",
+            "Iperf",
+            "Synology Inc",
+            "3CX Phone System Management Console/Web…",
+            "InterPlanetary File System RPC API"
+        ],
+        "5002": [
+            "ASSA ARX access control system"
+        ],
+        "5003": [
+            "FileMaker"
+        ],
+        "5004": [
+            "RTP"
+        ],
+        "5005": [
+            "RTCP"
+        ],
+        "5007": [
+            "Palo Alto Networks"
+        ],
+        "5010": [
+            "Registered to: TelePath The TCP port is…"
+        ],
+        "5011": [
+            "TelePath"
+        ],
+        "5022": [
+            "MSSQL Server Replication and Database…"
+        ],
+        "5025": [
+            "scpi-raw Standard Commands for…"
+        ],
+        "5031": [
+            "AVM CAPI-over-TCP"
+        ],
+        "5037": [
+            "Android ADB server"
+        ],
+        "5044": [
+            "Standard port in Filebeats/Logstash…"
+        ],
+        "5048": [
+            "Texai Message Service"
+        ],
+        "5050": [
+            "Yahoo! Messenger"
+        ],
+        "5051": [
+            "ita-agent Symantec Intruder Alert"
+        ],
+        "5060": [
+            "Session Initiation Protocol (SIP)"
+        ],
+        "5061": [
+            "SIP"
+        ],
+        "5062": [
+            "Localisation access"
+        ],
+        "5064": [
+            "EPICS Channel Access server"
+        ],
+        "5070": [
+            "Binary Floor Control Protocol (BFCP)"
+        ],
+        "5075": [
+            "EPICS PV Access Data"
+        ],
+        "5080": [
+            "NEC Phone System SV8100 and SV9100 MLC…"
+        ],
+        "5084": [
+            "LLRP"
+        ],
+        "5085": [
+            "LLRP"
+        ],
+        "5090": [
+            "3CX Phone System 3CX Tunnel Protocol"
+        ],
+        "5099": [
+            "Thales Sentinel (was SafeNet, Gemalto)"
+        ],
+        "5104": [
+            "IBM Tivoli Framework NetCOOL/Impact…"
+        ],
+        "5121": [
+            "Neverwinter Nights"
+        ],
+        "5150": [
+            "ATMP Ascend Tunnel Management Protocol"
+        ],
+        "5151": [
+            "ESRI SDE Instance"
+        ],
+        "5154": [
+            "BZFlag"
+        ],
+        "5172": [
+            "PC over IP Endpoint Management"
+        ],
+        "5173": [
+            "Vite"
+        ],
+        "5190": [
+            "AOL Instant Messenger protocol"
+        ],
+        "5200": [
+            "EchoLink VoIP Amateur Radio Software"
+        ],
+        "5201": [
+            "Iperf3"
+        ],
+        "5222": [
+            "Extensible Messaging and Presence…"
+        ],
+        "5223": [
+            "Apple Push Notification Service",
+            "Extensible Messaging and Presence…"
+        ],
+        "5228": [
+            "HP Virtual Room Service",
+            "Google Play"
+        ],
+        "5231": [
+            "Remote Control of Scan Software for…"
+        ],
+        "5232": [
+            "Cruse Scanning System Service",
+            "Silicon Graphics Distributed Graphics…"
+        ],
+        "5242": [
+            "Viber"
+        ],
+        "5243": [
+            "Viber"
+        ],
+        "5269": [
+            "Extensible Messaging and Presence…"
+        ],
+        "5280": [
+            "Extensible Messaging and Presence…"
+        ],
+        "5281": [
+            "Extensible Messaging and Presence…"
+        ],
+        "5298": [
+            "Extensible Messaging and Presence…"
+        ],
+        "5318": [
+            "Certificate Management over CMS"
+        ],
+        "5349": [
+            "STUN over TLS/DTLS",
+            "TURN over TLS/DTLS",
+            "STUN Behavior Discovery over TLS. See…"
+        ],
+        "5355": [
+            "LLMNR"
+        ],
+        "5357": [
+            "WSDAPI"
+        ],
+        "5358": [
+            "WSDAPI Applications to Use a Secure…"
+        ],
+        "5402": [
+            "Multicast File Transfer Protocol (MFTP)"
+        ],
+        "5405": [
+            "NetSupport Manager"
+        ],
+        "5412": [
+            "IBM Rational Synergy Message Router"
+        ],
+        "5413": [
+            "Wonderware SuiteLink service"
+        ],
+        "5417": [
+            "SNS Agent"
+        ],
+        "5421": [
+            "NetSupport Manager"
+        ],
+        "5432": [
+            "PostgreSQL database system"
+        ],
+        "5433": [
+            "Bouwsoft file/webserver"
+        ],
+        "5450": [
+            "OSIsoft PI Server Client Access"
+        ],
+        "5457": [
+            "OSIsoft PI Asset Framework Client Access"
+        ],
+        "5458": [
+            "OSIsoft PI Notifications Client Access"
+        ],
+        "5480": [
+            "VMware VAMI"
+        ],
+        "5481": [
+            "Schneider Electric's ClearSCADA"
+        ],
+        "5495": [
+            "IBM Cognos TM1 Admin server"
+        ],
+        "5498": [
+            "Hotline tracker server connection"
+        ],
+        "5500": [
+            "Hotline control connection",
+            "VNC Remote Framebuffer (RFB) protocol"
+        ],
+        "5501": [
+            "Hotline file transfer connection"
+        ],
+        "5517": [
+            "Setiqueue Proxy server client for…"
+        ],
+        "5540": [
+            "Matter Operational Discovery and…"
+        ],
+        "5550": [
+            "Hewlett-Packard Data Protector"
+        ],
+        "5554": [
+            "Fastboot default wireless port"
+        ],
+        "5555": [
+            "Oracle WebCenter Content: Inbound…",
+            "Freeciv versions up to 2.0",
+            "Wireless adb control of an Android…"
+        ],
+        "5556": [
+            "Freeciv"
+        ],
+        "5568": [
+            "SDT"
+        ],
+        "5601": [
+            "Kibana"
+        ],
+        "5631": [
+            "pcANYWHEREdata"
+        ],
+        "5656": [
+            "IBM Lotus Sametime p2p file transfer"
+        ],
+        "5657": [
+            "PufferPanel SFTP / SCP"
+        ],
+        "5666": [
+            "NRPE (Nagios)"
+        ],
+        "5667": [
+            "NSCA (Nagios)"
+        ],
+        "5670": [
+            "FILEMQ ZeroMQ File Message Queuing…"
+        ],
+        "5671": [
+            "AMQP"
+        ],
+        "5672": [
+            "Advanced Message Queuing Protocol (AMQP)"
+        ],
+        "5678": [
+            "n8n"
+        ],
+        "5683": [
+            "Constrained Application Protocol (CoAP)"
+        ],
+        "5684": [
+            "CoAPs"
+        ],
+        "5693": [
+            "Nagios Cross Platform Agent (NCPA)"
+        ],
+        "5701": [
+            "Hazelcast default communication port"
+        ],
+        "5718": [
+            "Microsoft DPM Data Channel"
+        ],
+        "5719": [
+            "Microsoft DPM Data Channel"
+        ],
+        "5722": [
+            "Microsoft RPC"
+        ],
+        "5723": [
+            "System Center Operations Manager"
+        ],
+        "5724": [
+            "Operations Manager Console"
+        ],
+        "5741": [
+            "IDA Discover Port 1"
+        ],
+        "5742": [
+            "IDA Discover Port 2"
+        ],
+        "5800": [
+            "RFB",
+            "ProjectWise Server"
+        ],
+        "5900": [
+            "Remote Framebuffer (RFB) protocol",
+            "VNC Remote Framebuffer (RFB) protocol"
+        ],
+        "5905": [
+            "Windows service \"C:\\Program…"
+        ],
+        "5931": [
+            "AMMYY admin Remote Control"
+        ],
+        "5938": [
+            "TeamViewer remote desktop protocol"
+        ],
+        "5984": [
+            "CouchDB database server"
+        ],
+        "5985": [
+            "WinRM-HTTP"
+        ],
+        "5986": [
+            "WinRM-HTTPS"
+        ],
+        "6005": [
+            "Default for BMC Software…",
+            "Default for Camfrog chat & cam client"
+        ],
+        "6009": [
+            "JD Edwards EnterpriseOne ERP system…"
+        ],
+        "6026": [
+            "Tigermeeting client/server communication"
+        ],
+        "6032": [
+            "Tigermeeting API for cloud…"
+        ],
+        "6050": [
+            "Arcserve backup"
+        ],
+        "6051": [
+            "Arcserve backup"
+        ],
+        "6086": [
+            "PDTP"
+        ],
+        "6100": [
+            "Vizrt System",
+            "Ventrilo authentication for version 3"
+        ],
+        "6101": [
+            "Backup Exec Agent Browser"
+        ],
+        "6110": [
+            "softcm, HP Softbench CM"
+        ],
+        "6111": [
+            "spc, HP Softbench Sub-Process Control"
+        ],
+        "6112": [
+            "dtspcd",
+            "Blizzard's Battle.net gaming service…",
+            "Club Penguin Disney online game for kids"
+        ],
+        "6113": [
+            "Club Penguin Disney online game for kids"
+        ],
+        "6136": [
+            "ObjectDB database server"
+        ],
+        "6159": [
+            "ARINC 840 EFB Application Control…"
+        ],
+        "6160": [
+            "Veeam Installer Service"
+        ],
+        "6161": [
+            "Veeam vPower NFS Service"
+        ],
+        "6162": [
+            "Veeam Data Mover"
+        ],
+        "6163": [
+            "Veeam Hyper-V Integration Service"
+        ],
+        "6164": [
+            "Veeam WAN Accelerator"
+        ],
+        "6165": [
+            "Veeam WAN Accelerator Data Transfer"
+        ],
+        "6167": [
+            "Veeam Log Shipping Service"
+        ],
+        "6170": [
+            "Veeam Mount Server"
+        ],
+        "6200": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6201": [
+            "Oracle WebCenter Content Portable: Admin"
+        ],
+        "6225": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6227": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6240": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6244": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6255": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6260": [
+            "planet M.U.L.E."
+        ],
+        "6262": [
+            "Sybase Advantage Database Server"
+        ],
+        "6346": [
+            "gnutella-svc"
+        ],
+        "6347": [
+            "gnutella-rtr, Gnutella alternate"
+        ],
+        "6350": [
+            "App Discovery and Access Protocol"
+        ],
+        "6379": [
+            "Redis key-value data store"
+        ],
+        "6389": [
+            "EMC CLARiiON"
+        ],
+        "6432": [
+            "PgBouncer"
+        ],
+        "6436": [
+            "Leap Motion Websocket Server TLS"
+        ],
+        "6437": [
+            "Leap Motion Websocket Server"
+        ],
+        "6443": [
+            "Kubernetes API server"
+        ],
+        "6444": [
+            "Sun Grid Engine Qmaster Service"
+        ],
+        "6445": [
+            "Sun Grid Engine Execution Service"
+        ],
+        "6464": [
+            "Port assignment for medical device…"
+        ],
+        "6513": [
+            "NETCONF over TLS"
+        ],
+        "6514": [
+            "Syslog over TLS"
+        ],
+        "6515": [
+            "Elipse RPC Protocol (REC)"
+        ],
+        "6516": [
+            "Windows Admin Center"
+        ],
+        "6543": [
+            "Pylons project#Pyramid Default Pylons…"
+        ],
+        "6556": [
+            "Check MK Agent"
+        ],
+        "6566": [
+            "SANE (Scanner Access Now Easy)"
+        ],
+        "6567": [
+            "Mindustry multiplayer server"
+        ],
+        "6571": [
+            "Windows Live FolderShare client"
+        ],
+        "6600": [
+            "Microsoft Hyper-V Live",
+            "Music Player Daemon (MPD)"
+        ],
+        "6601": [
+            "Microsoft Forefront Threat Management…"
+        ],
+        "6602": [
+            "Microsoft Windows WSS Communication"
+        ],
+        "6610": [
+            "Bencher API"
+        ],
+        "6619": [
+            "odette-ftps"
+        ],
+        "6622": [
+            "Multicast FTP"
+        ],
+        "6626": [
+            "Semaphore Messenger"
+        ],
+        "6653": [
+            "OpenFlow"
+        ],
+        "6679": [
+            "Osorno Automation Protocol (OSAUT)",
+            "IRC"
+        ],
+        "6690": [
+            "Synology Cloud station"
+        ],
+        "6697": [
+            "IRC SSL (Secure Internet Relay Chat)"
+        ],
+        "6699": [
+            "WinMX (see also 6257)"
+        ],
+        "6715": [
+            "AberMUD and derivatives default port"
+        ],
+        "6789": [
+            "Ubiquiti UniFi Network server mobile…"
+        ],
+        "6801": [
+            "ACNET Control System Protocol"
+        ],
+        "6888": [
+            "MUSE",
+            "BitTorrent continuation of range of…"
+        ],
+        "6901": [
+            "Windows Live Messenger (Voice)",
+            "BitTorrent continuation of range of…"
+        ],
+        "6924": [
+            "split-ping"
+        ],
+        "6935": [
+            "EthoScan Service"
+        ],
+        "6936": [
+            "XenSource Management Service"
+        ],
+        "6969": [
+            "acmsoda",
+            "BitTorrent tracker"
+        ],
+        "7000": [
+            "Default for Vuze's built-in HTTPS…",
+            "Avira Server Management Console",
+            "Default for MAGICS remote license server",
+            "IRC SSL (Secure Internet Relay Chat)"
+        ],
+        "7001": [
+            "Avira Server Management Console",
+            "Default for BEA WebLogic Server's HTTP…",
+            "Default for Network Optix as well as…"
+        ],
+        "7002": [
+            "Default for BEA WebLogic Server's HTTPS…"
+        ],
+        "7005": [
+            "Default for BMC Software…"
+        ],
+        "7006": [
+            "Default for BMC Software…"
+        ],
+        "7010": [
+            "Default for Cisco AON AMC",
+            "Default for MAGICS remote license server"
+        ],
+        "7022": [
+            "MSSQL Server Replication and Database…"
+        ],
+        "7025": [
+            "Zimbra LMTP [mailbox]"
+        ],
+        "7047": [
+            "Zimbra conversion server"
+        ],
+        "7070": [
+            "RTSP"
+        ],
+        "7077": [
+            "Development-Network…"
+        ],
+        "7133": [
+            "Enemy Territory: Quake Wars"
+        ],
+        "7144": [
+            "Peercast"
+        ],
+        "7145": [
+            "Peercast"
+        ],
+        "7171": [
+            "Tibia"
+        ],
+        "7236": [
+            "Miracast RTSP session control"
+        ],
+        "7250": [
+            "Miracast over Infrastructure Connection…"
+        ],
+        "7262": [
+            "CNAP (Calypso Network Access Protocol)"
+        ],
+        "7272": [
+            "WatchMe"
+        ],
+        "7306": [
+            "Zimbra mysql [mailbox]"
+        ],
+        "7307": [
+            "Zimbra mysql [logger]"
+        ],
+        "7396": [
+            "Web control interface for Folding@home…"
+        ],
+        "7400": [
+            "RTPS DDS Discovery"
+        ],
+        "7401": [
+            "RTPS DDS User-Traffic"
+        ],
+        "7402": [
+            "RTPS DDS Meta-Traffic"
+        ],
+        "7471": [
+            "Stateless Transport Tunneling (STT)"
+        ],
+        "7473": [
+            "Rise: The Vieneo Province"
+        ],
+        "7474": [
+            "Neo4J Server webadmin"
+        ],
+        "7478": [
+            "Default port used by Open iT Server."
+        ],
+        "7542": [
+            "Saratoga file transfer protocol"
+        ],
+        "7547": [
+            "CWMP"
+        ],
+        "7624": [
+            "Instrument Neutral Distributed Interface"
+        ],
+        "7631": [
+            "ERLPhase"
+        ],
+        "7634": [
+            "hddtemp"
+        ],
+        "7659": [
+            "Polypheny User Interface"
+        ],
+        "7670": [
+            "BrettspielWelt BSW Boardgame Portal"
+        ],
+        "7680": [
+            "Delivery Optimization for Windows 10"
+        ],
+        "7687": [
+            "Bolt database connection"
+        ],
+        "7745": [
+            "HomeBox"
+        ],
+        "7777": [
+            "iChat server file transfer proxy",
+            "Oracle Cluster File System 2",
+            "Windows backdoor program tini.exe…",
+            "Just Cause 2: Multiplayer Mod Server",
+            "Terraria default server",
+            "Super Foosball multiplayer gameplay port"
+        ],
+        "7831": [
+            "Default used by Smartlaunch Internet…"
+        ],
+        "7880": [
+            "PowerSchool Gradebook Server"
+        ],
+        "7890": [
+            "Default that will be used by the…"
+        ],
+        "7915": [
+            "Default for YSFlight server"
+        ],
+        "7935": [
+            "Flash IDE"
+        ],
+        "7946": [
+            "Docker Swarm communication among nodes"
+        ],
+        "7990": [
+            "Atlassian Bitbucket (default port)"
+        ],
+        "8000": [
+            "Deno",
+            "Commonly used for Internet radio…",
+            "DynamoDB Local",
+            "Django Development Webserver",
+            "Python 3 http.server"
+        ],
+        "8005": [
+            "Tomcat remote shutdown",
+            "PLATO ASCII protocol (RFC 600)",
+            "Windows SCCM HTTP listener service"
+        ],
+        "8006": [
+            "Quest AppAssure 5 API",
+            "Proxmox Virtual Environment admin web…"
+        ],
+        "8007": [
+            "Quest AppAssure 5 Engine",
+            "Proxmox Backup Server admin web…"
+        ],
+        "8008": [
+            "Alternative port for HTTP. See also…",
+            "IBM HTTP Server administration default",
+            "iCal, a calendar application by Apple",
+            "Matrix homeserver federation over HTTP"
+        ],
+        "8009": [
+            "Apache JServ Protocol ( ajp13 )"
+        ],
+        "8010": [
+            "Buildbot web status page"
+        ],
+        "8042": [
+            "Orthanc"
+        ],
+        "8061": [
+            "Nikatron Device Protocol (nikatron-dev)"
+        ],
+        "8069": [
+            "OpenERP 5.0 XML-RPC protocol"
+        ],
+        "8070": [
+            "OpenERP 5.0 NET-RPC protocol"
+        ],
+        "8074": [
+            "Gadu-Gadu"
+        ],
+        "8075": [
+            "Killing Floor web administration…"
+        ],
+        "8080": [
+            "Alternative port for HTTP. See also…",
+            "Apache Tomcat",
+            "Atlassian JIRA applications"
+        ],
+        "8081": [
+            "Sun Proxy Admin Service"
+        ],
+        "8088": [
+            "Asterisk management access via HTTP",
+            "YARN ResourceManager Web UI"
+        ],
+        "8089": [
+            "Splunk daemon management",
+            "Fritz!Box automatic TR-069 configuration"
+        ],
+        "8090": [
+            "Atlassian Confluence",
+            "Coral Content Distribution Network",
+            "Matrix identity server"
+        ],
+        "8091": [
+            "CouchBase web administration"
+        ],
+        "8092": [
+            "CouchBase API"
+        ],
+        "8093": [
+            "GitLab Runner session server"
+        ],
+        "8096": [
+            "Emby and Jellyfin HTTP port"
+        ],
+        "8100": [
+            "SaltoSystemsPro Access Space Service",
+            "BlueMap"
+        ],
+        "8102": [
+            "SaltoSystemsUsed for LocalIO-Bridge for…"
+        ],
+        "8111": [
+            "JOSM Remote Control"
+        ],
+        "8112": [
+            "PAC Pacifica Coin"
+        ],
+        "8118": [
+            "Privoxy"
+        ],
+        "8123": [
+            "Polipo Web proxy",
+            "Home Assistant Home automation",
+            "Minecraft Dynmap plugin/mod",
+            "ClickHouse HTTP interface default port"
+        ],
+        "8125": [
+            "StatsD server"
+        ],
+        "8139": [
+            "Puppet (software) Client agent"
+        ],
+        "8140": [
+            "Puppet (software) Master server"
+        ],
+        "8172": [
+            "Microsoft Remote Administration for IIS…"
+        ],
+        "8182": [
+            "NexusM Media Server HTTP port"
+        ],
+        "8183": [
+            "NexusM Media Server HTTPS port"
+        ],
+        "8184": [
+            "NCSA Brown Dog Data Access Proxy"
+        ],
+        "8188": [
+            "ComfyUI Web Interface"
+        ],
+        "8200": [
+            "GoToMyPC",
+            "MiniDLNA media server Web Interface",
+            "Elastic APM Server"
+        ],
+        "8222": [
+            "VMware VI Web Access via HTTP"
+        ],
+        "8236": [
+            "jRCS listener for Rocket Software jBASE…"
+        ],
+        "8243": [
+            "HTTPS listener for Apache Synapse"
+        ],
+        "8245": [
+            "Dynamic DNS for at least No-IP and…"
+        ],
+        "8280": [
+            "HTTP listener for Apache Synapse"
+        ],
+        "8281": [
+            "HTTP Listener for Gatecraft Plugin"
+        ],
+        "8291": [
+            "WinBox: Mikrotik RouterOS GUI…"
+        ],
+        "8332": [
+            "Bitcoin JSON-RPC server"
+        ],
+        "8333": [
+            "Bitcoin",
+            "VMware VI Web Access via HTTPS"
+        ],
+        "8334": [
+            "Filestash server (default)"
+        ],
+        "8335": [
+            "DBCalm Open"
+        ],
+        "8337": [
+            "VDFS"
+        ],
+        "8384": [
+            "Syncthing web GUI"
+        ],
+        "8388": [
+            "Shadowsocks proxy server"
+        ],
+        "8400": [
+            "Commvault Communications Service"
+        ],
+        "8401": [
+            "Commvault Server Event Manager"
+        ],
+        "8403": [
+            "Commvault Firewall"
+        ],
+        "8443": [
+            "SW Soft Plesk Control Panel",
+            "Apache Tomcat SSL",
+            "Promise WebPAM SSL",
+            "iCal over SSL",
+            "MineOs WebUi",
+            "ClickHouse HTTPS interface default port"
+        ],
+        "8444": [
+            "Bitmessage",
+            "Chia"
+        ],
+        "8448": [
+            "Matrix homeserver federation over HTTPS"
+        ],
+        "8484": [
+            "MapleStory Login Server"
+        ],
+        "8500": [
+            "Adobe ColdFusion built-in web server"
+        ],
+        "8501": [
+            "Streamlit Open-source Python framework…"
+        ],
+        "8530": [
+            "Windows Server Update Services over HTTP"
+        ],
+        "8531": [
+            "Windows Server Update Services over…"
+        ],
+        "8555": [
+            "Symantec DLP OCR Engine",
+            "Chia JSON-RPC server"
+        ],
+        "8580": [
+            "Freegate"
+        ],
+        "8601": [
+            "Wavestore VMS protocol"
+        ],
+        "8629": [
+            "Tibero database"
+        ],
+        "8642": [
+            "Lotus Notes Traveler auto…"
+        ],
+        "8691": [
+            "Ultra Fractal"
+        ],
+        "8728": [
+            "MikroTik RouterOS API"
+        ],
+        "8729": [
+            "MikroTik RouterOS API-SSL"
+        ],
+        "8765": [
+            "Default port of a local GUN relay peer…"
+        ],
+        "8787": [
+            "Cloudflare Workers development default"
+        ],
+        "8834": [
+            "Nessus, a vulnerability scanner"
+        ],
+        "8840": [
+            "Opera Unite"
+        ],
+        "8880": [
+            "Alternate port of CDDB protocol",
+            "IBM WebSphere Application Server SOAP…"
+        ],
+        "8883": [
+            "Secure MQTT (MQTT over TLS)"
+        ],
+        "8887": [
+            "HyperVM over HTTP"
+        ],
+        "8888": [
+            "HyperVM over HTTPS",
+            "Freenet web UI (localhost only)",
+            "Default for IPython / Jupyter notebook…",
+            "MAMP"
+        ],
+        "8889": [
+            "MAMP"
+        ],
+        "8920": [
+            "Jellyfin HTTPS port"
+        ],
+        "8971": [
+            "Frigate NVR authenticated UI & API"
+        ],
+        "8983": [
+            "Apache Solr"
+        ],
+        "8997": [
+            "Alternate port for I2P Monotone Proxy"
+        ],
+        "8998": [
+            "I2P Monotone Proxy"
+        ],
+        "8999": [
+            "Alternate port for I2P Monotone Proxy"
+        ],
+        "9000": [
+            "SonarQube Web Server",
+            "ClickHouse native interface default port",
+            "DBGp",
+            "SqueezeCenter web server & streaming",
+            "Play Framework web server",
+            "Hadoop NameNode default port",
+            "PHP-FPM default port",
+            "qBittorrent's embedded torrent tracker…",
+            "Emidate"
+        ],
+        "9001": [
+            "ETL Service Manager",
+            "Microsoft SharePoint authoring…",
+            "cisco-xremote router configuration",
+            "Tor network default (ORPort)",
+            "DBGp Proxy",
+            "HSQLDB default port",
+            "Emidate"
+        ],
+        "9002": [
+            "Newforma Server comms",
+            "Emidate"
+        ],
+        "9003": [
+            "Xdebug default client port"
+        ],
+        "9006": [
+            "Tomcat in standalone mode"
+        ],
+        "9008": [
+            "Zerto VRA encrypted communications…"
+        ],
+        "9030": [
+            "Tor network default (DirPort)"
+        ],
+        "9042": [
+            "Apache Cassandra native protocol clients"
+        ],
+        "9043": [
+            "WebSphere Application Server…"
+        ],
+        "9060": [
+            "WebSphere Application Server…"
+        ],
+        "9080": [
+            "glrpc",
+            "WebSphere Application Server HTTP…",
+            "Remote Potato by FatAttitude",
+            "ServerWMC, Windows Media Center addon"
+        ],
+        "9081": [
+            "Zerto ZVM to ZVM communication"
+        ],
+        "9090": [
+            "Cockpit",
+            "Prometheus metrics server",
+            "Openfire Administration console",
+            "SqueezeCenter control (CLI)",
+            "Cherokee Admin panel"
+        ],
+        "9091": [
+            "Openfire Administration console",
+            "Transmission Web interface"
+        ],
+        "9092": [
+            "H2 (DBMS) Database server",
+            "Apache Kafka A Distributed Streaming…"
+        ],
+        "9095": [
+            "Networker Web user interface server"
+        ],
+        "9100": [
+            "PDL Data Stream"
+        ],
+        "9101": [
+            "Bacula Director"
+        ],
+        "9102": [
+            "Bacula File Daemon"
+        ],
+        "9103": [
+            "Bacula Storage Daemon"
+        ],
+        "9116": [
+            "SNMP-exporter (Prometheus)"
+        ],
+        "9119": [
+            "MXit Instant Messenger"
+        ],
+        "9150": [
+            "Tor browser"
+        ],
+        "9191": [
+            "Sierra Wireless Airlink"
+        ],
+        "9199": [
+            "Avtex LLC"
+        ],
+        "9200": [
+            "Elasticsearch"
+        ],
+        "9217": [
+            "iPass Platform Service"
+        ],
+        "9229": [
+            "NodeJS debugging default port"
+        ],
+        "9293": [
+            "Sony PlayStation RemotePlay"
+        ],
+        "9295": [
+            "Sony PlayStation Remote Play Session…"
+        ],
+        "9300": [
+            "IBM Cognos BI"
+        ],
+        "9306": [
+            "Sphinx Native API"
+        ],
+        "9309": [
+            "Sony PlayStation Vita Host…"
+        ],
+        "9312": [
+            "Sphinx SphinxQL"
+        ],
+        "9332": [
+            "Litecoin JSON-RPC server"
+        ],
+        "9333": [
+            "Litecoin"
+        ],
+        "9339": [
+            "Used by all Supercell games such as…"
+        ],
+        "9389": [
+            "adws"
+        ],
+        "9392": [
+            "OpenVAS Greenbone Security Assistant…"
+        ],
+        "9418": [
+            "git, Git pack transfer service"
+        ],
+        "9419": [
+            "MooseFS distributed file system"
+        ],
+        "9420": [
+            "MooseFS distributed file system"
+        ],
+        "9421": [
+            "MooseFS distributed file system"
+        ],
+        "9422": [
+            "MooseFS distributed file system"
+        ],
+        "9425": [
+            "MooseFS distributed file system"
+        ],
+        "9443": [
+            "VMware Websense Triton console",
+            "NCSA Brown Dog Data Tilling Service"
+        ],
+        "9535": [
+            "mngsuite"
+        ],
+        "9536": [
+            "laes-bf"
+        ],
+        "9669": [
+            "VGG Image Search Engine VISE"
+        ],
+        "9675": [
+            "Spiceworks Desktop, IT Helpdesk Software"
+        ],
+        "9676": [
+            "Spiceworks Desktop, IT Helpdesk Software"
+        ],
+        "9695": [
+            "Content centric networking (CCN, CCNx)"
+        ],
+        "9735": [
+            "Bitcoin Lightning Network"
+        ],
+        "9761": [
+            "Roboteq Motor controller"
+        ],
+        "9785": [
+            "Viber"
+        ],
+        "9800": [
+            "WebDAV Source",
+            "WebCT e-learning portal"
+        ],
+        "9875": [
+            "Club Penguin Disney online game for kids"
+        ],
+        "9877": [
+            "V Rising Dedicated server"
+        ],
+        "9898": [
+            "Tripwire"
+        ],
+        "9901": [
+            "Banana for Apache Solr"
+        ],
+        "9911": [
+            "Curecoin"
+        ],
+        "9931": [
+            "Llama.cpp WebUI"
+        ],
+        "9981": [
+            "Tvheadend HTTP server (web interface)"
+        ],
+        "9982": [
+            "Tvheadend HTSP server"
+        ],
+        "9987": [
+            "TeamSpeak 3 server default port"
+        ],
+        "9997": [
+            "Splunk port for communication between…"
+        ],
+        "9999": [
+            "Urchin Web Analytics",
+            "Dash (cryptocurrency)"
+        ],
+        "10000": [
+            "NDMP",
+            "BackupExec",
+            "Webmin"
+        ],
+        "10009": [
+            "Crossfire"
+        ],
+        "10011": [
+            "TeamSpeak 3 ServerQuery"
+        ],
+        "10022": [
+            "TeamSpeak 3 ServerQuery over SSH"
+        ],
+        "10024": [
+            "Zimbra smtp [mta]"
+        ],
+        "10025": [
+            "Zimbra smtp [mta]"
+        ],
+        "10042": [
+            "Mathoid server"
+        ],
+        "10050": [
+            "Zabbix agent"
+        ],
+        "10051": [
+            "Zabbix trapper"
+        ],
+        "10101": [
+            "arx Compressed file transfer protocol."
+        ],
+        "10110": [
+            "NMEA 0183 Navigational Data"
+        ],
+        "10172": [
+            "Intuit Quickbooks client"
+        ],
+        "10200": [
+            "FRISK Software International's fpscand…",
+            "FRISK Software International's f-protd…",
+            "Wyoming protocol (Text-to-Speech)"
+        ],
+        "10212": [
+            "GE Intelligent Platforms Proficy…"
+        ],
+        "10308": [
+            "Digital Combat Simulator Dedicated…"
+        ],
+        "10480": [
+            "SWAT 4 Dedicated Server"
+        ],
+        "10514": [
+            "TLS-enabled Rsyslog"
+        ],
+        "10578": [
+            "Skyrim Together multiplayer server for…"
+        ],
+        "10800": [
+            "Touhou versus games"
+        ],
+        "10891": [
+            "Jungle Disk"
+        ],
+        "10933": [
+            "Octopus Deploy Tentacle deployment agent"
+        ],
+        "11111": [
+            "RiCcI"
+        ],
+        "11112": [
+            "ACR/NEMA Digital Imaging and…"
+        ],
+        "11211": [
+            "memcached"
+        ],
+        "11214": [
+            "memcached incoming SSL proxy"
+        ],
+        "11215": [
+            "memcached internal outgoing SSL proxy"
+        ],
+        "11235": [
+            "Xplicit Computing"
+        ],
+        "11311": [
+            "Robot Operating System master"
+        ],
+        "11371": [
+            "OpenPGP HTTP key server"
+        ],
+        "11434": [
+            "Ollama to run LLM locally"
+        ],
+        "11753": [
+            "OpenRCT2 multiplayer"
+        ],
+        "12000": [
+            "CubeForm, Multiplayer SandBox Game"
+        ],
+        "12013": [
+            "Audition Online Dance Battle"
+        ],
+        "12043": [
+            "Second Life, used for LSL HTTPS in-bound"
+        ],
+        "12046": [
+            "Second Life, used for LSL HTTP in-bound"
+        ],
+        "12201": [
+            "Graylog Extended Log Format (GELF)"
+        ],
+        "12345": [
+            "Cube World",
+            "Little Fighter 2",
+            "NetBus remote administration tool"
+        ],
+        "12443": [
+            "IBM HMC web browser management access…"
+        ],
+        "12489": [
+            "NSClient/NSClient++/NC_Net (Nagios)"
+        ],
+        "12975": [
+            "LogMeIn Hamachi"
+        ],
+        "13008": [
+            "Crossfire"
+        ],
+        "13075": [
+            "Default for BMC Software…"
+        ],
+        "13400": [
+            "ISO 13400 Road vehicles"
+        ],
+        "13720": [
+            "Symantec NetBackup"
+        ],
+        "13721": [
+            "Symantec NetBackup"
+        ],
+        "13724": [
+            "Symantec Network Utility"
+        ],
+        "13782": [
+            "Symantec NetBackup"
+        ],
+        "13783": [
+            "Symantec VOPIED protocol"
+        ],
+        "13785": [
+            "Symantec NetBackup Database"
+        ],
+        "13786": [
+            "Symantec nomdb (formerly VERITAS)"
+        ],
+        "14652": [
+            "Repgen DoxBox reporting tool"
+        ],
+        "14800": [
+            "Age of Wonders III p2p port"
+        ],
+        "15000": [
+            "psyBNC",
+            "Wesnoth",
+            "Kaspersky Network Agent"
+        ],
+        "15009": [
+            "Teltonika networks remote management…"
+        ],
+        "15010": [
+            "Teltonika networks remote management…"
+        ],
+        "15345": [
+            "XPilot Contact"
+        ],
+        "15441": [
+            "ZeroNet fileserver"
+        ],
+        "15672": [
+            "RabbitMQ management plugin"
+        ],
+        "16000": [
+            "Oracle WebCenter Content: Imaging",
+            "shroudBNC"
+        ],
+        "16080": [
+            "macOS Server Web service with…"
+        ],
+        "16200": [
+            "Oracle WebCenter Content: Content Server"
+        ],
+        "16225": [
+            "Oracle WebCenter Content: Content…"
+        ],
+        "16250": [
+            "Oracle WebCenter Content: Inbound…"
+        ],
+        "16261": [
+            "Project Zomboid multiplayer"
+        ],
+        "16300": [
+            "Oracle WebCenter Content: Records…"
+        ],
+        "16379": [
+            "Redis Cluster bus"
+        ],
+        "16400": [
+            "Oracle WebCenter Content: Capture"
+        ],
+        "17011": [
+            "Worms multiplayer"
+        ],
+        "17224": [
+            "TRDP"
+        ],
+        "17225": [
+            "TRDP"
+        ],
+        "17333": [
+            "CSMS"
+        ],
+        "17472": [
+            "Tanium Communication Port"
+        ],
+        "17475": [
+            "DMXControl 3 Network Broker"
+        ],
+        "17476": [
+            "DMXControl 3 Network Broker TLS"
+        ],
+        "17500": [
+            "db-lsp"
+        ],
+        "18080": [
+            "Monero P2P network communications"
+        ],
+        "18081": [
+            "Monero incoming RPC calls"
+        ],
+        "18091": [
+            "memcached Internal REST HTTPS for SSL"
+        ],
+        "18092": [
+            "memcached Internal CAPI HTTPS for SSL"
+        ],
+        "18104": [
+            "RAD PDF Service"
+        ],
+        "18200": [
+            "Audition Online Dance Battle"
+        ],
+        "18201": [
+            "Audition Online Dance Battle"
+        ],
+        "18206": [
+            "Audition Online Dance Battle"
+        ],
+        "18300": [
+            "Audition Online Dance Battle"
+        ],
+        "18301": [
+            "Audition Online Dance Battle"
+        ],
+        "18306": [
+            "Audition Online Dance Battle"
+        ],
+        "18333": [
+            "Bitcoin testnet"
+        ],
+        "18400": [
+            "Audition Online Dance Battle"
+        ],
+        "18401": [
+            "Audition Online Dance Battle"
+        ],
+        "18505": [
+            "Audition Online Dance Battle R4p3 Server"
+        ],
+        "18506": [
+            "Audition Online Dance Battle"
+        ],
+        "18605": [
+            "X-BEAT status/version check"
+        ],
+        "18606": [
+            "X-BEAT"
+        ],
+        "18676": [
+            "YouView"
+        ],
+        "18769": [
+            "iQue Protocol"
+        ],
+        "18789": [
+            "OpenClaw Gateway"
+        ],
+        "19000": [
+            "Audition Online Dance Battle"
+        ],
+        "19001": [
+            "Audition Online Dance Battle"
+        ],
+        "19150": [
+            "Gkrellm Server"
+        ],
+        "19226": [
+            "Panda Software AdminSecure…"
+        ],
+        "19294": [
+            "Google Talk Voice and Video connections"
+        ],
+        "19531": [
+            "systemd-journal-gatewayd"
+        ],
+        "19532": [
+            "systemd-journal-remote"
+        ],
+        "19771": [
+            "Softros LAN Messenger uses TCP and UDP…"
+        ],
+        "19812": [
+            "4D database SQL Communication"
+        ],
+        "19813": [
+            "4D database Client Server Communication"
+        ],
+        "19814": [
+            "4D database DB4D Communication"
+        ],
+        "19818": [
+            "Vereign mesh network"
+        ],
+        "19880": [
+            "Softros LAN Messenger uses TCP port for…"
+        ],
+        "19999": [
+            "Distributed Network Protocol"
+        ],
+        "20000": [
+            "DNP",
+            "OpenWebNet",
+            "Usermin",
+            "Used on VoIP networks for receiving and…"
+        ],
+        "20560": [
+            "Killing Floor"
+        ],
+        "20580": [
+            "Walljam device communications"
+        ],
+        "20581": [
+            "Walljam device communications"
+        ],
+        "21025": [
+            "Starbound Server (default), Starbound"
+        ],
+        "21064": [
+            "Default Ingres DBMS server"
+        ],
+        "22000": [
+            "Syncthing (default)"
+        ],
+        "22067": [
+            "Syncthing Relay Server (strelaysrv)"
+        ],
+        "22070": [
+            "strelaysrv"
+        ],
+        "22136": [
+            "FLIR Systems Camera Resource Protocol"
+        ],
+        "22222": [
+            "Davis Instruments, WeatherLink IP"
+        ],
+        "22347": [
+            "WibuKey, WIBU-SYSTEMS AG Copy protection"
+        ],
+        "22350": [
+            "CodeMeter"
+        ],
+        "22351": [
+            "CodeMeter-CmWAN"
+        ],
+        "23073": [
+            "Soldat Dedicated Server"
+        ],
+        "23399": [
+            "Skype default protocol"
+        ],
+        "23513": [
+            "Duke Nukem 3D source ports"
+        ],
+        "24441": [
+            "Pyzor spam detection network"
+        ],
+        "24444": [
+            "NetBeans integrated development…"
+        ],
+        "24465": [
+            "Tonido Directory Server for Tonido…"
+        ],
+        "24554": [
+            "BINKP"
+        ],
+        "24800": [
+            "Synergy: keyboard/mouse sharing software"
+        ],
+        "24842": [
+            "StepMania: Online: Dance Dance…"
+        ],
+        "25565": [
+            "Minecraft multiplayer server"
+        ],
+        "25575": [
+            "Minecraft multiplayer server RCON"
+        ],
+        "25585": [
+            "Minecraft multiplayer server management"
+        ],
+        "26000": [
+            "id Software's Quake server",
+            "EVE Online, iVentoy webGUI (see Ventoy)"
+        ],
+        "27000": [
+            "PowerBuilder SySAM license server"
+        ],
+        "27016": [
+            "Magicka and Space Engineers server port"
+        ],
+        "27017": [
+            "mongod"
+        ],
+        "27036": [
+            "Steam (In-Home Streaming)"
+        ],
+        "27100": [
+            "Screen Play Games controller"
+        ],
+        "27374": [
+            "Sub7 default."
+        ],
+        "28000": [
+            "Siemens Digital Industries Software…"
+        ],
+        "28001": [
+            "Starsiege: Tribes"
+        ],
+        "28260": [
+            "Palo Alto Networks' Panorama HA-1…"
+        ],
+        "28443": [
+            "Palo Alto Networks' Panorama-to-managed…"
+        ],
+        "28769": [
+            "Palo Alto Networks' Panorama HA…"
+        ],
+        "28770": [
+            "Palo Alto Networks' Panorama HA-1…"
+        ],
+        "28852": [
+            "Killing Floor"
+        ],
+        "28910": [
+            "Nintendo Wi-Fi Connection"
+        ],
+        "28960": [
+            "Call of Duty: World at War (PC platform)"
+        ],
+        "29000": [
+            "Siemens Digital Industries Software…"
+        ],
+        "29070": [
+            "Jedi Knight: Jedi Academy by Ravensoft"
+        ],
+        "29920": [
+            "Nintendo Wi-Fi Connection"
+        ],
+        "30003": [
+            "Amicon FPSU-IP Remote Administration"
+        ],
+        "30004": [
+            "Amicon FPSU-IP VPN"
+        ],
+        "30033": [
+            "TeamSpeak 3 File Transfer"
+        ],
+        "30120": [
+            "FiveM (Default Port) GTA V multiplayer"
+        ],
+        "30564": [
+            "Multiplicity: keyboard/mouse/clipboard…"
+        ],
+        "30814": [
+            "BeamMP: Unofficial BeamNG.drive…"
+        ],
+        "31416": [
+            "BOINC RPC"
+        ],
+        "31438": [
+            "Rocket U2"
+        ],
+        "31457": [
+            "TetriNET"
+        ],
+        "32137": [
+            "Immunet Protect"
+        ],
+        "32400": [
+            "Plex Media Server"
+        ],
+        "32749": [
+            "Gridcoin"
+        ],
+        "32764": [
+            "A backdoor found on certain Linksys"
+        ],
+        "32976": [
+            "LogMeIn Hamachi"
+        ],
+        "33434": [
+            "traceroute"
+        ],
+        "35357": [
+            "OpenStack Identity administration"
+        ],
+        "36330": [
+            "Folding@home Control Port"
+        ],
+        "40000": [
+            "SafetyNET p"
+        ],
+        "41121": [
+            "Tentacle Server"
+        ],
+        "41794": [
+            "Crestron Control Port"
+        ],
+        "41795": [
+            "Crestron Terminal Port"
+        ],
+        "41796": [
+            "Crestron Secure Control Port"
+        ],
+        "41797": [
+            "Crestron Secure Terminal Port"
+        ],
+        "42420": [
+            "Vintage Story multiplayer server"
+        ],
+        "42999": [
+            "Curiosity"
+        ],
+        "43110": [
+            "ZeroNet web UI default port"
+        ],
+        "44405": [
+            "Mu Online Connect Server"
+        ],
+        "44818": [
+            "EtherNet/IP explicit messaging"
+        ],
+        "48556": [
+            "drive.web AC/DC Drive Automation and…"
+        ],
+        "48656": [
+            "Brainy LAB Control Server"
+        ],
+        "49160": [
+            "Palo Alto Networks' Panorama"
+        ],
+        "50160": [
+            "S-CONNECT protocoldata exchange and…"
+        ],
+        "51413": [
+            "Transmission (BitTorrent client)"
+        ],
+        "51515": [
+            "Kopia server"
+        ],
+        "53317": [
+            "LocalSend"
+        ],
+        "59100": [
+            "AudioRelay"
+        ],
+        "61616": [
+            "ActiveMQ Classic"
+        ],
+        "62078": [
+            "Apple's lockdownd protocol"
+        ],
+        "64738": [
+            "Mumble"
+        ]
+    },
+    "udp": {
+        "7": [
+            "Echo Protocol"
+        ],
+        "9": [
+            "Discard Protocol",
+            "Wake-on-LAN"
+        ],
+        "11": [
+            "Active Users (systat service)"
+        ],
+        "13": [
+            "Daytime Protocol"
+        ],
+        "17": [
+            "Quote of the Day (QOTD)"
+        ],
+        "18": [
+            "Message Send Protocol"
+        ],
+        "19": [
+            "Character Generator Protocol (CHARGEN)"
+        ],
+        "37": [
+            "Time Protocol"
+        ],
+        "42": [
+            "Host Name Server Protocol"
+        ],
+        "49": [
+            "TACACS Login Host protocol"
+        ],
+        "53": [
+            "Domain Name System (DNS)"
+        ],
+        "67": [
+            "BOOTP"
+        ],
+        "68": [
+            "BOOTP"
+        ],
+        "69": [
+            "Trivial File Transfer Protocol (TFTP)"
+        ],
+        "80": [
+            "HTTP"
+        ],
+        "82": [
+            "TorPark control"
+        ],
+        "88": [
+            "Kerberos authentication system"
+        ],
+        "90": [
+            "PointCast (dotcom)"
+        ],
+        "104": [
+            "DICOM"
+        ],
+        "105": [
+            "CCSO Nameserver"
+        ],
+        "107": [
+            "Remote User Telnet Service (RTelnet)"
+        ],
+        "108": [
+            "SNA"
+        ],
+        "111": [
+            "ONC RPC"
+        ],
+        "112": [
+            "McIDAS Data Transmission Protocol"
+        ],
+        "117": [
+            "UUCP Mapping Project (path service)"
+        ],
+        "118": [
+            "Structured Query Language (SQL) Services"
+        ],
+        "123": [
+            "NTP"
+        ],
+        "126": [
+            "Formerly Unisys Unitary Login"
+        ],
+        "135": [
+            "DCE endpoint resolution",
+            "Microsoft EPMAP (End Point Mapper)"
+        ],
+        "137": [
+            "NetBIOS Name Service"
+        ],
+        "138": [
+            "NetBIOS Datagram Service"
+        ],
+        "152": [
+            "Background File Transfer Program (BFTP)"
+        ],
+        "153": [
+            "SGMP"
+        ],
+        "156": [
+            "Structured Query Language (SQL) Service"
+        ],
+        "158": [
+            "DMSP"
+        ],
+        "161": [
+            "SNMP"
+        ],
+        "162": [
+            "SNMPTRAP"
+        ],
+        "170": [
+            "Network PostScript print server"
+        ],
+        "175": [
+            "VMNET service using NJE"
+        ],
+        "177": [
+            "XDMCP"
+        ],
+        "194": [
+            "Internet Relay Chat (IRC)"
+        ],
+        "199": [
+            "SNMP Unix Multiplexer (SMUX)"
+        ],
+        "201": [
+            "AppleTalk Routing Maintenance"
+        ],
+        "202": [
+            "AppleTalk Name Binding"
+        ],
+        "204": [
+            "AppleTalk Echo"
+        ],
+        "206": [
+            "AppleTalk Zone Information"
+        ],
+        "210": [
+            "ANSI Z39.50"
+        ],
+        "213": [
+            "Internetwork Packet Exchange (IPX)"
+        ],
+        "218": [
+            "Message posting protocol (MPP)"
+        ],
+        "220": [
+            "IMAP"
+        ],
+        "259": [
+            "Efficient Short Remote Operations (ESRO)"
+        ],
+        "262": [
+            "Arcisdms"
+        ],
+        "264": [
+            "Border Gateway Multicast Protocol (BGMP)"
+        ],
+        "280": [
+            "http-mgmt"
+        ],
+        "318": [
+            "PKIX Time Stamp Protocol (TSP)"
+        ],
+        "319": [
+            "PTP"
+        ],
+        "320": [
+            "PTP"
+        ],
+        "350": [
+            "MATIP"
+        ],
+        "351": [
+            "MATIP type B"
+        ],
+        "356": [
+            "cloanto-net-1"
+        ],
+        "366": [
+            "On-Demand Mail Relay (ODMR)"
+        ],
+        "369": [
+            "Rpc2portmap"
+        ],
+        "370": [
+            "codaauth2, Coda authentication server",
+            "securecast1"
+        ],
+        "371": [
+            "ClearCase albd"
+        ],
+        "376": [
+            "Amiga Envoy Network Inquiry Protocol"
+        ],
+        "383": [
+            "HP data alarm manager"
+        ],
+        "384": [
+            "A Remote Network Server System"
+        ],
+        "387": [
+            "AURP"
+        ],
+        "399": [
+            "Digital Equipment Corporation DECnet+…"
+        ],
+        "401": [
+            "Uninterruptible power supply (UPS)"
+        ],
+        "427": [
+            "Service Location Protocol (SLP)"
+        ],
+        "433": [
+            "NNTP"
+        ],
+        "434": [
+            "Mobile IP Agent (RFC 5944)"
+        ],
+        "443": [
+            "HTTPS"
+        ],
+        "444": [
+            "SNPP"
+        ],
+        "445": [
+            "Microsoft-DS Active Directory"
+        ],
+        "464": [
+            "Kpasswd:Kerberos Change/Set password"
+        ],
+        "475": [
+            "tcpnethaspsrv"
+        ],
+        "497": [
+            "Retrospect"
+        ],
+        "500": [
+            "ISAKMP"
+        ],
+        "502": [
+            "Modbus Protocol"
+        ],
+        "504": [
+            "Citadel"
+        ],
+        "510": [
+            "FCP"
+        ],
+        "512": [
+            "comsat, together with biff"
+        ],
+        "513": [
+            "Who"
+        ],
+        "514": [
+            "Syslog, used for system logging"
+        ],
+        "517": [
+            "Talk"
+        ],
+        "518": [
+            "NTalk"
+        ],
+        "520": [
+            "Routing Information Protocol (RIP)"
+        ],
+        "521": [
+            "RIPng"
+        ],
+        "524": [
+            "NCP"
+        ],
+        "525": [
+            "Timed, Timeserver"
+        ],
+        "530": [
+            "Remote procedure call (RPC)"
+        ],
+        "533": [
+            "netwall, for emergency broadcasts"
+        ],
+        "542": [
+            "commerce (Commerce Applications)"
+        ],
+        "546": [
+            "DHCPv6 client"
+        ],
+        "547": [
+            "DHCPv6 server"
+        ],
+        "550": [
+            "new-rwho, new-who"
+        ],
+        "554": [
+            "Real Time Streaming Protocol (RTSP)"
+        ],
+        "560": [
+            "rmonitor, Remote Monitor"
+        ],
+        "561": [
+            "monitor"
+        ],
+        "563": [
+            "NNTP over TLS/SSL (NNTPS)"
+        ],
+        "593": [
+            "HTTP RPC Ep Map"
+        ],
+        "623": [
+            "ASF-RMCP"
+        ],
+        "631": [
+            "Internet Printing Protocol (IPP)",
+            "CUPS administration console"
+        ],
+        "635": [
+            "RLZ DBase"
+        ],
+        "639": [
+            "Multicast Source Discovery Protocol"
+        ],
+        "641": [
+            "SupportSoft Nexus Remote Command"
+        ],
+        "643": [
+            "SANity"
+        ],
+        "646": [
+            "LDP"
+        ],
+        "651": [
+            "IEEE-MMS"
+        ],
+        "653": [
+            "SupportSoft Nexus Remote Command (data)"
+        ],
+        "655": [
+            "Tinc VPN daemon"
+        ],
+        "657": [
+            "IBM RMC protocol"
+        ],
+        "662": [
+            "Network File System v3 statd"
+        ],
+        "666": [
+            "Doom"
+        ],
+        "684": [
+            "CORBA IIOP SSL"
+        ],
+        "688": [
+            "REALM-RUSD"
+        ],
+        "690": [
+            "VATP"
+        ],
+        "694": [
+            "Linux-HA high-availability heartbeat"
+        ],
+        "698": [
+            "Optimized Link State Routing (OLSR)"
+        ],
+        "749": [
+            "Kerberos administration"
+        ],
+        "750": [
+            "kerberos-iv, Kerberos version IV"
+        ],
+        "751": [
+            "kerberos_master, Kerberos authentication"
+        ],
+        "752": [
+            "passwd_server"
+        ],
+        "753": [
+            "Reverse Routing Header (RRH)",
+            "userreg_server, Kerberos userreg server"
+        ],
+        "754": [
+            "tell send"
+        ],
+        "760": [
+            "krbupdate [kreg], Kerberos registration"
+        ],
+        "777": [
+            "machine socket eXtension [msx] protocol"
+        ],
+        "800": [
+            "mdbs-daemon"
+        ],
+        "802": [
+            "MODBUS/TCP Security"
+        ],
+        "830": [
+            "NETCONF over SSH"
+        ],
+        "831": [
+            "NETCONF over BEEP"
+        ],
+        "832": [
+            "NETCONF for SOAP over HTTPS"
+        ],
+        "833": [
+            "NETCONF for SOAP over BEEP"
+        ],
+        "848": [
+            "GDOI"
+        ],
+        "853": [
+            "DNS over QUIC or DNS over DTLS"
+        ],
+        "861": [
+            "OWAMP control (RFC 4656)"
+        ],
+        "862": [
+            "TWAMP control (RFC 5357)"
+        ],
+        "892": [
+            "Network File System v3 mountd"
+        ],
+        "897": [
+            "Brocade SMI-S RPC"
+        ],
+        "898": [
+            "Brocade SMI-S RPC SSL"
+        ],
+        "902": [
+            "VMware ESXi"
+        ],
+        "987": [
+            "Sony PlayStation Wake On Lan"
+        ],
+        "989": [
+            "FTPS Protocol (data), FTP over TLS/SSL"
+        ],
+        "990": [
+            "FTPS Protocol (control)"
+        ],
+        "991": [
+            "Netnews Administration System (NAS)"
+        ],
+        "992": [
+            "Telnet protocol over TLS/SSL"
+        ],
+        "995": [
+            "POP3S"
+        ],
+        "1023": [
+            "z/OS Network File System"
+        ],
+        "1027": [
+            "Native IPv6 behind IPv4-to-IPv4 NAT…"
+        ],
+        "1029": [
+            "Microsoft DCOM services"
+        ],
+        "1058": [
+            "nim"
+        ],
+        "1059": [
+            "nimreg"
+        ],
+        "1080": [
+            "SOCKS proxy"
+        ],
+        "1085": [
+            "WebObjects"
+        ],
+        "1098": [
+            "rmiactivation"
+        ],
+        "1100": [
+            "SaltoSystemsHandshake for IP-Components"
+        ],
+        "1113": [
+            "LTP"
+        ],
+        "1119": [
+            "Battle.net chat/game protocol"
+        ],
+        "1144": [
+            "fuscript used by Blackmagic Design…"
+        ],
+        "1167": [
+            "Cisco IP SLA (Service Assurance Agent)"
+        ],
+        "1194": [
+            "OpenVPN"
+        ],
+        "1198": [
+            "The cajo project Free dynamic…"
+        ],
+        "1212": [
+            "Equalsocial Fediverse protocol"
+        ],
+        "1214": [
+            "Kazaa"
+        ],
+        "1234": [
+            "Infoseek search agent",
+            "VLC media player default port for…"
+        ],
+        "1241": [
+            "Nessus Security Scanner"
+        ],
+        "1270": [
+            "SCOM"
+        ],
+        "1293": [
+            "Internet Protocol Security (IPSec)"
+        ],
+        "1311": [
+            "Windows RxMon.exe"
+        ],
+        "1314": [
+            "Festival Speech Synthesis System server"
+        ],
+        "1319": [
+            "AMX ICSP"
+        ],
+        "1341": [
+            "Qubes (Manufacturing Execution System)"
+        ],
+        "1344": [
+            "Internet Content Adaptation Protocol"
+        ],
+        "1352": [
+            "HCL Notes / Domino (RPC) protocol"
+        ],
+        "1360": [
+            "Mimer SQL"
+        ],
+        "1414": [
+            "IBM MQ"
+        ],
+        "1417": [
+            "Timbuktu Service 1 Port"
+        ],
+        "1418": [
+            "Timbuktu Service 2 Port"
+        ],
+        "1419": [
+            "Timbuktu Service 3 Port"
+        ],
+        "1420": [
+            "Timbuktu Service 4 Port, Tauri"
+        ],
+        "1433": [
+            "MSSQL"
+        ],
+        "1434": [
+            "MSSQL"
+        ],
+        "1476": [
+            "WiFi Pineapple Hak5."
+        ],
+        "1481": [
+            "AIRS data interchange."
+        ],
+        "1494": [
+            "ICA"
+        ],
+        "1503": [
+            "Windows Live Messenger"
+        ],
+        "1512": [
+            "WINS"
+        ],
+        "1513": [
+            "Garena game client"
+        ],
+        "1521": [
+            "nCUBE License Manager"
+        ],
+        "1524": [
+            "ingreslock, ingres"
+        ],
+        "1527": [
+            "Oracle Net Services"
+        ],
+        "1533": [
+            "IBM Sametime Virtual Places Chat"
+        ],
+        "1534": [
+            "Eclipse Target Communication Framework"
+        ],
+        "1540": [
+            "1C:Enterprise server agent (ragent)"
+        ],
+        "1541": [
+            "1C:Enterprise master cluster manager"
+        ],
+        "1542": [
+            "1C:Enterprise configuration repository…"
+        ],
+        "1545": [
+            "1C:Enterprise cluster administration…"
+        ],
+        "1547": [
+            "Laplink"
+        ],
+        "1550": [
+            "1C:Enterprise debug server"
+        ],
+        "1581": [
+            "MIL STD 2045-47001 VMF"
+        ],
+        "1583": [
+            "Pervasive PSQL"
+        ],
+        "1589": [
+            "Cisco VLAN Query Protocol (VQP)"
+        ],
+        "1604": [
+            "DarkComet remote administration tool"
+        ],
+        "1628": [
+            "LonTalk normal"
+        ],
+        "1629": [
+            "LonTalk urgent"
+        ],
+        "1645": [
+            "Early deployment of RADIUS before RFC…"
+        ],
+        "1646": [
+            "Old radacct port"
+        ],
+        "1677": [
+            "Novell GroupWise clients in…"
+        ],
+        "1701": [
+            "Layer 2 Forwarding Protocol (L2F)",
+            "Layer 2 Tunneling Protocol (L2TP)"
+        ],
+        "1707": [
+            "Windward Studios games (vdmplay)",
+            "L2TP/IPsec"
+        ],
+        "1716": [
+            "America's Army"
+        ],
+        "1719": [
+            "H.323 registration and alternate…"
+        ],
+        "1720": [
+            "H.323 call signaling"
+        ],
+        "1755": [
+            "MMS"
+        ],
+        "1761": [
+            "Novell ZENworks"
+        ],
+        "1776": [
+            "Emergency management information system"
+        ],
+        "1801": [
+            "Microsoft Message Queuing"
+        ],
+        "1812": [
+            "RADIUS authentication protocol, radius"
+        ],
+        "1813": [
+            "RADIUS accounting protocol, radius-acct"
+        ],
+        "1863": [
+            "MSNP"
+        ],
+        "1880": [
+            "Node-RED"
+        ],
+        "1883": [
+            "MQTT (formerly MQ Telemetry Transport)"
+        ],
+        "1900": [
+            "SSDP"
+        ],
+        "1935": [
+            "Macromedia Flash Communications Server…",
+            "RTMP"
+        ],
+        "1967": [
+            "IP SLAs"
+        ],
+        "1972": [
+            "InterSystems Caché"
+        ],
+        "1984": [
+            "Big Brother"
+        ],
+        "1985": [
+            "Cisco Hot Standby Router Protocol (HSRP)"
+        ],
+        "1998": [
+            "Cisco X.25 over TCP (XOT) service"
+        ],
+        "2000": [
+            "SCCP"
+        ],
+        "2010": [
+            "Artemis: Spaceship Bridge Simulator"
+        ],
+        "2033": [
+            "Civilization IV multiplayer"
+        ],
+        "2049": [
+            "Network File System (NFS)"
+        ],
+        "2056": [
+            "Civilization IV multiplayer"
+        ],
+        "2080": [
+            "Autodesk NLM (FLEXlm)"
+        ],
+        "2083": [
+            "Secure RADIUS Service (radsec)"
+        ],
+        "2086": [
+            "GNUnet"
+        ],
+        "2102": [
+            "Zephyr Notification Service server"
+        ],
+        "2103": [
+            "Zephyr Notification Service serv-hm…"
+        ],
+        "2104": [
+            "Zephyr Notification Service hostmanager"
+        ],
+        "2123": [
+            "GTP control messages (GTP-C)"
+        ],
+        "2142": [
+            "TDMoIP (TDM over IP)"
+        ],
+        "2152": [
+            "GTP user data messages (GTP-U)"
+        ],
+        "2159": [
+            "GDB remote debug port"
+        ],
+        "2181": [
+            "EForward-document transport system"
+        ],
+        "2210": [
+            "NOAAPORT Broadcast Network"
+        ],
+        "2211": [
+            "EMWIN"
+        ],
+        "2222": [
+            "EtherNet/IP implicit messaging for IO…",
+            "DirectAdmin Access"
+        ],
+        "2240": [
+            "General Dynamics Remote Encryptor…"
+        ],
+        "2261": [
+            "CoMotion master"
+        ],
+        "2262": [
+            "CoMotion backup"
+        ],
+        "2302": [
+            "ArmA multiplayer",
+            "Halo: Combat Evolved multiplayer host"
+        ],
+        "2303": [
+            "ArmA multiplayer",
+            "Halo: Combat Evolved multiplayer…"
+        ],
+        "2305": [
+            "ArmA multiplayer"
+        ],
+        "2399": [
+            "FileMaker Data Access Layer (ODBC/JDBC)"
+        ],
+        "2401": [
+            "CVS version control system…"
+        ],
+        "2404": [
+            "IEC 60870-5-104"
+        ],
+        "2426": [
+            "VCMP"
+        ],
+        "2427": [
+            "MGCP"
+        ],
+        "2447": [
+            "ovwdb"
+        ],
+        "2456": [
+            "Valheim"
+        ],
+        "2459": [
+            "XRPL"
+        ],
+        "2483": [
+            "Oracle database listening for insecure…"
+        ],
+        "2484": [
+            "Oracle database listening for SSL…"
+        ],
+        "2500": [
+            "NetFS communication"
+        ],
+        "2501": [
+            "NetFS probe"
+        ],
+        "2535": [
+            "MADCAP"
+        ],
+        "2541": [
+            "LonTalk/IP"
+        ],
+        "2593": [
+            "Ultima Online servers"
+        ],
+        "2599": [
+            "Ultima Online servers"
+        ],
+        "2628": [
+            "DICT"
+        ],
+        "2638": [
+            "SQL Anywhere database server"
+        ],
+        "2710": [
+            "XBT Tracker"
+        ],
+        "2727": [
+            "MGCP"
+        ],
+        "2759": [
+            "SuperTuxKart server"
+        ],
+        "2761": [
+            "DICOM over Integrated Secure…"
+        ],
+        "2762": [
+            "DICOM over TLS"
+        ],
+        "2775": [
+            "Short Message Peer-to-Peer (SMPP)"
+        ],
+        "2809": [
+            "corbaloc:iiop URL"
+        ],
+        "2811": [
+            "gsi ftp, per the GridFTP specification"
+        ],
+        "2944": [
+            "Megaco text H.248"
+        ],
+        "2945": [
+            "Megaco binary (ASN.1) H.248"
+        ],
+        "2947": [
+            "gpsd, GPS daemon"
+        ],
+        "2967": [
+            "Symantec System Center agent (SSC-AGENT)"
+        ],
+        "2989": [
+            "Zarkov Intelligent Agent Communication"
+        ],
+        "3000": [
+            "Resilio Sync, spun from BitTorrent Sync."
+        ],
+        "3010": [
+            "KWS Connector"
+        ],
+        "3020": [
+            "CIFS"
+        ],
+        "3050": [
+            "gds-db (Interbase/Firebird databases)"
+        ],
+        "3052": [
+            "APC PowerChute Network"
+        ],
+        "3074": [
+            "Xbox LIVE and Games for Windows"
+        ],
+        "3225": [
+            "Fibre Channel over IP (FCIP)"
+        ],
+        "3233": [
+            "WhiskerControl research control protocol"
+        ],
+        "3260": [
+            "iSCSI"
+        ],
+        "3268": [
+            "msft-gc"
+        ],
+        "3269": [
+            "msft-gc-ssl"
+        ],
+        "3283": [
+            "Net Assistant",
+            "Apple Remote Desktop 2.0 or later"
+        ],
+        "3290": [
+            "VATSIM"
+        ],
+        "3305": [
+            "Odette File Transfer Protocol (OFTP)"
+        ],
+        "3323": [
+            "DECE GEODI Server"
+        ],
+        "3332": [
+            "Thundercloud DataPath Overlay Control"
+        ],
+        "3344": [
+            "Repetier-Server"
+        ],
+        "3351": [
+            "Pervasive PSQL"
+        ],
+        "3386": [
+            "GTP' 3GPP GSM/UMTS CDR logging protocol"
+        ],
+        "3389": [
+            "Microsoft Terminal Server officially…"
+        ],
+        "3396": [
+            "Novell NDPS Printer Agent"
+        ],
+        "3412": [
+            "xmlBlaster"
+        ],
+        "3435": [
+            "Pacom Security User Port"
+        ],
+        "3455": [
+            "Resource Reservation Protocol (RSVP)"
+        ],
+        "3478": [
+            "STUN, a protocol for NAT traversal",
+            "TURN",
+            "STUN Behavior Discovery"
+        ],
+        "3479": [
+            "PlayStation Network"
+        ],
+        "3480": [
+            "PlayStation Network"
+        ],
+        "3483": [
+            "Slim Devices discovery protocol"
+        ],
+        "3493": [
+            "Network UPS Tools (NUT)"
+        ],
+        "3503": [
+            "MPLS LSP-echo Port"
+        ],
+        "3516": [
+            "Smartcard Port"
+        ],
+        "3527": [
+            "Microsoft Message Queuing"
+        ],
+        "3544": [
+            "Teredo tunneling"
+        ],
+        "3551": [
+            "Apcupsd Information Port"
+        ],
+        "3645": [
+            "Cyc"
+        ],
+        "3655": [
+            "Advanced Systems Concepts"
+        ],
+        "3659": [
+            "Apple SASL",
+            "Battlefield 4"
+        ],
+        "3667": [
+            "Information Exchange"
+        ],
+        "3671": [
+            "KNXnet/IP(EIBnet/IP)"
+        ],
+        "3690": [
+            "Subversion (SVN) version control system"
+        ],
+        "3702": [
+            "WS-Discovery"
+        ],
+        "3724": [
+            "Some Blizzard games"
+        ],
+        "3725": [
+            "Netia NA-ER Port"
+        ],
+        "3749": [
+            "CimTrak registered port"
+        ],
+        "3768": [
+            "RBLcheckd server daemon"
+        ],
+        "3784": [
+            "BFD"
+        ],
+        "3785": [
+            "VoIP program used by Ventrilo"
+        ],
+        "3799": [
+            "RADIUS change of authorization"
+        ],
+        "3804": [
+            "Harman Professional HiQnet protocol"
+        ],
+        "3826": [
+            "WarMUX game server"
+        ],
+        "3830": [
+            "System Management Agent"
+        ],
+        "3856": [
+            "ERP Server Application used by F10…"
+        ],
+        "3880": [
+            "IGRS"
+        ],
+        "3911": [
+            "prnstatus, Printer Status Port"
+        ],
+        "3960": [
+            "Warframe online interaction"
+        ],
+        "3962": [
+            "Warframe online interaction"
+        ],
+        "3978": [
+            "OpenTTD game"
+        ],
+        "3979": [
+            "OpenTTD game"
+        ],
+        "3999": [
+            "Norman distributed scanning service"
+        ],
+        "4000": [
+            "Diablo II game"
+        ],
+        "4001": [
+            "InterPlanetary File System swarm node"
+        ],
+        "4018": [
+            "Protocol information and warnings"
+        ],
+        "4045": [
+            "Solaris lockd NFS lock daemon/manager"
+        ],
+        "4061": [
+            "Ice RPC Locator"
+        ],
+        "4063": [
+            "OMERO"
+        ],
+        "4064": [
+            "OMERO"
+        ],
+        "4069": [
+            "Minger Email Address Verification…"
+        ],
+        "4070": [
+            "Amazon Alexa"
+        ],
+        "4089": [
+            "OpenCORE Remote Control Service"
+        ],
+        "4090": [
+            "Kerio"
+        ],
+        "4093": [
+            "PxPlus Client server interface ProvideX"
+        ],
+        "4096": [
+            "Ascom Timeplex Bridge Relay Element"
+        ],
+        "4105": [
+            "Shofar (ShofarNexus)"
+        ],
+        "4116": [
+            "Smartcard-TLS"
+        ],
+        "4123": [
+            "Z-Wave Protocol"
+        ],
+        "4172": [
+            "Teradici PCoIP"
+        ],
+        "4195": [
+            "AWS protocol for cloud remoting solution"
+        ],
+        "4197": [
+            "Harman International's HControl…"
+        ],
+        "4198": [
+            "Couch Potato Android app"
+        ],
+        "4226": [
+            "Aleph One, a computer game"
+        ],
+        "4244": [
+            "Viber"
+        ],
+        "4303": [
+            "Simple Railroad Command Protocol (SRCP)"
+        ],
+        "4420": [
+            "NVM Express over Fabrics storage access"
+        ],
+        "4433": [
+            "SaltoSystemsDTLS Based Communication…"
+        ],
+        "4444": [
+            "Oracle WebCenter Content: Content Server",
+            "Metasploit's default listener port",
+            "Xvfb X server virtual frame buffer…"
+        ],
+        "4486": [
+            "Integrated Client Message Service (ICMS)"
+        ],
+        "4500": [
+            "IPSec NAT Traversal (RFC 3947, RFC 4306)"
+        ],
+        "4534": [
+            "Armagetron Advanced server default"
+        ],
+        "4569": [
+            "Inter-Asterisk eXchange (IAX2)"
+        ],
+        "4662": [
+            "OrbitNet Message Service"
+        ],
+        "4672": [
+            "Default for older versions of eMule"
+        ],
+        "4730": [
+            "Gearman's job server"
+        ],
+        "4739": [
+            "IP Flow Information Export"
+        ],
+        "4753": [
+            "SIMON (service and discovery)"
+        ],
+        "4789": [
+            "VXLAN"
+        ],
+        "4791": [
+            "IP Routable RocE (RoCEv2)"
+        ],
+        "4840": [
+            "OPC UA Connection Protocol and OPC UA…"
+        ],
+        "4843": [
+            "OPC UA TCP Protocol over TLS/SSL for…"
+        ],
+        "4847": [
+            "Web Fresh Communication"
+        ],
+        "4894": [
+            "LysKOM Protocol A"
+        ],
+        "4900": [
+            "HFSQL Mantra Server from PC SOFT"
+        ],
+        "4944": [
+            "DrayTek DSL Status Monitoring"
+        ],
+        "4950": [
+            "Cylon Controls UC32 Communications Port"
+        ],
+        "5000": [
+            "VTun, VPN Software",
+            "FlightGear multiplayer",
+            "Docker Registry",
+            "High-Speed SECS Message Services"
+        ],
+        "5001": [
+            "Iperf"
+        ],
+        "5004": [
+            "RTP"
+        ],
+        "5005": [
+            "RTCP"
+        ],
+        "5010": [
+            "Registered to: TelePath The TCP port is…"
+        ],
+        "5011": [
+            "TelePath"
+        ],
+        "5025": [
+            "scpi-raw Standard Commands for…"
+        ],
+        "5029": [
+            "Sonic Robo Blast 2 and Sonic Robo Blast…"
+        ],
+        "5031": [
+            "AVM CAPI-over-TCP"
+        ],
+        "5060": [
+            "Session Initiation Protocol (SIP)"
+        ],
+        "5062": [
+            "Localisation access"
+        ],
+        "5064": [
+            "EPICS Channel Access server"
+        ],
+        "5065": [
+            "EPICS Channel Access repeater beacon"
+        ],
+        "5076": [
+            "EPICS PV Access Searches"
+        ],
+        "5080": [
+            "NEC Phone System SV8100 and SV9100 MLC…"
+        ],
+        "5084": [
+            "LLRP"
+        ],
+        "5085": [
+            "LLRP"
+        ],
+        "5090": [
+            "3CX Phone System 3CX Tunnel Protocol"
+        ],
+        "5093": [
+            "Thales Sentinel (was SafeNet, Gemalto)"
+        ],
+        "5099": [
+            "Thales Sentinel (was SafeNet, Gemalto)"
+        ],
+        "5150": [
+            "ATMP Ascend Tunnel Management Protocol"
+        ],
+        "5151": [
+            "ESRI SDE Remote Start"
+        ],
+        "5154": [
+            "BZFlag"
+        ],
+        "5190": [
+            "AOL Instant Messenger protocol"
+        ],
+        "5198": [
+            "Voice"
+        ],
+        "5199": [
+            "Voice"
+        ],
+        "5201": [
+            "Iperf3"
+        ],
+        "5242": [
+            "Viber"
+        ],
+        "5243": [
+            "Viber"
+        ],
+        "5246": [
+            "CAPWAP"
+        ],
+        "5247": [
+            "CAPWAP"
+        ],
+        "5298": [
+            "Extensible Messaging and Presence…"
+        ],
+        "5310": [
+            "Outlaws"
+        ],
+        "5349": [
+            "STUN over TLS/DTLS",
+            "TURN over TLS/DTLS"
+        ],
+        "5351": [
+            "NAT Port Mapping Protocol and Port…"
+        ],
+        "5353": [
+            "Multicast DNS (mDNS)"
+        ],
+        "5355": [
+            "LLMNR"
+        ],
+        "5357": [
+            "WSDAPI"
+        ],
+        "5358": [
+            "WSDAPI Applications to Use a Secure…"
+        ],
+        "5394": [
+            "Kega Fusion"
+        ],
+        "5402": [
+            "Multicast File Transfer Protocol (MFTP)"
+        ],
+        "5405": [
+            "NetSupport Manager"
+        ],
+        "5412": [
+            "IBM Rational Synergy Message Router"
+        ],
+        "5413": [
+            "Wonderware SuiteLink service"
+        ],
+        "5417": [
+            "SNS Agent"
+        ],
+        "5421": [
+            "NetSupport Manager"
+        ],
+        "5445": [
+            "Cisco Unified Video Advantage"
+        ],
+        "5450": [
+            "OSIsoft PI Server Client Access"
+        ],
+        "5499": [
+            "Hotline tracker server discovery"
+        ],
+        "5520": [
+            "Hytale multiplayer server"
+        ],
+        "5540": [
+            "Matter Operational Discovery and…"
+        ],
+        "5554": [
+            "Fastboot default wireless port"
+        ],
+        "5555": [
+            "Oracle WebCenter Content: Inbound…"
+        ],
+        "5556": [
+            "Freeciv"
+        ],
+        "5568": [
+            "SDT"
+        ],
+        "5632": [
+            "pcANYWHEREstat"
+        ],
+        "5670": [
+            "ZRE-DISC ZeroMQ Realtime Exchange…"
+        ],
+        "5678": [
+            "MikroTik Neighbor Discovery Protocol"
+        ],
+        "5683": [
+            "Constrained Application Protocol (CoAP)"
+        ],
+        "5684": [
+            "CoAPs"
+        ],
+        "5722": [
+            "Microsoft RPC"
+        ],
+        "5741": [
+            "IDA Discover Port 1"
+        ],
+        "5742": [
+            "IDA Discover Port 2"
+        ],
+        "5900": [
+            "Remote Framebuffer (RFB) protocol"
+        ],
+        "5931": [
+            "AMMYY admin Remote Control"
+        ],
+        "5938": [
+            "TeamViewer remote desktop protocol"
+        ],
+        "5984": [
+            "CouchDB database server"
+        ],
+        "6081": [
+            "Geneve"
+        ],
+        "6110": [
+            "softcm, HP Softbench CM"
+        ],
+        "6111": [
+            "spc, HP Softbench Sub-Process Control"
+        ],
+        "6112": [
+            "dtspcd",
+            "Blizzard's Battle.net gaming service…"
+        ],
+        "6244": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6255": [
+            "Oracle WebCenter Content Portable…"
+        ],
+        "6257": [
+            "WinMX (see also 6699)"
+        ],
+        "6260": [
+            "planet M.U.L.E."
+        ],
+        "6343": [
+            "SFlow, sFlow traffic monitoring"
+        ],
+        "6346": [
+            "gnutella-svc"
+        ],
+        "6347": [
+            "gnutella-rtr, Gnutella alternate"
+        ],
+        "6350": [
+            "App Discovery and Access Protocol"
+        ],
+        "6444": [
+            "Sun Grid Engine Qmaster Service"
+        ],
+        "6445": [
+            "Sun Grid Engine Execution Service"
+        ],
+        "6454": [
+            "Art-Net protocol"
+        ],
+        "6464": [
+            "Port assignment for medical device…"
+        ],
+        "6515": [
+            "Elipse RPC Protocol (REC)"
+        ],
+        "6516": [
+            "Windows Admin Center"
+        ],
+        "6567": [
+            "Mindustry multiplayer server"
+        ],
+        "6571": [
+            "Windows Live FolderShare client"
+        ],
+        "6610": [
+            "Bencher API"
+        ],
+        "6619": [
+            "odette-ftps"
+        ],
+        "6622": [
+            "Multicast FTP"
+        ],
+        "6626": [
+            "Semaphore Messenger"
+        ],
+        "6679": [
+            "Osorno Automation Protocol (OSAUT)"
+        ],
+        "6771": [
+            "BitTorrent Local Peer Discovery"
+        ],
+        "6801": [
+            "ACNET Control System Protocol"
+        ],
+        "6888": [
+            "MUSE",
+            "BitTorrent continuation of range of…"
+        ],
+        "6901": [
+            "Windows Live Messenger (Voice)",
+            "BitTorrent continuation of range of…"
+        ],
+        "6924": [
+            "split-ping"
+        ],
+        "6935": [
+            "EthoScan Service"
+        ],
+        "6936": [
+            "XenSource Management Service"
+        ],
+        "6969": [
+            "acmsoda",
+            "BitTorrent tracker"
+        ],
+        "6980": [
+            "Voicemeeter VBAN network audio protocol"
+        ],
+        "7023": [
+            "T2-NMCS Protocol for SatCom Modems"
+        ],
+        "7070": [
+            "RTSP"
+        ],
+        "7077": [
+            "Development-Network…"
+        ],
+        "7262": [
+            "CNAP (Calypso Network Access Protocol)"
+        ],
+        "7272": [
+            "WatchMe"
+        ],
+        "7312": [
+            "Sibelius License Server"
+        ],
+        "7400": [
+            "RTPS DDS Discovery"
+        ],
+        "7401": [
+            "RTPS DDS User-Traffic"
+        ],
+        "7402": [
+            "RTPS DDS Meta-Traffic"
+        ],
+        "7542": [
+            "Saratoga file transfer protocol"
+        ],
+        "7547": [
+            "CWMP"
+        ],
+        "7575": [
+            "Populous: The Beginning server"
+        ],
+        "7624": [
+            "Instrument Neutral Distributed Interface"
+        ],
+        "7655": [
+            "I2P SAM Bridge Socket API"
+        ],
+        "7659": [
+            "Polypheny User Interface"
+        ],
+        "7717": [
+            "Killing Floor"
+        ],
+        "7777": [
+            "Super Foosball multiplayer gameplay port",
+            "SA-MP",
+            "SCP: Secret Laboratory Multiplayer…"
+        ],
+        "7880": [
+            "PowerSchool Gradebook Server"
+        ],
+        "7946": [
+            "Docker Swarm communication among nodes"
+        ],
+        "7979": [
+            "Used by SilverBluff Studios for…"
+        ],
+        "8000": [
+            "DynamoDB Local",
+            "Django Development Webserver",
+            "Python 3 http.server"
+        ],
+        "8008": [
+            "Alternative port for HTTP. See also…"
+        ],
+        "8042": [
+            "Orthanc"
+        ],
+        "8074": [
+            "Gadu-Gadu"
+        ],
+        "8080": [
+            "Alternative port for HTTP. See also…"
+        ],
+        "8081": [
+            "Sun Proxy Admin Service"
+        ],
+        "8090": [
+            "Atlassian Confluence",
+            "Matrix identity server"
+        ],
+        "8091": [
+            "CouchBase web administration"
+        ],
+        "8092": [
+            "CouchBase API"
+        ],
+        "8116": [
+            "Check Point Cluster Control Protocol"
+        ],
+        "8222": [
+            "VMware VI Web Access via HTTP"
+        ],
+        "8236": [
+            "jRCS listener for Rocket Software jBASE…"
+        ],
+        "8243": [
+            "HTTPS listener for Apache Synapse"
+        ],
+        "8280": [
+            "HTTP listener for Apache Synapse"
+        ],
+        "8303": [
+            "Teeworlds Server"
+        ],
+        "8333": [
+            "VMware VI Web Access via HTTPS"
+        ],
+        "8448": [
+            "Matrix homeserver federation over HTTPS"
+        ],
+        "8530": [
+            "Windows Server Update Services over HTTP"
+        ],
+        "8531": [
+            "Windows Server Update Services over…"
+        ],
+        "8580": [
+            "Freegate"
+        ],
+        "8601": [
+            "Wavestore VMS protocol"
+        ],
+        "8767": [
+            "Voice channel of TeamSpeak 2"
+        ],
+        "8834": [
+            "Nessus, a vulnerability scanner"
+        ],
+        "8840": [
+            "Opera Unite"
+        ],
+        "8880": [
+            "IBM WebSphere Application Server SOAP…"
+        ],
+        "8883": [
+            "Secure MQTT (MQTT over TLS)"
+        ],
+        "8887": [
+            "HyperVM over HTTP"
+        ],
+        "8888": [
+            "HyperVM over HTTPS",
+            "Default for IPython / Jupyter notebook…",
+            "MAMP"
+        ],
+        "8889": [
+            "MAMP"
+        ],
+        "8920": [
+            "Jellyfin HTTPS port"
+        ],
+        "8983": [
+            "Apache Solr"
+        ],
+        "8997": [
+            "Alternate port for I2P Monotone Proxy"
+        ],
+        "8998": [
+            "I2P Monotone Proxy"
+        ],
+        "8999": [
+            "Alternate port for I2P Monotone Proxy"
+        ],
+        "9000": [
+            "UDPCast"
+        ],
+        "9001": [
+            "ETL Service Manager",
+            "Microsoft SharePoint authoring…",
+            "cisco-xremote router configuration",
+            "Tor network default (ORPort)"
+        ],
+        "9002": [
+            "Newforma Server comms"
+        ],
+        "9003": [
+            "Xdebug default client port"
+        ],
+        "9080": [
+            "glrpc"
+        ],
+        "9101": [
+            "Bacula Director"
+        ],
+        "9102": [
+            "Bacula File Daemon"
+        ],
+        "9103": [
+            "Bacula Storage Daemon"
+        ],
+        "9119": [
+            "MXit Instant Messenger"
+        ],
+        "9295": [
+            "Sony PlayStation Remote Play Session…"
+        ],
+        "9296": [
+            "Sony PlayStation Remote Play"
+        ],
+        "9297": [
+            "Sony PlayStation Remote Play Video…"
+        ],
+        "9303": [
+            "D-Link Shareport Share storage and MFP…"
+        ],
+        "9309": [
+            "Sony PlayStation Vita Host…"
+        ],
+        "9389": [
+            "adws"
+        ],
+        "9418": [
+            "git, Git pack transfer service"
+        ],
+        "9535": [
+            "mngsuite"
+        ],
+        "9536": [
+            "laes-bf"
+        ],
+        "9600": [
+            "FINS"
+        ],
+        "9675": [
+            "Spiceworks Desktop, IT Helpdesk Software"
+        ],
+        "9676": [
+            "Spiceworks Desktop, IT Helpdesk Software"
+        ],
+        "9695": [
+            "Content centric networking (CCN, CCNx)"
+        ],
+        "9785": [
+            "Viber"
+        ],
+        "9800": [
+            "WebDAV Source",
+            "WebCT e-learning portal"
+        ],
+        "9876": [
+            "V Rising Dedicated server"
+        ],
+        "9877": [
+            "V Rising Dedicated server"
+        ],
+        "9899": [
+            "SCTP tunneling"
+        ],
+        "9993": [
+            "ZeroTier Default port for ZeroTier"
+        ],
+        "9999": [
+            "Urchin Web Analytics"
+        ],
+        "10000": [
+            "NDMP",
+            "BackupExec",
+            "Webmin"
+        ],
+        "10001": [
+            "Ubiquiti UniFi access points broadcast…"
+        ],
+        "10009": [
+            "Crossfire"
+        ],
+        "10050": [
+            "Zabbix agent"
+        ],
+        "10051": [
+            "Zabbix trapper"
+        ],
+        "10101": [
+            "arx Compressed file transfer protocol."
+        ],
+        "10110": [
+            "NMEA 0183 Navigational Data"
+        ],
+        "10308": [
+            "Digital Combat Simulator Dedicated…"
+        ],
+        "10468": [
+            "Flyer"
+        ],
+        "10480": [
+            "SWAT 4 Dedicated Server"
+        ],
+        "10505": [
+            "BlueStacks (android simulator) broadcast"
+        ],
+        "10514": [
+            "TLS-enabled Rsyslog"
+        ],
+        "10801": [
+            "Bag With Friends multiplayer server for…"
+        ],
+        "10823": [
+            "Farming Simulator 2025"
+        ],
+        "11000": [
+            "University of Utah CS3500 Software…"
+        ],
+        "11100": [
+            "Risk of Rain multiplayer server"
+        ],
+        "11112": [
+            "ACR/NEMA Digital Imaging and…"
+        ],
+        "11211": [
+            "memcached"
+        ],
+        "11214": [
+            "memcached incoming SSL proxy"
+        ],
+        "11215": [
+            "memcached internal outgoing SSL proxy"
+        ],
+        "11235": [
+            "Xplicit Computing"
+        ],
+        "11311": [
+            "Robot Operating System master"
+        ],
+        "11371": [
+            "OpenPGP HTTP key server"
+        ],
+        "11434": [
+            "Ollama to run LLM locally"
+        ],
+        "12000": [
+            "CubeForm, Multiplayer SandBox Game"
+        ],
+        "12012": [
+            "Audition Online Dance Battle"
+        ],
+        "12013": [
+            "Audition Online Dance Battle"
+        ],
+        "12035": [
+            "Second Life"
+        ],
+        "12201": [
+            "Graylog Extended Log Format (GELF)"
+        ],
+        "12222": [
+            "LWAPP"
+        ],
+        "12223": [
+            "LWAPP"
+        ],
+        "12307": [
+            "Makerbot UDP Broadcast"
+        ],
+        "12308": [
+            "Makerbot UDP Broadcast"
+        ],
+        "12345": [
+            "Cube World",
+            "NetBus remote administration tool"
+        ],
+        "13008": [
+            "Crossfire"
+        ],
+        "13400": [
+            "ISO 13400 Road vehicles"
+        ],
+        "13720": [
+            "Symantec NetBackup"
+        ],
+        "13721": [
+            "Symantec NetBackup"
+        ],
+        "13724": [
+            "Symantec Network Utility"
+        ],
+        "13782": [
+            "Symantec NetBackup"
+        ],
+        "13783": [
+            "Symantec VOPIED protocol"
+        ],
+        "13785": [
+            "Symantec NetBackup Database"
+        ],
+        "13786": [
+            "Symantec nomdb (formerly VERITAS)"
+        ],
+        "14550": [
+            "MAVLink Ground Station Port"
+        ],
+        "14567": [
+            "Battlefield 1942 and mods"
+        ],
+        "15000": [
+            "Teltonika networks remote management…"
+        ],
+        "15009": [
+            "Teltonika networks remote management…"
+        ],
+        "15010": [
+            "Teltonika networks remote management…"
+        ],
+        "15345": [
+            "XPilot Contact"
+        ],
+        "15441": [
+            "ZeroNet fileserver"
+        ],
+        "15567": [
+            "Battlefield Vietnam and mods"
+        ],
+        "16261": [
+            "Project Zomboid multiplayer"
+        ],
+        "16384": [
+            "CISCO Default RTP MIN"
+        ],
+        "16567": [
+            "Battlefield 2 and mods"
+        ],
+        "17000": [
+            "M17"
+        ],
+        "17224": [
+            "TRDP"
+        ],
+        "17225": [
+            "TRDP"
+        ],
+        "17474": [
+            "DMXControl 3 Network Discovery"
+        ],
+        "17500": [
+            "db-lsp"
+        ],
+        "17779": [
+            "AISMixer UDPSEC"
+        ],
+        "18091": [
+            "memcached Internal REST HTTPS for SSL"
+        ],
+        "18092": [
+            "memcached Internal CAPI HTTPS for SSL"
+        ],
+        "18200": [
+            "Audition Online Dance Battle"
+        ],
+        "18201": [
+            "Audition Online Dance Battle"
+        ],
+        "18206": [
+            "Audition Online Dance Battle"
+        ],
+        "18300": [
+            "Audition Online Dance Battle"
+        ],
+        "18301": [
+            "Audition Online Dance Battle"
+        ],
+        "18306": [
+            "Audition Online Dance Battle"
+        ],
+        "18400": [
+            "Audition Online Dance Battle"
+        ],
+        "18401": [
+            "Audition Online Dance Battle"
+        ],
+        "18505": [
+            "Audition Online Dance Battle R4p3 Server"
+        ],
+        "18506": [
+            "Audition Online Dance Battle"
+        ],
+        "18605": [
+            "X-BEAT status/version check"
+        ],
+        "18606": [
+            "X-BEAT"
+        ],
+        "18676": [
+            "YouView"
+        ],
+        "18769": [
+            "iQue Protocol"
+        ],
+        "19000": [
+            "Audition Online Dance Battle",
+            "JACK sound server"
+        ],
+        "19001": [
+            "Audition Online Dance Battle"
+        ],
+        "19132": [
+            "Minecraft: Bedrock Edition multiplayer…"
+        ],
+        "19133": [
+            "Minecraft: Bedrock Edition IPv6…"
+        ],
+        "19150": [
+            "Gkrellm Server"
+        ],
+        "19295": [
+            "Google Talk Voice and Video connections"
+        ],
+        "19302": [
+            "Google Talk Voice and Video connections"
+        ],
+        "19788": [
+            "Mesh Link Establishment protocol for…"
+        ],
+        "19813": [
+            "4D database Client Server Communication"
+        ],
+        "19818": [
+            "Vereign mesh network"
+        ],
+        "19999": [
+            "Distributed Network Protocol"
+        ],
+        "20000": [
+            "DNP",
+            "OpenWebNet",
+            "Usermin",
+            "Used on VoIP networks for receiving and…"
+        ],
+        "20560": [
+            "Killing Floor"
+        ],
+        "20580": [
+            "Walljam device communications"
+        ],
+        "20581": [
+            "Walljam device communications"
+        ],
+        "20595": [
+            "0 A.D. Empires Ascendant"
+        ],
+        "20808": [
+            "Ableton Link"
+        ],
+        "22347": [
+            "WibuKey, WIBU-SYSTEMS AG Copy protection"
+        ],
+        "22350": [
+            "CodeMeter"
+        ],
+        "23073": [
+            "Soldat Dedicated Server"
+        ],
+        "23399": [
+            "Skype default protocol"
+        ],
+        "23513": [
+            "Duke Nukem 3D source ports"
+        ],
+        "24441": [
+            "Pyzor spam detection network"
+        ],
+        "24444": [
+            "NetBeans integrated development…"
+        ],
+        "24454": [
+            "Minecraft Simple Voice Chat mod voice…"
+        ],
+        "24465": [
+            "Tonido Directory Server for Tonido…"
+        ],
+        "24554": [
+            "BINKP"
+        ],
+        "24576": [
+            "MINT Protocol used for Motorola"
+        ],
+        "24800": [
+            "Synergy: keyboard/mouse sharing software"
+        ],
+        "24842": [
+            "StepMania: Online: Dance Dance…"
+        ],
+        "25565": [
+            "Minecraft multiplayer server query"
+        ],
+        "25826": [
+            "collectd default port"
+        ],
+        "26000": [
+            "id Software's Quake server",
+            "Xonotic, an open-source arena shooter"
+        ],
+        "26822": [
+            "MSI MysticLight"
+        ],
+        "27015": [
+            "GoldSrc"
+        ],
+        "27016": [
+            "Magicka and Space Engineers server port"
+        ],
+        "27036": [
+            "Steam (In-Home Streaming)"
+        ],
+        "27100": [
+            "Screen Play Games controller"
+        ],
+        "27374": [
+            "Sub7 default."
+        ],
+        "27888": [
+            "Kaillera server"
+        ],
+        "27950": [
+            "OpenArena outgoing"
+        ],
+        "28000": [
+            "Siemens Digital Industries Software…"
+        ],
+        "28001": [
+            "Starsiege: Tribes"
+        ],
+        "28015": [
+            "Rust (video game)"
+        ],
+        "28016": [
+            "Rust (video game) RCON"
+        ],
+        "28852": [
+            "Killing Floor"
+        ],
+        "28910": [
+            "Nintendo Wi-Fi Connection"
+        ],
+        "28960": [
+            "Call of Duty: World at War (PC platform)"
+        ],
+        "29000": [
+            "Siemens Digital Industries Software…"
+        ],
+        "29070": [
+            "Jedi Knight: Jedi Academy by Ravensoft"
+        ],
+        "29920": [
+            "Nintendo Wi-Fi Connection"
+        ],
+        "30000": [
+            "XLink Kai P2P",
+            "Luanti server default port",
+            "Foundry Virtual Tabletop server default…"
+        ],
+        "30003": [
+            "Amicon FPSU-IP Remote Administration"
+        ],
+        "30004": [
+            "Amicon FPSU-IP VPN"
+        ],
+        "30120": [
+            "FiveM (Default Port) GTA V multiplayer"
+        ],
+        "30814": [
+            "BeamMP: Unofficial BeamNG.drive…"
+        ],
+        "31416": [
+            "BOINC RPC"
+        ],
+        "32137": [
+            "Immunet Protect"
+        ],
+        "32887": [
+            "Ace of Spades"
+        ],
+        "33434": [
+            "traceroute"
+        ],
+        "33848": [
+            "Jenkins"
+        ],
+        "34000": [
+            "Infestation: Survivor Stories"
+        ],
+        "34197": [
+            "Factorio"
+        ],
+        "37008": [
+            "TZSP intrusion detection"
+        ],
+        "40000": [
+            "SafetyNET p"
+        ],
+        "41230": [
+            "Z-Wave Protocol over DTLS"
+        ],
+        "41794": [
+            "Crestron Control Port"
+        ],
+        "41795": [
+            "Crestron Terminal Port"
+        ],
+        "42420": [
+            "Vintage Story multiplayer server"
+        ],
+        "44123": [
+            "Z-Wave Secure Tunnel"
+        ],
+        "44818": [
+            "EtherNet/IP explicit messaging"
+        ],
+        "48556": [
+            "drive.web AC/DC Drive Automation and…"
+        ],
+        "48657": [
+            "Brainy LAB Control Server"
+        ],
+        "50160": [
+            "S-CONNECT protocoldata exchange and…"
+        ],
+        "50161": [
+            "S-CONNECT protocolautomatic device…"
+        ],
+        "51413": [
+            "Transmission (BitTorrent client)"
+        ],
+        "51820": [
+            "WireGuard protocol"
+        ],
+        "52380": [
+            "Sony VISCA Network Setting Protocol"
+        ],
+        "52381": [
+            "Sony VISCA over IP Protocol"
+        ],
+        "53317": [
+            "LocalSend"
+        ],
+        "59100": [
+            "AudioRelay"
+        ],
+        "64738": [
+            "Mumble"
+        ]
+    }
+}

@@ -137,6 +137,9 @@ final class FirewallMigrationService
                 default => strtoupper(trim($raw)),
             };
         };
+        if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
         $isPortedProto = static fn (string $proto): bool => in_array($proto, ['TCP', 'UDP', 'SCTP'], true);
 
         foreach ($slices as $slice) {
@@ -151,16 +154,28 @@ final class FirewallMigrationService
                 if ($src === '' || $dst === '' || $proto === '' || $bps <= 0.0) {
                     continue;
                 }
+                $ianaName = null;
                 if ($isPortedProto($proto)) {
                     if ($rawPort === '' || $rawPort === '0' || strtolower($rawPort) === 'other') {
                         continue;
                     }
-                    $port = $rawPort;
-                    $service = FlowFormatter::serviceName($proto, $port);
+                    $split = PortNameResolver::splitPortLabel($rawPort);
+                    $port = $split['port'] ?? $rawPort;
+                    $ianaName = is_string($f['ianaName'] ?? null) && trim($f['ianaName']) !== ''
+                        ? PortNameResolver::extractIanaName($f['ianaName'])
+                        : $split['ianaName'];
+                    $resolved = PortNameResolver::resolve($proto, $port, $ianaName);
+                    $service = $resolved['name'];
+                    $serviceSource = $resolved['source'];
+                    $serviceTooltip = $resolved['tooltip'];
+                    $serviceAlternatives = $resolved['alternatives'];
                 } else {
                     // Preserve portless protocols (ICMP, ICMPv6, ESP, GRE, OSPF, VRRP, etc.).
                     $port = '—';
                     $service = $proto;
+                    $serviceSource = null;
+                    $serviceTooltip = null;
+                    $serviceAlternatives = [];
                 }
 
                 $srcLabel = self::labelForSource($src, $sourceSpecs);
@@ -174,12 +189,25 @@ final class FirewallMigrationService
                         'sampleDstIp' => $dst,
                         'protocol' => $proto,
                         'port' => $port,
+                        'ianaName' => $ianaName,
                         'service' => $service,
+                        'service_name' => $service,
+                        'service_name_source' => $serviceSource,
+                        'serviceTooltip' => $serviceTooltip,
+                        'serviceAlternatives' => $serviceAlternatives,
                         'slicesSeen' => [],
                         'minDaysAgo' => $daysAgo,
                         'bpsSum' => 0.0,
                         'bpsSamples' => 0,
                     ];
+                } elseif ($agg[$k]['ianaName'] === null && $ianaName !== null && $isPortedProto($proto)) {
+                    $resolved = PortNameResolver::resolve($proto, $port, $ianaName);
+                    $agg[$k]['ianaName'] = $ianaName;
+                    $agg[$k]['service'] = $resolved['name'];
+                    $agg[$k]['service_name'] = $resolved['name'];
+                    $agg[$k]['service_name_source'] = $resolved['source'];
+                    $agg[$k]['serviceTooltip'] = $resolved['tooltip'];
+                    $agg[$k]['serviceAlternatives'] = $resolved['alternatives'];
                 }
                 $agg[$k]['slicesSeen'][$sIdx] = true;
                 if ($daysAgo < $agg[$k]['minDaysAgo']) {
@@ -192,6 +220,7 @@ final class FirewallMigrationService
 
         // Index optional post-migration flows for before-vs-after comparison.
         $postMap = null;
+        $postIana = [];
         if ($postMigrationFlows !== null) {
             $postMap = [];
             foreach ($postMigrationFlows as $pf) {
@@ -203,11 +232,16 @@ final class FirewallMigrationService
                 if ($src === '' || $dst === '' || $proto === '' || $bps <= 0.0) {
                     continue;
                 }
+                $pfIana = null;
                 if ($isPortedProto($proto)) {
                     if ($rawPort === '' || $rawPort === '0' || strtolower($rawPort) === 'other') {
                         continue;
                     }
-                    $port = $rawPort;
+                    $split = PortNameResolver::splitPortLabel($rawPort);
+                    $port = $split['port'] ?? $rawPort;
+                    $pfIana = is_string($pf['ianaName'] ?? null) && trim($pf['ianaName']) !== ''
+                        ? PortNameResolver::extractIanaName($pf['ianaName'])
+                        : $split['ianaName'];
                 } else {
                     $port = '—';
                 }
@@ -215,6 +249,9 @@ final class FirewallMigrationService
                 $dstKey = $groupBySubnet ? self::subnetOf($dst) : $dst;
                 $k = $srcLabel.'|'.$dstKey.'|'.$proto.'|'.$port;
                 $postMap[$k] = ($postMap[$k] ?? 0.0) + $bps;
+                if ($pfIana !== null && ! isset($postIana[$k])) {
+                    $postIana[$k] = $pfIana;
+                }
             }
         }
 
@@ -258,7 +295,12 @@ final class FirewallMigrationService
                 'sampleDstIp' => $item['sampleDstIp'],
                 'protocol' => $item['protocol'],
                 'port' => $item['port'],
+                'ianaName' => $item['ianaName'],
                 'service' => $item['service'],
+                'service_name' => $item['service_name'],
+                'service_name_source' => $item['service_name_source'],
+                'serviceTooltip' => $item['serviceTooltip'],
+                'serviceAlternatives' => $item['serviceAlternatives'],
                 'daysObserved' => $seenSlices,
                 'slicesObserved' => $seenSlices,
                 'sliceCount' => $sliceCount,
@@ -279,13 +321,22 @@ final class FirewallMigrationService
                 }
                 [$srcLabel, $dstKey, $proto, $port] = explode('|', $k, 4);
                 $newAfterCount++;
+                $pfIana = $postIana[$k] ?? null;
+                $resolvedPost = $isPortedProto($proto)
+                    ? PortNameResolver::resolve($proto, $port, $pfIana)
+                    : ['name' => $proto, 'source' => null, 'tooltip' => null, 'alternatives' => []];
                 $rows[] = [
                     'sourceLabel' => $srcLabel,
                     'destination' => $dstKey,
                     'sampleDstIp' => $dstKey,
                     'protocol' => $proto,
                     'port' => $port,
-                    'service' => $isPortedProto($proto) ? FlowFormatter::serviceName($proto, $port) : $proto,
+                    'ianaName' => $pfIana,
+                    'service' => $resolvedPost['name'],
+                    'service_name' => $resolvedPost['name'],
+                    'service_name_source' => $resolvedPost['source'],
+                    'serviceTooltip' => $resolvedPost['tooltip'],
+                    'serviceAlternatives' => $resolvedPost['alternatives'],
                     'daysObserved' => 1,
                     'slicesObserved' => 1,
                     'sliceCount' => $sliceCount,
@@ -313,7 +364,8 @@ final class FirewallMigrationService
     public static function toCsv(array $report): string
     {
         $safe = static function (string $val): string {
-            if ($val !== '' && in_array($val[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            $val = mb_scrub($val, 'UTF-8');
+            if ($val !== '' && preg_match('/\A[\x00-\x20\p{Z}\x{FEFF}]*[=+\-@＝＋－＠]|\A[\t\r\n]/u', $val) === 1) {
                 $val = "'".$val;
             }
 

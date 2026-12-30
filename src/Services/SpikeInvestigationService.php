@@ -222,9 +222,9 @@ final class SpikeInvestigationService
     /**
      * Compare protocol/service distribution between current and previous windows.
      *
-     * @param list<array{label:string,value:float,service:?string,proto:?string,port:string}> $current
-     * @param list<array{label:string,value:float,service:?string,proto:?string,port:string}> $previous
-     * @return list<array{label:string,service:?string,bps:float,prev_bps:float,delta_bps:float,share_pct:float}>
+     * @param list<array<string,mixed>> $current
+     * @param list<array<string,mixed>> $previous
+     * @return list<array{label:string,service:?string,service_name:?string,service_name_source:?string,bps:float,prev_bps:float,delta_bps:float,share_pct:float}>
      */
     public static function compareProtocols(array $current, array $previous): array
     {
@@ -240,9 +240,12 @@ final class SpikeInvestigationService
         foreach ($current as $row) {
             $bps = max(0.0, (float) ($row['value'] ?? 0.0));
             $prev = $prevMap[$row['label']] ?? 0.0;
+            $svc = is_string($row['service_name'] ?? null) ? $row['service_name'] : (is_string($row['service'] ?? null) ? $row['service'] : null);
             $out[] = [
                 'label' => $row['label'],
-                'service' => $row['service'] ?? null,
+                'service' => $svc,
+                'service_name' => $svc,
+                'service_name_source' => is_string($row['service_name_source'] ?? null) ? $row['service_name_source'] : null,
                 'bps' => $bps,
                 'prev_bps' => $prev,
                 'delta_bps' => $bps - $prev,

@@ -1358,7 +1358,8 @@ namespace {
             && str_contains($htmlIpOnly, '198.51.100.26')
             && ! str_contains($htmlSameName, 'akv-host-name-row')
             && substr_count($htmlSameName, '>198.51.100.27<') === 1
-            && str_contains($htmlLong, 'title="'.$longName.'"')
+            && str_contains($htmlLong, 'data-akv-tip="'.$longName.'"')
+            && ! str_contains($htmlLong, 'title="'.$longName.'"')
             && str_contains($htmlLong, 'akv-host-name')
             && ! str_contains($htmlXss, '<script>')
             && str_contains($htmlXss, '&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; &amp; &quot;core&quot;')
@@ -1580,8 +1581,9 @@ namespace {
             && str_contains($panelHtml, 'L3 bitrate')
             && str_contains($panelHtml, 'Non-IP')
             && str_contains($panelHtml, 'Unclassified')
-            && substr_count($panelHtml, 'akv-help-tip') === 1
-            && preg_match_all('/title="[^"]*Completed buckets only/i', $panelHtml) === 1
+            && substr_count($panelHtml, 'class="akv-help-tip"') === 1
+            && preg_match_all('/data-akv-tip="[^"]*Completed buckets only/i', $panelHtml) === 1
+            && preg_match_all('/title="[^"]*Completed buckets only/i', $panelHtml) === 0
             && ! str_contains(strtolower(strip_tags($panelHtml)), 'completed buckets only'),
             'Item 9b & 6c: panel.blade.php renders Who talks to whom with By source/By destination, +N more link, plain wording, Non-IP, Unclassified, and single completed-buckets tooltip'
         );

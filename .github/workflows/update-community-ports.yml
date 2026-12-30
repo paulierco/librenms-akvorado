@@ -1,0 +1,100 @@
+name: Update Community Port Names
+
+on:
+  schedule:
+    # Monthly on the 1st at 04:00 UTC
+    - cron: '0 4 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-community-ports
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.3'
+          extensions: json, mbstring
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - name: Refresh community port names from Wikipedia
+        run: |
+          php scripts/update-community-ports.php \
+            --output=resources/data/community-ports.json \
+            --notice=resources/data/NOTICE-community-ports.md \
+            --diff-file="$RUNNER_TEMP/port-diff.md"
+
+      - name: Check for changes
+        id: changes
+        run: |
+          if git diff --quiet -- resources/data/community-ports.json resources/data/NOTICE-community-ports.md; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run PHP lint and test suites
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          find src config routes tests scripts -name '*.php' -exec php -l {} + >/dev/null
+          for suite in tests/*.php; do
+            case "$suite" in *diagnose-port.php) continue ;; esac
+            echo "=== $suite ==="
+            php -d zend.assertions=1 -d assert.exception=1 "$suite"
+          done
+
+      - name: Run JavaScript tests
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          node tests/inline-js-syntax.mjs
+          node tests/sankey-render.js
+          node tests/incident-sharing.js
+          node tests/historical-overlay-render.js
+
+      - name: Open or update pull request
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="chore/update-community-ports"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REMOTE_OID=""
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            git fetch --no-tags --depth=1 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+            REMOTE_OID="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+          fi
+          git checkout -B "$BRANCH"
+          git add resources/data/community-ports.json resources/data/NOTICE-community-ports.md
+          git commit -m "chore: refresh Wikipedia community port names"
+          git push "--force-with-lease=refs/heads/${BRANCH}:${REMOTE_OID}" origin "HEAD:refs/heads/${BRANCH}"
+
+          EXISTING=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/pulls/${EXISTING}" \
+              -f title="chore: refresh Wikipedia community port names" \
+              -F body=@"$RUNNER_TEMP/port-diff.md" >/dev/null
+            echo "Updated PR #${EXISTING}"
+          else
+            gh api -X POST "repos/${{ github.repository }}/pulls" \
+              -f title="chore: refresh Wikipedia community port names" \
+              -f head="$BRANCH" \
+              -f base="main" \
+              -F body=@"$RUNNER_TEMP/port-diff.md" >/dev/null
+            echo "Opened new community port names PR"
+          fi
