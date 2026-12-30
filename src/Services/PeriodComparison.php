@@ -78,7 +78,7 @@ final class PeriodComparison
                     }
                     continue;
                 }
-                $curve = FlowFormatter::line($res['data'], $metric, $minutes, true);
+                $curve = FlowFormatter::line($res['data'], $metric, $minutes, true, $start->getTimestamp(), $previousStart->getTimestamp());
                 $curves[$direction] = empty($curve['samples']) ? null : $curve;
             }
             $convRes = $responses['conversations'] ?? ['ok' => false];

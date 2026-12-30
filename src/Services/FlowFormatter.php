@@ -16,16 +16,22 @@ final class FlowFormatter
      * - 'zero':    confirmed numeric 0.0 measurement
      * - 'missing': absent or non-numeric measurement (never treated as zero in analytics)
      *
-     * @return array{samples:list<float>,nullableSamples:list<?float>,states:list<string>,missingCount:int,labels:list<string>,avg:float,max:float,p95:float,last:float}
+     * @return array{samples:list<float>,nullableSamples:list<?float>,states:list<string>,missingCount:int,labels:list<string>,avg:float,min:float,max:float,p95:float,last:float}
      */
-    public static function line(array $payload, string $displayMetric = 'l3bps', int $minutes = 60, bool $isHistorical = false): array
-    {
+    public static function line(
+        array $payload,
+        string $displayMetric = 'l3bps',
+        int $minutes = 60,
+        bool $isHistorical = false,
+        ?int $rangeEnd = null,
+        ?int $rangeStart = null
+    ): array {
         // Akvorado response: t[timeIndex] and points[seriesIndex][timeIndex].
         $times = $payload['t'] ?? [];
         $series = $payload['points'] ?? [];
         $empty = [
             'samples' => [], 'nullableSamples' => [], 'states' => [], 'missingCount' => 0,
-            'labels' => [], 'avg' => 0.0, 'max' => 0.0, 'p95' => 0.0, 'last' => 0.0,
+            'labels' => [], 'avg' => 0.0, 'min' => 0.0, 'max' => 0.0, 'p95' => 0.0, 'last' => 0.0,
         ];
         if (! is_array($times) || ! is_array($series) || $times === [] || $series === []) {
             return $empty;
@@ -73,8 +79,10 @@ final class FlowFormatter
                 $nullableSamples[] = $samples[$i];
             }
         }
-        // Exclude at most one live trailing partial bucket; keep completed historical windows intact.
-        $tailStart = self::completedEnd($samples, $isHistorical);
+        $hasExtra = self::hasExtraEndBucket($payload, $rangeEnd, $rangeStart, ($rangeEnd === null && $isHistorical && $minutes > 0) ? ($minutes * 60) : null);
+        // Exclude Akvorado's extra boundary bucket (starting at/after the range end) on both
+        // historical and live ranges, or at most one trailing partial bin on live rolling windows.
+        $tailStart = self::completedEnd($samples, $isHistorical, $hasExtra);
         $completed = array_slice($samples, 0, $tailStart);
         $completedStates = array_slice($states, 0, $tailStart);
         if ($completed === []) {
@@ -87,9 +95,11 @@ final class FlowFormatter
         $plotStamps = array_slice($stamps, 0, $plotLimit);
 
         // Compute summary statistics over present (valid + confirmed zero) buckets only,
-        // so missing/unavailable telemetry never drags down avg/p95 or fakes a zero last value.
+        // so missing/unavailable telemetry never drags down avg/p95 or fakes a zero last value,
+        // while real zeros inside the range stay included.
         $presentCompleted = [];
         $lastPresent = 0.0;
+        $minVal = null;
         $maxVal = 0.0;
         $maxTimestamp = null;
         foreach ($completed as $idx => $val) {
@@ -98,6 +108,9 @@ final class FlowFormatter
             }
             $presentCompleted[] = $val;
             $lastPresent = $val;
+            if ($minVal === null || $val < $minVal) {
+                $minVal = $val;
+            }
             if ($val > $maxVal) {
                 $maxVal = $val;
                 if (is_int($plotStamps[$idx] ?? null)) {
@@ -117,14 +130,158 @@ final class FlowFormatter
             'timestamps' => $stamps,
             'plotTimestamps' => $plotStamps,
             'partialTailExcluded' => $plotLimit < $count,
-            // Average over present completed buckets only.
+            // Average over present completed buckets only (excluding extra boundary bucket).
             'avg' => $presentCompleted !== [] ? array_sum($presentCompleted) / count($presentCompleted) : 0.0,
+            'min' => $minVal ?? 0.0,
             // Peak over present completed buckets only: a partial bin is never a true peak.
             'max' => $maxVal,
             'maxTimestamp' => $maxTimestamp,
             'p95' => $presentCompleted !== [] ? self::percentile($presentCompleted, 95.0) : 0.0,
             'last' => $lastPresent,
         ];
+    }
+
+    /**
+     * Decide from response timestamps whether an Akvorado `graph/line` payload includes the
+     * extra trailing boundary bucket (`WITH FILL FROM start TO end + 1 STEP interval`),
+     * whose start timestamp is at or after the requested end of the range.
+     *
+     * Never assumes an extra bucket when timestamps are missing, have fewer than 2 entries,
+     * have a non-uniform step, or do not reach the end of the requested range.
+     *
+     * @param array<string,mixed> $payload
+     */
+    public static function hasExtraEndBucket(
+        array $payload,
+        ?int $rangeEnd = null,
+        ?int $rangeStart = null,
+        ?int $rangeSeconds = null
+    ): bool {
+        $times = $payload['t'] ?? null;
+        if (! is_array($times) || count($times) < 2) {
+            return false;
+        }
+        $stamps = [];
+        foreach (array_values($times) as $t) {
+            $u = self::unixTime($t);
+            if ($u === null) {
+                return false;
+            }
+            $stamps[] = $u;
+        }
+        $step = self::bucketStep($stamps);
+        if ($step === null || $step <= 0) {
+            return false;
+        }
+        $firstTs = $stamps[0];
+        $lastTs = $stamps[count($stamps) - 1];
+        $span = $lastTs - $firstTs;
+
+        if ($rangeEnd !== null) {
+            if ($lastTs >= $rangeEnd) {
+                return true;
+            }
+            if ($rangeStart !== null && $rangeEnd > $rangeStart) {
+                $requestedDuration = $rangeEnd - $rangeStart;
+                if ($span <= $requestedDuration && ($span + $step) > $requestedDuration && $lastTs > $rangeStart) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if ($rangeSeconds !== null && $rangeSeconds > 0) {
+            return $span <= $rangeSeconds && ($span + $step) > $rangeSeconds;
+        }
+
+        return false;
+    }
+
+    /**
+     * Compute the true average rate of a single series from an Akvorado `graph/line` response.
+     *
+     * Akvorado returns `points + 1` buckets (the last bucket starts at the range end and is
+     * outside the requested range) while its `"average"` field divides by all `N + 1` buckets.
+     * When the timestamps show an extra boundary bucket:
+     * - Real duration = bucket length × (number of buckets - 1).
+     * - If Akvorado's `"total"` exists, returns `(total - boundary bucket) / realDuration`.
+     * - Otherwise returns the mean of the points without the boundary bucket.
+     * When there is no extra bucket, divides by the real number of buckets.
+     * Handles single-bucket, missing-timestamp, and empty series without error.
+     *
+     * @param array<string,mixed> $payload
+     */
+    public static function seriesAverage(
+        array $payload,
+        int $seriesIndex = 0,
+        ?int $rangeEnd = null,
+        ?int $rangeStart = null
+    ): ?float {
+        $times = is_array($payload['t'] ?? null) ? array_values($payload['t']) : [];
+        $stamps = [];
+        $validStamps = $times !== [];
+        foreach ($times as $t) {
+            $u = self::unixTime($t);
+            if ($u === null) {
+                $validStamps = false;
+                break;
+            }
+            $stamps[] = $u;
+        }
+        $nTimes = $validStamps ? count($stamps) : 0;
+        $step = $nTimes >= 2 ? self::bucketStep($stamps) : null;
+        $hasExtra = self::hasExtraEndBucket($payload, $rangeEnd, $rangeStart);
+
+        $rawTotal = is_array($payload['total'] ?? null) ? ($payload['total'][$seriesIndex] ?? null) : null;
+        $hasTotal = is_numeric($rawTotal) && is_finite((float) $rawTotal) && (float) $rawTotal >= 0.0;
+
+        $rawPoints = is_array($payload['points'] ?? null) && is_array($payload['points'][$seriesIndex] ?? null)
+            ? array_values($payload['points'][$seriesIndex])
+            : null;
+
+        // The boundary bucket is not always empty: `TimeReceived BETWEEN start AND end` is inclusive,
+        // so on Akvorado's consolidated 1-minute / 5-minute / 1-hour tables it holds up to one full
+        // table row of traffic received after the range end. Leave that traffic out as well as its time.
+        $boundaryRate = 0.0;
+        if ($hasExtra && $rawPoints !== null && count($rawPoints) === $nTimes) {
+            $last = $rawPoints[$nTimes - 1];
+            $boundaryRate = is_numeric($last) && is_finite((float) $last) ? max(0.0, (float) $last) : 0.0;
+            unset($rawPoints[$nTimes - 1]);
+        }
+
+        if ($hasTotal && $step !== null && $step > 0 && $nTimes >= 2) {
+            $realBuckets = $hasExtra ? ($nTimes - 1) : $nTimes;
+            $realDuration = (float) $step * (float) max(1, $realBuckets);
+
+            return max(0.0, (float) $rawTotal - $boundaryRate * (float) $step) / $realDuration;
+        }
+
+        if ($rawPoints !== null) {
+            $sum = 0.0;
+            $validCount = 0;
+            foreach ($rawPoints as $v) {
+                if (is_numeric($v) && is_finite((float) $v) && (float) $v >= 0.0) {
+                    $sum += (float) $v;
+                    $validCount++;
+                }
+            }
+            if ($validCount > 0) {
+                return $sum / (float) $validCount;
+            }
+        }
+
+        $rawAvg = is_array($payload['average'] ?? null) ? ($payload['average'][$seriesIndex] ?? null) : null;
+        if (is_numeric($rawAvg) && is_finite((float) $rawAvg) && (float) $rawAvg >= 0.0) {
+            $avg = (float) $rawAvg;
+            if ($hasExtra && $nTimes >= 2) {
+                return $avg * ((float) $nTimes / (float) ($nTimes - 1));
+            }
+
+            return $avg;
+        }
+
+        return null;
     }
 
     /** Nearest-rank percentile (e.g. 95th percentile ISP capacity metric) over completed samples. */
@@ -153,25 +310,31 @@ final class FlowFormatter
     /**
      * End index (exclusive) of the completed part of a series.
      *
-     * For historical fixed windows, all buckets are already complete and retained.
-     * For rolling live windows, drops at most one trailing incomplete bucket (or a
-     * single trailing zero padding bin on short series), never scanning backwards
-     * over legitimate multi-bucket zero-traffic outages. Never returns less than one bin.
+     * When Akvorado's extra boundary bucket (`t[last] >= end`) is present, drops that single
+     * boundary bucket on both historical and live windows so it is excluded from summary stats
+     * and never drawn as a drop to zero. For historical windows without an extra bucket, all
+     * buckets are retained. For rolling live windows, also drops the newest bin that is still
+     * filling, never scanning backwards over legitimate multi-bucket zero-traffic outages. Never returns less than one bin.
      * @param list<float> $samples
      */
-    private static function completedEnd(array $samples, bool $isHistorical = false): int
+    private static function completedEnd(array $samples, bool $isHistorical = false, bool $hasExtraEndBucket = false): int
     {
         $count = count($samples);
-        if ($count <= 1 || $isHistorical) {
+        if ($count <= 1) {
             return $count;
         }
+        if ($isHistorical) {
+            return $hasExtraEndBucket ? $count - 1 : $count;
+        }
         $end = $count;
-        // Drop at most one trailing zero padding bin (never scan backwards across multi-bucket outages).
-        if ($end > 1 && (float) $samples[$end - 1] <= 0.0) {
+        $emptyTail = (float) $samples[$count - 1] <= 0.0;
+        // Drop the boundary bucket, or at most one trailing zero padding bin.
+        if ($hasExtraEndBucket || $emptyTail) {
             $end--;
         }
-        // Drop the newest non-zero partial bin on real rolling windows (4+ bins).
-        if ($count >= self::PARTIAL_TAIL_MIN_BINS && $end > 1 && (float) $samples[$end - 1] > 0.0) {
+        // Akvorado writes flows with a delay of several seconds. While the boundary bucket is still
+        // empty (or absent), the newest non-zero bin is not complete yet: drop it too (4+ bins).
+        if (($emptyTail || ! $hasExtraEndBucket) && $count >= self::PARTIAL_TAIL_MIN_BINS && (float) $samples[$end - 1] > 0.0) {
             $end--;
         }
 
@@ -184,8 +347,13 @@ final class FlowFormatter
      * "Other" is preserved as an aggregate remainder, not presented as a port.
      * @return array{labels:list<string>,series:list<array{label:string,samples:list<float>}>,unit:string}
      */
-    public static function groupedSeries(array $payload, int $limit = 8, bool $isHistorical = false): array
-    {
+    public static function groupedSeries(
+        array $payload,
+        int $limit = 8,
+        bool $isHistorical = false,
+        ?int $rangeEnd = null,
+        ?int $rangeStart = null
+    ): array {
         $times = $payload['t'] ?? [];
         $points = $payload['points'] ?? [];
         $rows = $payload['rows'] ?? [];
@@ -209,16 +377,17 @@ final class FlowFormatter
             }
             $result['series'][] = ['label' => $name, 'samples' => $samples];
         }
-        // The stacked chart has the same trailing partial bucket as the main curve on live windows;
-        // drop it from the plotted payload so the stack does not visibly collapse, while keeping
-        // completed historical windows intact.
+        // Drop Akvorado's extra boundary bucket on historical windows too (when present) as well as
+        // the trailing partial bucket on live windows so stacked charts never collapse to zero.
         if (count($times) > 1 && count($result['series'])) {
-            $plotLimit = $isHistorical ? count($times) : count($times) - 1;
+            $hasExtra = self::hasExtraEndBucket($payload, $rangeEnd, $rangeStart);
+            $dropTail = $hasExtra || ! $isHistorical;
+            $plotLimit = $dropTail ? count($times) - 1 : count($times);
             $result['plotLabels'] = array_slice($result['labels'], 0, $plotLimit);
             foreach ($result['series'] as $i => $entry) {
                 $result['series'][$i]['plot'] = array_slice($entry['samples'], 0, $plotLimit);
             }
-            $result['partialTailExcluded'] = ! $isHistorical;
+            $result['partialTailExcluded'] = $dropTail;
         }
         return $result;
     }
@@ -515,8 +684,14 @@ final class FlowFormatter
     }
 
     /** One chosen dimension ranked by the source API, not derived from top conversations. */
-    public static function rankings(array $payload, string $metric = 'l3bps', int $limit = 10, ?string $dimension = null): array
-    {
+    public static function rankings(
+        array $payload,
+        string $metric = 'l3bps',
+        int $limit = 10,
+        ?string $dimension = null,
+        ?int $rangeEnd = null,
+        ?int $rangeStart = null
+    ): array {
         $isPortDim = in_array($dimension, ['DstPort', 'SrcPort'], true);
         if ($isPortDim && ! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
             require_once __DIR__.'/PortNameResolver.php';
@@ -526,10 +701,10 @@ final class FlowFormatter
             if (! is_array($row) || ! isset($row[0]) || (int) ($payload['axis'][$i] ?? 1) !== 1) { continue; }
             $label = substr((string) $row[0], 0, 100);
             // 'Other' is an aggregate remainder, not a real IP / AS / port.
-            $avg = $payload['average'][$i] ?? null;
             $total = $payload['total'][$i] ?? null;
-            $value = $metric === 'bytes' ? (is_numeric($total) ? (float) $total / 8 : null)
-                : (is_numeric($avg) ? (float) $avg : null);
+            $value = $metric === 'bytes'
+                ? (is_numeric($total) ? (float) $total / 8 : null)
+                : self::seriesAverage($payload, (int) $i, $rangeEnd, $rangeStart);
             if ($value === null || $value < 0) { continue; }
             // Akvorado returns '0: ???' or '??' when its AS/GeoIP dictionary cannot resolve a flow.
             // That label carries no operator meaning and must not rank as a real entry.

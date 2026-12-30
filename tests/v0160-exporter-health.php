@@ -37,6 +37,22 @@ must(isset($stats[$k1]) && $stats[$k1]['age_seconds'] === 3,
 must(isset($stats[$k2]) && $stats[$k2]['age_seconds'] === 180 && $stats[$k2]['had_earlier_flows'] === true,
     'extractExporterSeriesStats detects when an exporter stopped sending earlier in window');
 
+// Real Akvorado N+1 payload (60m / 12 points = 13 buckets ending at $now with trailing 0.0).
+$tReal = [];
+for ($i = 0; $i <= 12; $i++) {
+    $tReal[] = ($now - 3600) + $i * 300;
+}
+$realPayload = [
+    't' => $tReal,
+    'rows' => [['192.0.2.1']],
+    'points' => [array_merge(array_fill(0, 12, 60_000_000.0), [0.0])],
+    'average' => [60_000_000.0 * 12 / 13],
+    'total' => [60_000_000.0 * 3600],
+];
+$realStats = ExporterHealthService::extractExporterSeriesStats($realPayload, $now, $now - 3600);
+must(isset($realStats[$k1]) && abs($realStats[$k1]['avg'] - 60_000_000.0) < 1.0,
+    'extractExporterSeriesStats corrects Akvorado N+1 boundary bucket to exact 60 Mbps');
+
 // 2. Classification separates healthy, delayed, degraded (unknown ingress >20%), silent/malfunctioning, idle, and down devices.
 $cHealthy = ExporterHealthService::classify(true, true, 12, 50_000_000.0, 2.5, 50_000_000.0, true);
 must($cHealthy['status'] === 'healthy' && $cHealthy['severity'] === 0, 'recent exporter with low unknown ingress is Healthy');

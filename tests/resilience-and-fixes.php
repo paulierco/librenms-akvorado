@@ -48,8 +48,8 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
                 throw new \RuntimeException('Akvorado API request failed (HTTP 503)');
             }
             if ($endpoint === 'graph/line') {
-                return ['t' => ['2026-11-20T11:00:00Z', '2026-11-20T11:01:00Z', '2026-11-20T11:02:00Z', '2026-11-20T11:03:00Z'],
-                    'points' => [[5000, 6000, 7000, 8000]], 'axis' => [1], 'rows' => [['443']], 'average' => [6500], 'total' => [26000]];
+                return ['t' => ['2026-11-20T11:00:00Z', '2026-11-20T11:01:00Z', '2026-11-20T11:02:00Z', '2026-11-20T11:03:00Z', '2026-11-20T11:04:00Z'],
+                    'points' => [[5000, 6000, 7000, 8000, 0]], 'axis' => [1], 'rows' => [['443']], 'average' => [5200], 'total' => [26000 * 60]];
             }
             return ['rows' => [['198.51.100.1', '198.51.100.2']], 'xps' => [2500], 'axis' => [1]];
         }

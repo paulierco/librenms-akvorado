@@ -84,10 +84,11 @@ final class TrafficService
                     $this->cacheTtl(),
                     function () use ($ip): bool {
                         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-                        $query = FlowQuery::line($ip, null, 60, $now, 'l3bps', start: $now->modify('-15 minutes'));
+                        $probeStart = $now->modify('-15 minutes');
+                        $query = FlowQuery::line($ip, null, 60, $now, 'l3bps', start: $probeStart);
                         $query['points'] = 5;
                         $response = $this->client->post('graph/line', $query);
-                        $curve = FlowFormatter::line($response, 'l3bps', 15);
+                        $curve = FlowFormatter::line($response, 'l3bps', 15, false, $now->getTimestamp(), $probeStart->getTimestamp());
                         foreach ($curve['samples'] as $sample) {
                             if ($sample > 0.0) {
                                 return true;
@@ -176,7 +177,8 @@ final class TrafficService
         }
         $key = 'akvorado-flow-v0347:'.hash('sha256', json_encode($keyData, JSON_THROW_ON_ERROR));
         try {
-            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $metric, $dimension, $limitType, $focus, $start, $interfaceScope, $outInterfaceScope, $outArg, $outAvailable, $effectiveBothDir, $allRecordsIfScope, $recordMode, $lagIncluded, $isHistorical, $csvReport, $convLimit, $protoLimit, $portTimelineLimit, $rankLimit, $detailedLimit, $convIfLimit): array {
+            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $windowStart, $metric, $dimension, $limitType, $focus, $start, $interfaceScope, $outInterfaceScope, $outArg, $outAvailable, $effectiveBothDir, $allRecordsIfScope, $recordMode, $lagIncluded, $isHistorical, $csvReport, $convLimit, $protoLimit, $portTimelineLimit, $rankLimit, $detailedLimit, $convIfLimit): array {
+                $rangeEnd = $now->getTimestamp();
                 $ip = $exporter['ip'];
                 $needPackets = $csvReport === null;
                 $needConversations = $csvReport === null || in_array($csvReport, ['conversations', 'previous-period'], true);
@@ -235,13 +237,13 @@ final class TrafficService
                     if (! $res['ok']) {
                         throw $res['error'];
                     }
-                    $traffic = FlowFormatter::line($res['data'], $metric, $minutes, $isHistorical);
+                    $traffic = FlowFormatter::line($res['data'], $metric, $minutes, $isHistorical, $rangeEnd, $windowStart);
                 } else {
                     $queriedDirs = $outAvailable ? ['in', 'out'] : ['in'];
                     foreach ($queriedDirs as $direction) {
                         $res = $responses[$direction];
                         if ($res['ok']) {
-                            $curve = FlowFormatter::line($res['data'], $metric, $minutes, $isHistorical);
+                            $curve = FlowFormatter::line($res['data'], $metric, $minutes, $isHistorical, $rangeEnd, $windowStart);
                             if ($direction === 'in') {
                                 $trafficIn = $curve;
                             } else {
@@ -270,7 +272,7 @@ final class TrafficService
                         try {
                             $traffic = FlowFormatter::line(
                                 $this->client->post('graph/line', FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', null, 10, $focus, $start, 'avg', $recordMode, $outArg)),
-                                $metric, $minutes, $isHistorical
+                                $metric, $minutes, $isHistorical, $rangeEnd, $windowStart
                             );
                             $portCombinedFallback = true;
                             $partial[] = 'Only combined InIf/OutIf observations are shown; separate direction estimates are unavailable';
@@ -290,7 +292,7 @@ final class TrafficService
                     if ($metric === 'pps' && $interfaceScope === null) {
                         $packets = $traffic;
                     } elseif ($responses['packets']['ok']) {
-                        $packets = FlowFormatter::line($responses['packets']['data'], 'pps', $minutes, $isHistorical);
+                        $packets = FlowFormatter::line($responses['packets']['data'], 'pps', $minutes, $isHistorical, $rangeEnd, $windowStart);
                     } else {
                         $partial[] = 'Packets/sec not available';
                     }
@@ -322,7 +324,7 @@ final class TrafficService
                 $portTimeline = ['labels' => [], 'series' => [], 'unit' => 'l3bps'];
                 if ($needPortTimeline) {
                     if ($responses['portTimeline']['ok']) {
-                        $portTimeline = FlowFormatter::groupedSeries($responses['portTimeline']['data'], 7, $isHistorical);
+                        $portTimeline = FlowFormatter::groupedSeries($responses['portTimeline']['data'], 7, $isHistorical, $rangeEnd, $windowStart);
                     } else {
                         $partial[] = 'Destination-port history unavailable';
                     }
@@ -331,8 +333,8 @@ final class TrafficService
                 $rankingTimeline = ['labels' => [], 'series' => [], 'unit' => $metric];
                 if ($needRankings) {
                     if ($responses['rankings']['ok']) {
-                        $ranks = FlowFormatter::rankings($responses['rankings']['data'], $metric, $rankLimit, $dimension);
-                        $rankingTimeline = FlowFormatter::groupedSeries($responses['rankings']['data'], 8, $isHistorical);
+                        $ranks = FlowFormatter::rankings($responses['rankings']['data'], $metric, $rankLimit, $dimension, $rangeEnd, $windowStart);
+                        $rankingTimeline = FlowFormatter::groupedSeries($responses['rankings']['data'], 8, $isHistorical, $rangeEnd, $windowStart);
                         $rankingTimeline['unit'] = $metric;
                     } else {
                         $partial[] = 'Top grouped traffic unavailable';
@@ -548,7 +550,7 @@ final class TrafficService
                 if ($missingMemberDirs !== []) {
                     foreach ($this->postMany($missingMemberDirs) as $direction => $res) {
                         if ($res['ok']) {
-                            $group = FlowFormatter::groupedSeries($res['data'], 12, $isHistorical);
+                            $group = FlowFormatter::groupedSeries($res['data'], 12, $isHistorical, $now->getTimestamp(), $windowStart);
                             // Exclude Akvorado's Other bucket and unknown interface names.
                             $group['series'] = array_values(array_filter($group['series'] ?? [],
                                 static fn ($row) => in_array($row['label'] ?? null, $memberNames, true)));
@@ -669,7 +671,7 @@ final class TrafficService
                         if (! $res['ok']) {
                             continue;
                         }
-                        $grouped = FlowFormatter::groupedSeries($res['data'], 12, $isHistorical);
+                        $grouped = FlowFormatter::groupedSeries($res['data'], 12, $isHistorical, $now->getTimestamp(), $windowStart);
                         $dirRates = array_fill_keys($memberNames, 0.0);
                         foreach ($grouped['series'] ?? [] as $row) {
                             $label = (string) ($row['label'] ?? '');

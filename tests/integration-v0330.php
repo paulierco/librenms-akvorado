@@ -336,17 +336,19 @@ namespace {
         'DeviceScope::locationOptions/groupOptions return [] cleanly for null viewer');
 
     // 4. Broken features: IncidentTimelineService & CapacityForecastService consume raw client->post() directly.
+    // Real Akvorado responses include an extra N+1 boundary bucket at $nowTs (almost empty / 0).
     $nowTs = time();
     $linePayload = [
         't' => [
-            gmdate('Y-m-d\TH:i:s\Z', $nowTs - 1800),
+            gmdate('Y-m-d\TH:i:s\Z', $nowTs - 1500),
             gmdate('Y-m-d\TH:i:s\Z', $nowTs - 1200),
+            gmdate('Y-m-d\TH:i:s\Z', $nowTs - 900),
             gmdate('Y-m-d\TH:i:s\Z', $nowTs - 600),
             gmdate('Y-m-d\TH:i:s\Z', $nowTs - 300),
             gmdate('Y-m-d\TH:i:s\Z', $nowTs),
         ],
         'axis' => [1],
-        'points' => [[2_000_000.0, 2_100_000.0, 850_000_000.0, 900_000_000.0, 2_000_000.0]],
+        'points' => [[2_000_000.0, 2_100_000.0, 850_000_000.0, 900_000_000.0, 2_000_000.0, 0.0]],
     ];
     Http::$handler = static fn (string $m, string $u, array $p): Response => new Response(200, $linePayload);
     $dev = new \App\Models\Device();

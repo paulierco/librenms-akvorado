@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Markdown report builder for the real Akvorado + LibreNMS E2E suite (v0.39.0)."""
+"""Markdown report builder for the real Akvorado + LibreNMS E2E suite (v0.39.1)."""
 
 from __future__ import annotations
 
@@ -35,6 +35,18 @@ def cmd_traffic_and_header(report_path: str, librenms_tag: str, akvorado_tag: st
         avg_mbps = float(row["avg_bps"]) / 1e6
         print(f"| {switch} | {mode} | {sent_bytes:,} | {shown_bytes:,} | {diff_pct:+.2f}% | {avg_mbps:.2f} Mbps |")
     print("")
+    if report.get("page_accuracy"):
+        print("### Per-Page Average Accuracy (±0.5% tolerance)")
+        print("")
+        print("| Page / Check | Expected | Shown | Diff | Result |")
+        print("|---|---:|---:|---:|---|")
+        for row in report["page_accuracy"]:
+            exp_mbps = float(row["expected"]) / 1e6
+            act_mbps = float(row["actual"]) / 1e6
+            diff_pct = float(row["diff_pct"])
+            status = "PASS" if row.get("ok") else "FAIL"
+            print(f"| {row['page']} | {exp_mbps:.2f} Mbps | {act_mbps:.2f} Mbps | {diff_pct:+.2f}% | {status} |")
+        print("")
     print("### A6 Speed Report (measure only — empty cache vs warm cache)")
     print("")
     print(

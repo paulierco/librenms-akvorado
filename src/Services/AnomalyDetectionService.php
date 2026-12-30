@@ -1203,8 +1203,8 @@ final class AnomalyDetectionService
             : null;
 
         $bpsResult = self::detectSeriesAnomalies(
-            self::extractLinePoints($raw['bps_base']),
-            self::extractLinePoints($raw['bps_obs']),
+            self::extractLinePoints($raw['bps_base'], $obsStartTs, $baseStartTs),
+            self::extractLinePoints($raw['bps_obs'], $endTs, $obsStartTs),
             $minBps,
             $zThreshold,
             $schedule,
@@ -1224,8 +1224,8 @@ final class AnomalyDetectionService
         $ppsHasObs = ($raw['pps_obs'] ?? null) !== null;
         if ($ppsHasBase && $ppsHasObs) {
             $ppsResult = self::detectSeriesAnomalies(
-                self::extractLinePoints($raw['pps_base']),
-                self::extractLinePoints($raw['pps_obs']),
+                self::extractLinePoints($raw['pps_base'], $obsStartTs, $baseStartTs),
+                self::extractLinePoints($raw['pps_obs'], $endTs, $obsStartTs),
                 self::DEFAULT_MIN_PPS,
                 $zThreshold,
                 $schedule,
@@ -1480,12 +1480,12 @@ final class AnomalyDetectionService
         $unverifiedConversations = $convNovelty['unverified'];
 
         // New destination countries & ASNs (when advertised)
-        $mapRank = static function (?array $payload, string $dim, int $lim): array {
+        $mapRank = static function (?array $payload, string $dim, int $lim, int $rEnd, int $rStart): array {
             if ($payload === null) {
                 return [];
             }
             $out = [];
-            foreach (FlowFormatter::rankings($payload, 'l3bps', $lim, $dim) as $r) {
+            foreach (FlowFormatter::rankings($payload, 'l3bps', $lim, $dim, $rEnd, $rStart) as $r) {
                 if (! empty($r['isOther']) || ! empty($r['isUnresolved'])) {
                     continue;
                 }
@@ -1495,10 +1495,10 @@ final class AnomalyDetectionService
             return $out;
         };
         $newCountries = ($hasDstCountry && ($raw['country_obs'] ?? null) !== null && ($raw['country_base'] ?? null) !== null)
-            ? self::detectNovelItems($mapRank($raw['country_obs'], 'DstCountry', $obsLimit), $mapRank($raw['country_base'], 'DstCountry', $baseLimit), $minBps * 0.1, 10)
+            ? self::detectNovelItems($mapRank($raw['country_obs'], 'DstCountry', $obsLimit, $endTs, $obsStartTs), $mapRank($raw['country_base'], 'DstCountry', $baseLimit, $obsStartTs, $baseStartTs), $minBps * 0.1, 10)
             : [];
         $newAsns = ($hasDstAs && ($raw['as_obs'] ?? null) !== null && ($raw['as_base'] ?? null) !== null)
-            ? self::detectNovelItems($mapRank($raw['as_obs'], 'DstAS', $obsLimit), $mapRank($raw['as_base'], 'DstAS', $baseLimit), $minBps * 0.1, 10)
+            ? self::detectNovelItems($mapRank($raw['as_obs'], 'DstAS', $obsLimit, $endTs, $obsStartTs), $mapRank($raw['as_base'], 'DstAS', $baseLimit, $obsStartTs, $baseStartTs), $minBps * 0.1, 10)
             : [];
 
         $totalSignals = count($bpsResult['anomalies'])
@@ -1557,17 +1557,19 @@ final class AnomalyDetectionService
      *
      * @return list<array{ts:int,value:float,state:string}>
      */
-    public static function extractLinePoints(?array $payload): array
+    public static function extractLinePoints(?array $payload, ?int $rangeEnd = null, ?int $rangeStart = null): array
     {
         if (! is_array($payload)) {
             return [];
         }
-        $line = FlowFormatter::line($payload, 'l3bps', 60, true);
+        $line = FlowFormatter::line($payload, 'l3bps', 60, true, $rangeEnd, $rangeStart);
         $nullable = $line['nullableSamples'] ?? [];
         $states = $line['states'] ?? [];
         $stamps = $line['timestamps'] ?? [];
+        $limit = ! empty($line['partialTailExcluded']) ? count($line['plot'] ?? []) : count($nullable);
         $out = [];
-        foreach ($nullable as $idx => $val) {
+        for ($idx = 0; $idx < $limit; $idx++) {
+            $val = $nullable[$idx] ?? null;
             $ts = $stamps[$idx] ?? null;
             $state = $states[$idx] ?? 'missing';
             if ($state === 'missing' || $val === null || ! is_int($ts) || ! is_finite($val)) {

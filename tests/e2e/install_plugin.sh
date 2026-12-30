@@ -4,7 +4,7 @@
 #
 # Modes:
 #   prepare-repo           Copy mounted /src/plugin-pr into a local git VCS repo
-#                          containing tag v0.37.0 (from git history) and tag v0.39.0
+#                          containing tag v0.37.0 (from git history) and tag v0.39.1
 #                          (exact PR working tree) and register it in Composer.
 #   install <version>      Run `./lnms plugin:add community/librenms-akvorado <version>`
 #                          plus Laravel cache clears (exact documented procedure).
@@ -34,11 +34,11 @@ case "$MODE" in
       git add -A
       git commit -q -m "E2E snapshot of PR working tree"
     fi
-    git tag -f v0.39.0 HEAD
+    git tag -f v0.39.1 HEAD
 
     cd /opt/librenms
     composer config --global repositories.akvorado-flow vcs "$VCS_DIR"
-    echo "Prepared local Composer VCS repository at $VCS_DIR (tags: v0.37.0, v0.39.0)"
+    echo "Prepared local Composer VCS repository at $VCS_DIR (tags: v0.37.0, v0.39.1)"
     ;;
 
   install)

@@ -767,10 +767,31 @@ namespace {
             $endTs = isset($payload['end']) ? strtotime((string) $payload['end']) : time();
             $n = max(5, $akvState->bucketCount);
             $step = max(1, (int) floor(($endTs - $startTs) / $n));
+            // Real Akvorado returns N + 1 buckets: the last bucket starts at $endTs with 0.0
+            // and Akvorado's `"average"` divides by all N + 1 buckets while `"total"` is sum * step.
             $times = [];
-            for ($i = 0; $i < $n; $i++) {
+            for ($i = 0; $i <= $n; $i++) {
                 $times[] = $startTs + $i * $step;
             }
+            $mkAkvLine = static function (array $rows, array $realSeries) use ($times, $step, $n): array {
+                $pts = [];
+                $avgs = [];
+                $tots = [];
+                foreach ($realSeries as $s) {
+                    $sum = array_sum($s);
+                    $pts[] = array_merge($s, [0.0]);
+                    $avgs[] = $sum / (float) ($n + 1);
+                    $tots[] = $sum * (float) $step;
+                }
+                return [
+                    't' => $times,
+                    'rows' => $rows,
+                    'points' => $pts,
+                    'average' => $avgs,
+                    'total' => $tots,
+                    'axis' => array_fill(0, count($rows), 1),
+                ];
+            };
 
             // Mode-sensitive base rate so all/leaving/entering produce distinct deterministic numbers!
             $base = 100_000_000.0;
@@ -796,43 +817,35 @@ namespace {
                 for ($i = 0; $i < $n; $i++) {
                     $series[] = $base + ($i % 5) * 1_000_000.0;
                 }
-                return $httpFactory::response(['t' => $times, 'rows' => [[]], 'points' => [$series]], 200);
+                return $httpFactory::response($mkAkvLine([[]], [$series]), 200);
             }
 
             if ($dims === ['ExporterAddress']) {
-                $s1 = array_fill(0, $n, $base);
-                $s2 = array_fill(0, $n, $base * 0.6);
-                return $httpFactory::response([
-                    't' => $times,
-                    'rows' => [['192.0.2.10'], ['192.0.2.20']],
-                    'points' => [$s1, $s2],
-                    'average' => [$base, $base * 0.6],
-                ], 200);
+                return $httpFactory::response($mkAkvLine(
+                    [['192.0.2.10'], ['192.0.2.20']],
+                    [array_fill(0, $n, $base), array_fill(0, $n, $base * 0.6)]
+                ), 200);
             }
 
             if ($dims === ['DstPort']) {
-                return $httpFactory::response([
-                    't' => $times,
-                    'rows' => [['51820'], ['8006'], ['873/rsync']],
-                    'points' => [
+                return $httpFactory::response($mkAkvLine(
+                    [['51820'], ['8006'], ['873/rsync']],
+                    [
                         array_fill(0, $n, 85_000_000.0),
                         array_fill(0, $n, 42_000_000.0),
                         array_fill(0, $n, 21_000_000.0),
-                    ],
-                    'average' => [85_000_000.0, 42_000_000.0, 21_000_000.0],
-                ], 200);
+                    ]
+                ), 200);
             }
 
             $rows = [];
-            $pts = [];
-            $avgs = [];
+            $seriesList = [];
             for ($r = 1; $r <= 14; $r++) {
                 $val = max(1_000_000.0, $base - $r * 2_000_000.0);
                 $rows[] = ['198.51.100.'.$r];
-                $pts[] = array_fill(0, $n, $val);
-                $avgs[] = $val;
+                $seriesList[] = array_fill(0, $n, $val);
             }
-            return $httpFactory::response(['t' => $times, 'rows' => $rows, 'points' => $pts, 'average' => $avgs], 200);
+            return $httpFactory::response($mkAkvLine($rows, $seriesList), 200);
         }
 
         if ($endpoint === 'graph/sankey') {

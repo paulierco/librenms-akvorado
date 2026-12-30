@@ -757,7 +757,35 @@ namespace {
     $inventory = new ExporterInventory($client, $resolver);
     $viewer = new User(1, true);
     $t0 = time() - 300;
-    $times = [$t0, $t0 + 60, $t0 + 120, $t0 + 180, $t0 + 240];
+    // Build real Akvorado N+1 responses (points+1 buckets ending at end with 0.0,
+    // real total = sum * step, and Akvorado's N/(N+1) average).
+    $akvLine = static function (array $p, array $rows, array $rates): array {
+        $startTs = isset($p['start']) ? strtotime((string) $p['start']) : (time() - 3600);
+        $endTs = isset($p['end']) ? strtotime((string) $p['end']) : time();
+        $n = max(5, (int) ($p['points'] ?? 12));
+        $step = max(1, (int) round(($endTs - $startTs) / $n));
+        $ts = [];
+        for ($i = 0; $i <= $n; $i++) {
+            $ts[] = $startTs + $i * $step;
+        }
+        $pts = [];
+        $avgs = [];
+        $tots = [];
+        foreach ($rates as $bps) {
+            $pts[] = array_merge(array_fill(0, $n, (float) $bps), [0.0]);
+            $avgs[] = ((float) $bps * $n) / (float) ($n + 1);
+            $tots[] = (float) $bps * $n * (float) $step;
+        }
+
+        return [
+            't' => $ts,
+            'rows' => $rows,
+            'points' => $pts,
+            'average' => $avgs,
+            'total' => $tots,
+            'axis' => array_fill(0, count($rows), 1),
+        ];
+    };
 
     // =========================================================================
     // ITEM 1: Double-counting check with unknown LAG membership + Whole switch row
@@ -804,7 +832,7 @@ namespace {
 
     Cache::$store = [];
     Http::$calls = [];
-    Http::$handler = static function (string $m, string $url, array $p) use ($times): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($akvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['OutIfName'], 'dimensions-limit' => 50]);
         }
@@ -813,12 +841,12 @@ namespace {
         // Whole switch total query: OutIfName != ""
         if ($dims === [] && str_contains($f, 'OutIfName != ""')) {
             if (str_contains($f, 'InIfName = ""')) {
-                return new Response(200, ['t' => $times, 'rows' => [['total']], 'points' => [[500e6, 500e6, 500e6, 500e6, 500e6]], 'average' => [500e6], 'axis' => [1]]);
+                return new Response(200, $akvLine($p, [['total']], [500e6]));
             }
             if (str_contains($f, 'InIfName != ""')) {
-                return new Response(200, ['t' => $times, 'rows' => [['total']], 'points' => [[300e6, 300e6, 300e6, 300e6, 300e6]], 'average' => [300e6], 'axis' => [1]]);
+                return new Response(200, $akvLine($p, [['total']], [300e6]));
             }
-            return new Response(200, ['t' => $times, 'rows' => [['total']], 'points' => [[800e6, 800e6, 800e6, 800e6, 800e6]], 'average' => [800e6], 'axis' => [1]]);
+            return new Response(200, $akvLine($p, [['total']], [800e6]));
         }
         // Per-port query: entering records went to LAGs 0/3..0/30, so physical ports see ~0 entering and 100% leaving = 100% all!
         $ifNames = ['1/1/1', '1/1/2', '1/1/3', '1/1/4', '1/1/5'];
@@ -827,13 +855,7 @@ namespace {
         } else {
             $avgs = [150e6, 120e6, 100e6, 80e6, 50e6]; // 100% in both All and Leaving!
         }
-        return new Response(200, [
-            't' => $times,
-            'rows' => array_map(static fn (string $n): array => [$n], $ifNames),
-            'points' => array_map(static fn (float $v): array => [$v, $v, $v, $v, $v], $avgs),
-            'average' => $avgs,
-            'axis' => array_fill(0, count($ifNames), 1),
-        ]);
+        return new Response(200, $akvLine($p, array_map(static fn (string $n): array => [$n], $ifNames), $avgs));
     };
 
     $dc1A = (new DoubleCountingCheckService($client, $resolver))->checkDevice($dev10);
@@ -858,7 +880,7 @@ namespace {
     // 1B. Normal switch without duplicates: whole-switch All = 99%, ports All = 99% -> says "double counting was not detected"
     PortStack::$records = [];
     Port::$records = $busyPorts; // no LAGs
-    Http::$handler = static function (string $m, string $url, array $p) use ($times): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($akvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['OutIfName'], 'dimensions-limit' => 50]);
         }
@@ -866,17 +888,11 @@ namespace {
         $dims = $p['dimensions'] ?? [];
         if ($dims === [] && str_contains($f, 'OutIfName != ""')) {
             $v = str_contains($f, 'InIfName = ""') ? 0.0 : 495e6;
-            return new Response(200, ['t' => $times, 'rows' => [['total']], 'points' => [[$v, $v, $v, $v, $v]], 'average' => [$v], 'axis' => [1]]);
+            return new Response(200, $akvLine($p, [['total']], [$v]));
         }
         $ifNames = ['1/1/1', '1/1/2', '1/1/3', '1/1/4', '1/1/5'];
         $avgs = str_contains($f, 'InIfName = ""') ? [0.0, 0.0, 0.0, 0.0, 0.0] : [148.5e6, 118.8e6, 99e6, 79.2e6, 49.5e6];
-        return new Response(200, [
-            't' => $times,
-            'rows' => array_map(static fn (string $n): array => [$n], $ifNames),
-            'points' => array_map(static fn (float $v): array => [$v, $v, $v, $v, $v], $avgs),
-            'average' => $avgs,
-            'axis' => array_fill(0, count($ifNames), 1),
-        ]);
+        return new Response(200, $akvLine($p, array_map(static fn (string $n): array => [$n], $ifNames), $avgs));
     };
     $dc1B = (new DoubleCountingCheckService($client, $resolver))->checkDevice($dev10);
     $check(
@@ -894,7 +910,7 @@ namespace {
     ]);
     Port::$records = array_merge($busyPorts, [$noHistPort]);
     // Keep double-counting flow numbers (160% all / 100% leaving)
-    Http::$handler = static function (string $m, string $url, array $p) use ($times): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($akvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['OutIfName'], 'dimensions-limit' => 50]);
         }
@@ -902,17 +918,11 @@ namespace {
         $dims = $p['dimensions'] ?? [];
         if ($dims === [] && str_contains($f, 'OutIfName != ""')) {
             $v = str_contains($f, 'InIfName = ""') ? 500e6 : (str_contains($f, 'InIfName != ""') ? 300e6 : 800e6);
-            return new Response(200, ['t' => $times, 'rows' => [['total']], 'points' => [[$v, $v, $v, $v, $v]], 'average' => [$v], 'axis' => [1]]);
+            return new Response(200, $akvLine($p, [['total']], [$v]));
         }
         $ifNames = ['1/1/1', '1/1/2', '1/1/3', '1/1/4', '1/1/5'];
         $avgs = str_contains($f, 'InIfName = ""') ? [150e6, 120e6, 100e6, 80e6, 50e6] : [300e6, 240e6, 200e6, 160e6, 100e6];
-        return new Response(200, [
-            't' => $times,
-            'rows' => array_map(static fn (string $n): array => [$n], $ifNames),
-            'points' => array_map(static fn (float $v): array => [$v, $v, $v, $v, $v], $avgs),
-            'average' => $avgs,
-            'axis' => array_fill(0, count($ifNames), 1),
-        ]);
+        return new Response(200, $akvLine($p, array_map(static fn (string $n): array => [$n], $ifNames), $avgs));
     };
     $dc1C = (new DoubleCountingCheckService($client, $resolver))->checkDevice($dev10);
     $check(
@@ -968,7 +978,7 @@ namespace {
         $m1->metricIdentity('port') => ['timestamps' => [$t0, $t0 + 300], 'series' => ['in' => ['avg' => [30e6]], 'out' => ['avg' => [60e6]]]],
         $m2->metricIdentity('port') => ['timestamps' => [$t0, $t0 + 300], 'series' => ['in' => ['avg' => [30e6]], 'out' => ['avg' => [60e6]]]],
     ];
-    Http::$handler = static function (string $m, string $url, array $p) use ($times): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($akvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['OutIfName'], 'dimensions-limit' => 50]);
         }
@@ -977,7 +987,7 @@ namespace {
         if ($dims === [] && str_contains($f, 'OutIfName != ""')) {
             // Whole physical SNMP = 100 + 80 + 60 + 60 = 300M
             $v = str_contains($f, 'InIfName = ""') ? 297e6 : (str_contains($f, 'InIfName != ""') ? 294e6 : 591e6);
-            return new Response(200, ['t' => $times, 'rows' => [['total']], 'points' => [[$v, $v, $v, $v, $v]], 'average' => [$v], 'axis' => [1]]);
+            return new Response(200, $akvLine($p, [['total']], [$v]));
         }
         $ifNames = ['1/1/1', '1/1/2', '0/4', '1/1/23', '2/1/23'];
         if (str_contains($f, 'InIfName = ""')) {
@@ -987,13 +997,7 @@ namespace {
         } else {
             $avgs = [197e6, 157e6, 118e6, 59.5e6, 59.5e6]; // LAG sum = 237M (197.5%)
         }
-        return new Response(200, [
-            't' => $times,
-            'rows' => array_map(static fn (string $n): array => [$n], $ifNames),
-            'points' => array_map(static fn (float $v): array => [$v, $v, $v, $v, $v], $avgs),
-            'average' => $avgs,
-            'axis' => array_fill(0, count($ifNames), 1),
-        ]);
+        return new Response(200, $akvLine($p, array_map(static fn (string $n): array => [$n], $ifNames), $avgs));
     };
     $dc1E = (new DoubleCountingCheckService($client, $resolver))->checkDevice($dev10);
     $check(
@@ -1021,7 +1025,7 @@ namespace {
     config(['akvorado-flow.exporter_record_modes' => '{"10":"leaving","30":"entering"}']);
     Cache::$store = [];
     Http::$calls = [];
-    Http::$handler = static function (string $m, string $url, array $p) use ($times): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($akvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['ExporterAddress'], 'dimensions-limit' => 50]);
         }
@@ -1037,17 +1041,7 @@ namespace {
             return new Response(502, ['error' => 'timeout']);
         }
         if ($dims === ['ExporterAddress']) {
-            return new Response(200, [
-                't' => $times,
-                'rows' => [['192.0.2.10'], ['192.0.2.20'], ['192.0.2.30']],
-                'points' => [
-                    [200e6, 200e6, 200e6, 200e6, 200e6],
-                    [180e6, 180e6, 180e6, 180e6, 180e6],
-                    [150e6, 150e6, 150e6, 150e6, 150e6],
-                ],
-                'average' => [200e6, 180e6, 150e6],
-                'axis' => [1, 1, 1],
-            ]);
+            return new Response(200, $akvLine($p, [['192.0.2.10'], ['192.0.2.20'], ['192.0.2.30']], [200e6, 180e6, 150e6]));
         }
         // Overview current/previous total query fails too so Site Overview falls back to probe sum
         return new Response(502, ['error' => 'timeout']);
@@ -1153,7 +1147,7 @@ namespace {
         $tenOtherPoints[] = [500e6, 500e6, 500e6, 500e6, 500e6];
         $tenOtherAvgs[] = 500e6;
     }
-    Http::$handler = static function (string $m, string $url, array $p) use ($times, $tenOtherRows, $tenOtherPoints, $tenOtherAvgs): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($akvLine, $tenOtherRows, $tenOtherAvgs): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['ExporterAddress'], 'dimensions-limit' => 10]);
         }
@@ -1166,31 +1160,13 @@ namespace {
         $f = (string) ($p['filter'] ?? '');
         if ($f === 'InIfName = ""') {
             // Truncated at limit=10 (10 other exporters returned, dev10 cut off!)
-            return new Response(200, [
-                't' => $times,
-                'rows' => $tenOtherRows,
-                'points' => $tenOtherPoints,
-                'average' => $tenOtherAvgs,
-                'axis' => array_fill(0, 10, 1),
-            ]);
+            return new Response(200, $akvLine($p, $tenOtherRows, $tenOtherAvgs));
         }
         if ($f === 'InIfName != ""') {
             // Complete (< limit=10, no Other row), dev30 genuinely absent -> real 0.0!
-            return new Response(200, [
-                't' => $times,
-                'rows' => [['192.0.2.91'], ['192.0.2.92']],
-                'points' => [[500e6, 500e6, 500e6, 500e6, 500e6], [400e6, 400e6, 400e6, 400e6, 400e6]],
-                'average' => [500e6, 400e6],
-                'axis' => [1, 1],
-            ]);
+            return new Response(200, $akvLine($p, [['192.0.2.91'], ['192.0.2.92']], [500e6, 400e6]));
         }
-        return new Response(200, [
-            't' => $times,
-            'rows' => [['192.0.2.10'], ['192.0.2.20'], ['192.0.2.30']],
-            'points' => [[200e6, 200e6, 200e6, 200e6, 200e6], [180e6, 180e6, 180e6, 180e6, 180e6], [150e6, 150e6, 150e6, 150e6, 150e6]],
-            'average' => [200e6, 180e6, 150e6],
-            'axis' => [1, 1, 1],
-        ]);
+        return new Response(200, $akvLine($p, [['192.0.2.10'], ['192.0.2.20'], ['192.0.2.30']], [200e6, 180e6, 150e6]));
     };
     $hTrunc = $healthSvc->evaluate($viewer);
     $htRows = [];

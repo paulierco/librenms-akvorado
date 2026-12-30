@@ -622,15 +622,15 @@ final class LagAnalysisService
                 });
 
                 if (is_array($raw['logical'] ?? null)) {
-                    $logicalBps = (float) (FlowFormatter::line($raw['logical'], 'l3bps', $minutes, $isHistorical)['avg'] ?? 0.0);
+                    $logicalBps = (float) (FlowFormatter::line($raw['logical'], 'l3bps', $minutes, $isHistorical, $endTs, $startTs)['avg'] ?? 0.0);
                 }
                 foreach ($discovered as $m) {
                     $mName = $m['ifName'];
                     $fIn = is_array($raw['m_in_'.$mName] ?? null)
-                        ? (float) (FlowFormatter::line($raw['m_in_'.$mName], 'l3bps', $minutes, $isHistorical)['avg'] ?? 0.0)
+                        ? (float) (FlowFormatter::line($raw['m_in_'.$mName], 'l3bps', $minutes, $isHistorical, $endTs, $startTs)['avg'] ?? 0.0)
                         : 0.0;
                     $fOut = is_array($raw['m_out_'.$mName] ?? null)
-                        ? (float) (FlowFormatter::line($raw['m_out_'.$mName], 'l3bps', $minutes, $isHistorical)['avg'] ?? 0.0)
+                        ? (float) (FlowFormatter::line($raw['m_out_'.$mName], 'l3bps', $minutes, $isHistorical, $endTs, $startTs)['avg'] ?? 0.0)
                         : 0.0;
                     $memberFlowInBps[$mName] = $fIn;
                     $memberFlowOutBps[$mName] = $fOut;
