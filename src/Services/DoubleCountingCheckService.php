@@ -56,7 +56,7 @@ final class DoubleCountingCheckService
     private const HA_FIREWALL_OSES = ['fortigate', 'panos'];
 
     /** Non-physical IF-MIB interface types excluded from whole-switch physical SNMP sums (LAGs are excluded via LagMembers::isLagPort()). */
-    private const NON_PHYSICAL_IF_TYPES = [
+    public const NON_PHYSICAL_IF_TYPES = [
         'softwareLoopback',
         'l2vlan',
         'l3ipvlan',

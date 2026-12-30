@@ -15,6 +15,7 @@ use App\Models\Plugin;
 use App\Models\Port;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
@@ -22,6 +23,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\AutoDetectionStore;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AutoDoubleCountingService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\DoubleCountingCheckService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\DoubleCountingOverviewService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterHealthService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterResolver;
 use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 
@@ -1055,6 +1057,61 @@ $check($ov9ShownIds === [3, 4, 5], 'Point 9: showUnmapped=true lists the 3 devic
 $bladeSrc9 = (string) file_get_contents(dirname(__DIR__).'/resources/views/double-counting/index.blade.php');
 $check(preg_match('/<option\b[^>]*>[^<]*<span\b/i', $bladeSrc9) !== 1, 'Point 9: no <option> element contains a <span> tag');
 $check(preg_match('/\.akv-dc-bulk-bar\s+[^{]*\.form-control\s*\{[^}]*width\s*:\s*auto/i', $bladeSrc9) === 1, 'Point 9: bulk action bar selects explicitly override Bootstrap width:100% with width:auto');
+
+// =============================================================================
+// POINT 10: EXPORTER HEALTH SNMP TRAFFIC
+//   - Excludes aggregate ports whose members are known in ports_stack
+//   - Excludes non-physical ports (same NON_PHYSICAL_IF_TYPES rules as DoubleCountingCheckService)
+//   - Keeps aggregate ports whose members are NOT known in ports_stack
+//   - Executes in a small fixed number of SQL queries (<= 4 even for 50+ devices)
+// =============================================================================
+v0400_reset_env();
+DB::initSqlite(true);
+// Helper: octets/sec for desired total Mbps (split 50/50 in/out)
+$oct = static fn (float $mbps): float => ($mbps * 1_000_000.0) / 16.0;
+
+$portRows10 = [
+    // Device 1: OmniSwitch with ieee8023adLag 0/4 (200M) + known members 1/1/1 (100M) & 1/1/2 (100M) + non-physical noise
+    ['port_id' => 101, 'device_id' => 1, 'ifIndex' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(100), 'ifOutOctets_rate' => $oct(100), 'deleted' => 0],
+    ['port_id' => 102, 'device_id' => 1, 'ifIndex' => 2, 'ifName' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(100), 'ifOutOctets_rate' => $oct(100), 'deleted' => 0],
+    ['port_id' => 103, 'device_id' => 1, 'ifIndex' => 4, 'ifName' => '0/4', 'ifType' => 'ieee8023adLag', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(200), 'ifOutOctets_rate' => $oct(200), 'deleted' => 0],
+    ['port_id' => 104, 'device_id' => 1, 'ifIndex' => 10, 'ifName' => 'lo0', 'ifType' => 'softwareLoopback', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(10), 'ifOutOctets_rate' => $oct(10), 'deleted' => 0],
+    ['port_id' => 105, 'device_id' => 1, 'ifIndex' => 11, 'ifName' => 'vlan10', 'ifType' => 'l3ipvlan', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(200), 'ifOutOctets_rate' => $oct(200), 'deleted' => 0],
+    ['port_id' => 106, 'device_id' => 1, 'ifIndex' => 12, 'ifName' => 'Vlan100', 'ifType' => 'propVirtual', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(200), 'ifOutOctets_rate' => $oct(200), 'deleted' => 0],
+    ['port_id' => 107, 'device_id' => 1, 'ifIndex' => 13, 'ifName' => 'tun0', 'ifType' => 'tunnel', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(30), 'ifOutOctets_rate' => $oct(30), 'deleted' => 0],
+    ['port_id' => 108, 'device_id' => 1, 'ifIndex' => 14, 'ifName' => 'br0', 'ifType' => 'bridge', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(40), 'ifOutOctets_rate' => $oct(40), 'deleted' => 0],
+    ['port_id' => 109, 'device_id' => 1, 'ifIndex' => 15, 'ifName' => '1/1/9', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'down', 'ifInOctets_rate' => $oct(99), 'ifOutOctets_rate' => $oct(99), 'deleted' => 0],
+    // Device 2: Cisco IOS-XE Po1 (propVirtual LAG) with known ethernetCsmacd members Gi1/0/1 (60M) & Gi1/0/2 (40M)
+    ['port_id' => 201, 'device_id' => 2, 'ifIndex' => 1, 'ifName' => 'Gi1/0/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(60), 'ifOutOctets_rate' => $oct(60), 'deleted' => 0],
+    ['port_id' => 202, 'device_id' => 2, 'ifIndex' => 2, 'ifName' => 'Gi1/0/2', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(40), 'ifOutOctets_rate' => $oct(40), 'deleted' => 0],
+    ['port_id' => 203, 'device_id' => 2, 'ifIndex' => 3, 'ifName' => 'Po1', 'ifType' => 'propVirtual', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(100), 'ifOutOctets_rate' => $oct(100), 'deleted' => 0],
+    // Device 3: Switch with ieee8023adLag ae0 (80M) WITHOUT known ports_stack members + physical ge-0/0/1 (20M)
+    ['port_id' => 301, 'device_id' => 3, 'ifIndex' => 1, 'ifName' => 'ge-0/0/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(20), 'ifOutOctets_rate' => $oct(20), 'deleted' => 0],
+    ['port_id' => 302, 'device_id' => 3, 'ifIndex' => 2, 'ifName' => 'ae0', 'ifType' => 'ieee8023adLag', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(80), 'ifOutOctets_rate' => $oct(80), 'deleted' => 0],
+];
+$allIds10 = [1, 2, 3];
+for ($d = 4; $d <= 53; $d++) {
+    $allIds10[] = $d;
+    $portRows10[] = ['port_id' => $d * 100 + 1, 'device_id' => $d, 'ifIndex' => 1, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOperStatus' => 'up', 'ifInOctets_rate' => $oct(10), 'ifOutOctets_rate' => $oct(10), 'deleted' => 0];
+}
+DB::table('ports')->insert($portRows10);
+DB::table('ports_stack')->insert([
+    ['device_id' => 1, 'high_port_id' => 101, 'low_port_id' => 103, 'ifStackStatus' => 'active'],
+    ['device_id' => 1, 'high_port_id' => 102, 'low_port_id' => 103, 'ifStackStatus' => 'active'],
+    ['device_id' => 2, 'high_port_id' => 201, 'low_port_id' => 203, 'ifStackStatus' => 'active'],
+    ['device_id' => 2, 'high_port_id' => 202, 'low_port_id' => 203, 'ifStackStatus' => 'active'],
+]);
+
+$hasFetchSnmp = method_exists(ExporterHealthService::class, 'fetchDeviceSnmpBps');
+DB::$rawQueryCount = 0;
+$snmpMap10 = $hasFetchSnmp ? ExporterHealthService::fetchDeviceSnmpBps($allIds10) : [];
+$queries10 = DB::$rawQueryCount;
+
+$check($hasFetchSnmp, 'Point 10: ExporterHealthService::fetchDeviceSnmpBps() exists');
+$check(abs(($snmpMap10[1] ?? -1.0) - 200_000_000.0) < 1.0, 'Point 10: Device 1 excludes known-member ieee8023adLag and non-physical ports (expected 200 Mbps, got '.(($snmpMap10[1] ?? 0) / 1e6).' Mbps)');
+$check(abs(($snmpMap10[2] ?? -1.0) - 100_000_000.0) < 1.0, 'Point 10: Device 2 excludes Cisco Po1 propVirtual LAG with known ethernetCsmacd members (expected 100 Mbps, got '.(($snmpMap10[2] ?? 0) / 1e6).' Mbps)');
+$check(abs(($snmpMap10[3] ?? -1.0) - 100_000_000.0) < 1.0, 'Point 10: Device 3 keeps ieee8023adLag without known ports_stack members (expected 100 Mbps, got '.(($snmpMap10[3] ?? 0) / 1e6).' Mbps)');
+$check($hasFetchSnmp && $queries10 > 0 && $queries10 <= 4, "Point 10: 53 devices computed in a small fixed number of SQL queries (got {$queries10} queries)");
 
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
