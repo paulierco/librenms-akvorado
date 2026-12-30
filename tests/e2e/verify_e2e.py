@@ -1679,8 +1679,8 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     vis_ov = visible_html_text(body_ov)
     if st_ov != 200 or "Automatic Double-Counting Detection" not in vis_ov or "Page 1 of 3" not in vis_ov:
         raise CheckFailure(f"Double Counting Overview page failed (HTTP {st_ov}; expected 'Page 1 of 3')")
-    if '<option value="selected">Selected rows (0)</option>' not in body_ov or "<option" in body_ov and re.search(r"<option[^>]*>.*?<span", body_ov, re.IGNORECASE | re.DOTALL):
-        raise CheckFailure("Point 9: Double Counting Overview <option value=\"selected\"> must not contain <span>")
+    if '<option value="selected">Selected rows (0)</option>' not in body_ov or re.search(r"<option\b[^>]*>(?:(?!</option>).)*<span\b", body_ov, re.IGNORECASE | re.DOTALL):
+        raise CheckFailure('Point 9: Double Counting Overview <option value="selected"> must not contain <span>')
     st_ov2, body_ov2, _ = admin_sess.get("/plugin/akvorado/double-counting?page=2")
     if st_ov2 != 200 or "Page 2 of 3" not in visible_html_text(body_ov2):
         raise CheckFailure(f"Double Counting Overview page 2 failed (HTTP {st_ov2})")
