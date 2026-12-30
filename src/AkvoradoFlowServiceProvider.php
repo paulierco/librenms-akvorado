@@ -13,6 +13,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\AkvoradoFlow\Console\CheckExporterHealthCommand;
+use LibreNMS\Plugins\AkvoradoFlow\Console\DetectDoubleCountingCommand;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoDependenciesMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoFirewallMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoGlobalMenu;
@@ -111,8 +112,33 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             }
         }
 
-        if ($this->app->runningInConsole() && class_exists(CheckExporterHealthCommand::class)) {
-            $this->commands([CheckExporterHealthCommand::class]);
+        if ($this->app->runningInConsole()) {
+            $commands = [];
+            if (class_exists(CheckExporterHealthCommand::class)) {
+                $commands[] = CheckExporterHealthCommand::class;
+            }
+            if (class_exists(DetectDoubleCountingCommand::class)) {
+                $commands[] = DetectDoubleCountingCommand::class;
+            }
+            if ($commands !== []) {
+                $this->commands($commands);
+            }
+
+            // Hook into LibreNMS's own Laravel scheduler (`artisan schedule:run`) so no extra
+            // cron entry is needed. When automatic detection is OFF, the `when()` guard skips
+            // execution with zero Akvorado queries.
+            if (class_exists(\Illuminate\Console\Scheduling\Schedule::class) && class_exists(DetectDoubleCountingCommand::class)) {
+                $this->callAfterResolving(\Illuminate\Console\Scheduling\Schedule::class, static function (\Illuminate\Console\Scheduling\Schedule $schedule): void {
+                    $event = $schedule->command('akvorado:detect-double-counting')
+                        ->hourlyAt(23)
+                        ->withoutOverlapping(60)
+                        ->when(static fn (): bool => PluginSettings::isAutoDetectActive());
+
+                    if (PluginSettings::cacheSupportsOnOneServer()) {
+                        $event->onOneServer();
+                    }
+                });
+            }
         }
 
         // Native LibreNMS Plugin Admin settings page (Overview -> Plugins -> Plugin Admin -> Settings).

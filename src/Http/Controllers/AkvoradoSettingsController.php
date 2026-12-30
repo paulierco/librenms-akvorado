@@ -64,6 +64,9 @@ final class AkvoradoSettingsController
                     'akvorado-flow.custom_port_names' => (string) ($sanitized['custom_port_names'] ?? ''),
                     'akvorado-flow.community_port_names' => (bool) ($sanitized['community_port_names'] ?? false),
                     'akvorado-flow.exporter_record_modes' => (string) ($sanitized['exporter_record_modes'] ?? '{}'),
+                    'akvorado-flow.auto_detect_double_counting' => (bool) ($sanitized['auto_detect_double_counting'] ?? false),
+                    'akvorado-flow.auto_detect_limit_per_run' => (int) ($sanitized['auto_detect_limit_per_run'] ?? 100),
+                    'akvorado-flow.auto_exporter_record_modes' => (string) ($sanitized['auto_exporter_record_modes'] ?? '{}'),
                     'akvorado-flow.mcp_enabled' => (bool) ($sanitized['mcp_enabled'] ?? false),
                 ]);
                 PortNameResolver::resetCache();
@@ -272,10 +275,10 @@ final class AkvoradoSettingsController
             return $this->portNameResponse($request, false, 'A valid LibreNMS device ID is required.', 422);
         }
         $rawMode = is_scalar($request->input('record_mode')) ? strtolower(trim((string) $request->input('record_mode'))) : '';
-        if (! RecordMode::isValid($rawMode)) {
-            return $this->portNameResponse($request, false, 'Traffic records mode must be "all", "leaving", or "entering".', 422);
+        if (! RecordMode::isValidSelection($rawMode)) {
+            return $this->portNameResponse($request, false, 'Traffic records mode must be "auto", "all", "leaving", or "entering".', 422);
         }
-        $mode = RecordMode::normalize($rawMode);
+        $mode = RecordMode::normalizeSelection($rawMode);
 
         try {
             PluginSettings::withSettingsLock(static function () use ($plugins, $deviceId, $mode): void {
@@ -328,6 +331,9 @@ final class AkvoradoSettingsController
                     'akvorado-flow.custom_port_names' => '',
                     'akvorado-flow.community_port_names' => false,
                     'akvorado-flow.exporter_record_modes' => '{}',
+                    'akvorado-flow.auto_detect_double_counting' => function_exists('env') ? (bool) env('AKVORADO_FLOW_AUTO_DETECT_DOUBLE_COUNTING', false) : false,
+                    'akvorado-flow.auto_detect_limit_per_run' => function_exists('env') ? max(1, min(500, (int) env('AKVORADO_FLOW_AUTO_DETECT_LIMIT_PER_RUN', 100))) : 100,
+                    'akvorado-flow.auto_exporter_record_modes' => '{}',
                     'akvorado-flow.mcp_enabled' => function_exists('env') ? (bool) env('AKVORADO_FLOW_MCP_ENABLED', false) : false,
                 ]);
                 PortNameResolver::resetCache();

@@ -4,7 +4,7 @@
 #
 # Modes:
 #   prepare-repo           Copy mounted /src/plugin-pr into a local git VCS repo
-#                          containing tag v0.37.0 (from git history) and tag v0.39.1
+#                          containing tag v0.39.1 (from git history) and tag v0.40.0
 #                          (exact PR working tree) and register it in Composer.
 #   install <version>      Run `./lnms plugin:add community/librenms-akvorado <version>`
 #                          plus Laravel cache clears (exact documented procedure).
@@ -24,9 +24,9 @@ case "$MODE" in
     git config user.email "e2e-ci@example.net"
     git config user.name "E2E CI"
     git config --global --add safe.directory "$VCS_DIR"
-    # Ensure tag v0.37.0 exists for upgrade test A4 #10
-    if ! git rev-parse -q --verify "refs/tags/v0.37.0" >/dev/null 2>&1; then
-      echo "ERROR: git tag v0.37.0 is missing (checkout must use fetch-depth: 0)." >&2
+    # Ensure tag v0.39.1 exists for upgrade test (saved modes stay and count as manual)
+    if ! git rev-parse -q --verify "refs/tags/v0.39.1" >/dev/null 2>&1; then
+      echo "ERROR: git tag v0.39.1 is missing (checkout must use fetch-depth: 0)." >&2
       exit 1
     fi
     # Commit any uncommitted PR working-tree files so Composer VCS sees exact PR code
@@ -34,11 +34,11 @@ case "$MODE" in
       git add -A
       git commit -q -m "E2E snapshot of PR working tree"
     fi
-    git tag -f v0.39.1 HEAD
+    git tag -f v0.40.0 HEAD
 
     cd /opt/librenms
     composer config --global repositories.akvorado-flow vcs "$VCS_DIR"
-    echo "Prepared local Composer VCS repository at $VCS_DIR (tags: v0.37.0, v0.39.1)"
+    echo "Prepared local Composer VCS repository at $VCS_DIR (tags: v0.39.1, v0.40.0)"
     ;;
 
   install)

@@ -64,9 +64,17 @@ return [
     'custom_port_names' => (string) env('AKVORADO_FLOW_CUSTOM_PORT_NAMES', ''),
     // Opt-in bundled Wikipedia community port names (CC BY-SA 4.0). Off by default.
     'community_port_names' => (bool) env('AKVORADO_FLOW_COMMUNITY_PORT_NAMES', false),
-    // Per-exporter "Traffic records to count" overrides keyed by LibreNMS device ID:
-    // {"42":"leaving","43":"entering"} (unset or "all" counts all records).
+    // Per-exporter "Traffic records to count" manual overrides keyed by LibreNMS device ID:
+    // {"42":"leaving","43":"entering","44":"all"} (absent device ID = Automatic).
     'exporter_record_modes' => (string) env('AKVORADO_FLOW_EXPORTER_RECORD_MODES', '{}'),
+    // Opt-in automatic double-counting detection for large fleets (default OFF).
+    // When off, no scheduled queries run and automatic results are inactive (but kept stored).
+    'auto_detect_double_counting' => (bool) env('AKVORADO_FLOW_AUTO_DETECT_DOUBLE_COUNTING', false),
+    // Maximum number of exporters checked in detail per hourly run (1-500, default 100).
+    'auto_detect_limit_per_run' => max(1, min(500, (int) env('AKVORADO_FLOW_AUTO_DETECT_LIMIT_PER_RUN', 100))),
+    // Compact map of active automatic non-default modes ({"42":"leaving"}) maintained by the
+    // scheduled detector. Written once per run; detailed measurements live in devices_attribs.
+    'auto_exporter_record_modes' => (string) env('AKVORADO_FLOW_AUTO_EXPORTER_RECORD_MODES', '{}'),
     // Built-in, read-only MCP server (POST /api/v1/akvorado/mcp). Off by default.
     'mcp_enabled' => (bool) env('AKVORADO_FLOW_MCP_ENABLED', false),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection

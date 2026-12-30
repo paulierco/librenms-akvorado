@@ -99,7 +99,7 @@ jobs:
   e2e:
     name: E2E (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -121,7 +121,7 @@ jobs:
             mariadb_tag: '12.3.4'
             redis_tag: '7.2.17-alpine'
     steps:
-      - name: Checkout repository (full history for v0.37.0 upgrade check)
+      - name: Checkout repository (full history for v0.39.1 upgrade check)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0

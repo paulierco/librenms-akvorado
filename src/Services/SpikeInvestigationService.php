@@ -540,7 +540,7 @@ final class SpikeInvestigationService
             ],
             'ipDevices' => $ipDevices,
             'recordMode' => $recordMode,
-            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
             'outUnavailableReason' => $portScope['outUnavailableReason'],
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',

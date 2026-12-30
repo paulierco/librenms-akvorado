@@ -336,7 +336,7 @@ final class LanPortInvestigationService
             'ipDevices' => $ipDevices,
             'diagnosis' => $diagnosis,
             'recordMode' => $recordMode,
-            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
             'outUnavailableReason' => $portScope['outUnavailableReason'],
         ];

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Real HTTP end-to-end verification suite for LibreNMS Akvorado (v0.39.1).
+Real HTTP end-to-end verification suite for LibreNMS Akvorado (v0.40.0).
 
-Executes A2 pre-check and A4 checks #1-#10 strictly through real HTTP requests
-against the running Akvorado Console API and LibreNMS web/REST/MCP endpoints.
+Executes A2 pre-check, A4 checks #1-#10, steady-traffic ±2% verification,
+and 120-exporter automatic double-counting E2E checks strictly through real
+HTTP requests and Artisan commands against running Akvorado + LibreNMS.
 Failed checks are NEVER retried.
 """
 
@@ -26,6 +27,7 @@ from typing import Any
 
 
 TOLERANCE_PCT = 0.5
+STEADY_TOLERANCE_PCT = 2.0
 ZERO_METRIC_RE = re.compile(
     r"(?<![0-9.])0(?:\.0+)?\s*(?:[KMGTP]?bps|pps|fps|B|KB|MB|GB|TB)\b",
     re.IGNORECASE,
@@ -61,7 +63,7 @@ class LibreNmsHttpSession:
             url,
             headers={
                 "Accept": "text/html,application/xhtml+xml,application/json",
-                "User-Agent": "librenms-akvorado-e2e/0.39.1",
+                "User-Agent": "librenms-akvorado-e2e/0.40.0",
             },
         )
         t0 = time.monotonic()
@@ -667,6 +669,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     s1 = seed["devices"]["S1"]
     s2 = seed["devices"]["S2"]
     s3 = seed["devices"]["S3"]
+    s4 = seed["devices"]["S4"]
     admin_token = seed["users"]["admin"]["token"]
     restricted_token = seed["users"]["restricted"]["token"]
 
@@ -705,12 +708,12 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     admin_sess.login("e2e-admin", args.admin_password)
 
     # -------------------------------------------------------------------------
-    # A4 #10: Confirm settings saved in v0.37.0 survived upgrade to PR version
+    # A4 #10: Confirm settings saved in v0.39.1 survived upgrade to v0.40.0
     # -------------------------------------------------------------------------
     st_set, body_set, _ = admin_sess.get("/plugin/settings/akvorado-flow")
     if st_set != 200 or "UpgradePreservedSvc" not in body_set or "http://akvorado-console:8080" not in body_set:
-        record("A4 #10 Upgrade settings preserved", False, f"HTTP {st_set}; settings missing expected v0.37.0 values")
-    record("A4 #10 Upgrade settings preserved", True, "Settings saved under v0.37.0 (URL, exporter map, record modes, UpgradePreservedSvc) remain active after upgrade")
+        record("A4 #10 Upgrade settings preserved", False, f"HTTP {st_set}; settings missing expected v0.39.1 values")
+    record("A4 #10 Upgrade settings preserved", True, "Settings saved under v0.39.1 (URL, exporter map, manual record modes, UpgradePreservedSvc) remain active after upgrade to v0.40.0")
 
     # -------------------------------------------------------------------------
     # A4 #1: All 8 pages open HTTP 200 with zero PHP errors/warnings in logs
@@ -912,6 +915,57 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     record("A4 #4 Double-counting check", True, "S2 recommends 'Leaving only'; S1 reports 'double counting was not detected'")
 
     # -------------------------------------------------------------------------
+    # v0.40.0 STEADY TRAFFIC: S4 (192.0.2.14) runs unbroken before, during, and
+    # after the measured hour right up to now. Double-counting check, Exporters,
+    # Exporter Health, and Top talkers must all be within ±2.0% of the sent rate.
+    # -------------------------------------------------------------------------
+    steady_info = manifest.get("steady_s4") or {}
+    s4_expected_l2_bps = float(steady_info.get("l2_bps_total", 60_000_000.0))
+    s4_expected_l3_bps = float(steady_info.get("l3_bps_total", 60_000_000.0 * 1462.0 / 1500.0))
+    steady_failures: list[str] = []
+
+    def check_steady(label: str, actual_bps: float, expected_bps: float) -> float:
+        diff_pct = ((actual_bps - expected_bps) / expected_bps) * 100.0 if expected_bps > 0 else 0.0
+        ok = abs(diff_pct) <= STEADY_TOLERANCE_PCT
+        page_accuracy.append({
+            "page": f"STEADY {label}",
+            "expected_bps": round(expected_bps, 1),
+            "shown_bps": round(actual_bps, 1),
+            "diff_pct": round(diff_pct, 2),
+            "ok": ok,
+        })
+        status_str = "PASS" if ok else "FAIL"
+        print(
+            f"{status_str} STEADY {label}: shown={actual_bps/1e6:.2f} Mbps vs sent={expected_bps/1e6:.2f} Mbps ({diff_pct:+.2f}%, limit ±{STEADY_TOLERANCE_PCT}%)",
+            flush=True,
+        )
+        if not ok:
+            steady_failures.append(
+                f"{label}: shown={actual_bps/1e6:.2f} Mbps vs sent={expected_bps/1e6:.2f} Mbps ({diff_pct:+.2f}% > ±{STEADY_TOLERANCE_PCT}%)"
+            )
+        return diff_pct
+
+    st_dc4, body_dc4, _ = admin_sess.get(f"/device/{s4['device_id']}/akvorado?section=diagnostics&check_double_counting=1")
+    if st_dc4 != 200 or "double counting was not detected" not in visible_html_text(body_dc4).lower():
+        steady_failures.append(f"Double-counting check S4 returned HTTP {st_dc4} or unexpected verdict")
+    else:
+        dc4_whole_l2 = extract_table_cell_bps(body_dc4, "Whole switch", 2)
+        check_steady("Double-counting check (S4 Whole switch L2, 12 pts)", dc4_whole_l2, s4_expected_l2_bps)
+
+    exporters_s4_bps = extract_table_cell_bps(page_bodies["Exporters"], "s4-steady.example.net", 6, "table")
+    check_steady("Exporters (S4 60m, 5 pts)", exporters_s4_bps, s4_expected_l3_bps)
+
+    health_s4_bps = extract_table_cell_bps(page_bodies["Exporter Health"], "s4-steady.example.net", 4, "akv-hlth-table")
+    check_steady("Exporter Health (S4 60m, 60 pts)", health_s4_bps, s4_expected_l3_bps)
+
+    tt_s4_bps = extract_global_row_bps(page_bodies["Top talkers"], "s4-steady.example.net")
+    check_steady("Top talkers (S4 60m, 60 pts)", tt_s4_bps, s4_expected_l3_bps)
+
+    if steady_failures:
+        record("v0.40.0 STEADY TRAFFIC (±2%)", False, " | ".join(steady_failures))
+    record("v0.40.0 STEADY TRAFFIC (±2%)", True, "Double-counting check, Exporters, Exporter Health, and Top talkers all within ±2.0% of steady sent rate")
+
+    # -------------------------------------------------------------------------
     # Points 16 & 17: Real-system S2 double-counting check with two busy chassis
     # links without flow records (once with "VFL" in ifDescr, once without),
     # plus a busy normal port without sFlow that must stay visible in the list.
@@ -1096,7 +1150,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         {
             "protocolVersion": "2025-11-25",
             "capabilities": {},
-            "clientInfo": {"name": "e2e-test", "version": "0.39.1"},
+            "clientInfo": {"name": "e2e-test", "version": "0.40.0"},
         },
         protocol_version="2025-11-25",
     )
@@ -1198,7 +1252,18 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     s1_sess = LibreNmsHttpSession(args.librenms_url)
     s1_sess.login("e2e-s1only", args.restricted_password)
 
-    forbidden_tokens = ("s2-double.example.net", "s3-lag.example.net", "192.0.2.12", "192.0.2.13")
+    forbidden_tokens = ("s2-double.example.net", "s3-lag.example.net", "s4-steady.example.net", "192.0.2.12", "192.0.2.13", "192.0.2.14")
+
+    # Non-administrator MUST receive HTTP 403 on Double Counting Overview & bulk endpoint
+    st_dc_na, _, _ = s1_sess.get("/plugin/akvorado/double-counting")
+    if st_dc_na != 403:
+        record("v0.40.0 Non-admin Double Counting Overview 403", False, f"Expected HTTP 403, got {st_dc_na}")
+    st_dc_bulk_na, _, _ = s1_sess.post_form(
+        "/plugin/akvorado/double-counting/bulk",
+        {"action": "set_auto", "scope": "selected", "device_ids[]": str(s1["device_id"])},
+    )
+    if st_dc_bulk_na != 403:
+        record("v0.40.0 Non-admin Double Counting bulk 403", False, f"Expected HTTP 403, got {st_dc_bulk_na}")
 
     st_ok1, body_ok1, _ = s1_sess.get(f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
     if st_ok1 != 200 or "s1-ingress.example.net" not in visible_html_text(body_ok1):
@@ -1386,9 +1451,188 @@ def run_stopped_phase(args: argparse.Namespace) -> dict[str, Any]:
     return {"timings": timings}
 
 
+def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
+    """
+    Real-system 120-exporter (> 2 groups of 50) automatic double-counting verification:
+      - Verifies scheduler registration (`artisan schedule:list`)
+      - Verifies `--dry-run` works while setting is OFF (saves nothing, notes 2nd check)
+      - Verifies normal command with setting OFF does nothing
+      - Runs 3 hourly passes with `--now` (no weakened rules!) over 120 exporters covering:
+          busy double records (#001..#027), manual "all" (#028), safety revert (#029),
+          VFL chassis links (#030), entering only (#031..#070), leaving only (#071..#090),
+          silent (#091..#110), quiet 24h double records (#111..#118),
+          ultra-quiet same-model (#119), ultra-quiet empty hardware (#120)
+      - Verifies every single one of the 120 exporters has the exact right final mode & source
+      - Verifies Eventlog entries, Device page "(detected automatically)" badge,
+        Admin Overview page (0 queries, KPIs, pagination, bulk actions), non-admin 403,
+        and Akvorado stopped mid-run produces ZERO mode changes.
+    """
+    base_ts = int(args.fleet_base_ts) if args.fleet_base_ts > 0 else (int(time.time()) // 300) * 300
+    log_path = verify_librenms_log_active(args.compose_file, args.project)
+    log_offset = read_librenms_log_size(args.compose_file, args.project, log_path)
+
+    def run_lnms(cmd_args: list[str]) -> str:
+        return docker_exec(args.compose_file, args.project, "librenms", cmd_args)
+
+    # 1. Verify command registered with LibreNMS's own Laravel scheduler
+    sched_out = run_lnms(["php", "/opt/librenms/artisan", "schedule:list"])
+    if "akvorado:detect-double-counting" not in sched_out:
+        raise CheckFailure(f"akvorado:detect-double-counting missing from `artisan schedule:list`: {sched_out[:400]}")
+    print("PASS v0.40.0 Scheduler registration: akvorado:detect-double-counting present in `artisan schedule:list`", flush=True)
+
+    # 2. Setting OFF: --dry-run works & saves nothing; normal command skips with 0 queries
+    dry_out = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", "--dry-run", "--pause-ms=0"])
+    if "second confirming check at least 1 hour later" not in dry_out:
+        raise CheckFailure(f"--dry-run while OFF missing second-check note: {dry_out[:400]}")
+    off_out = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", "--pause-ms=0"])
+    if "is off" not in off_out.lower():
+        raise CheckFailure(f"Normal command while OFF did not skip cleanly: {off_out[:400]}")
+    print("PASS v0.40.0 Setting OFF: --dry-run previews without saving; normal run skips cleanly", flush=True)
+
+    # 3. Seed 120 fleet exporters in LibreNMS (enables auto-detection & sets fleet-028 manual "all")
+    seed_fleet_out = run_lnms(["php", "/src/e2e/seed_librenms.php", "seed-auto-fleet"])
+    seed_fleet_data = json.loads(seed_fleet_out)
+    if int(seed_fleet_data.get("count", 0)) != 120:
+        raise CheckFailure(f"Expected 120 seeded fleet devices, got {seed_fleet_data.get('count')}")
+
+    # 4. Run 3 hourly passes using --now (preserving exact 1-hour 2-check confirmation rule)
+    t1 = base_ts - 7200
+    t2 = base_ts - 3600
+    t3 = base_ts
+
+    out1 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t1}", "--limit=100", "--pause-ms=0", "--json"])
+    r1 = json.loads(out1)
+    if int(r1.get("scanGroupsTotal", 0)) < 3 or int(r1.get("scanGroupsDone", 0)) < 3:
+        raise CheckFailure(f"Expected >= 3 groups of <= 50 for 120+ exporters, got {r1.get('scanGroupsDone')}/{r1.get('scanGroupsTotal')}")
+    if r1.get("changes"):
+        raise CheckFailure(f"Pass 1 (1st check) must apply 0 changes, got {len(r1['changes'])}")
+    print(f"PASS v0.40.0 Fleet Pass 1 (t-2h): groups={r1['scanGroupsDone']}/{r1['scanGroupsTotal']}, checked={r1['detailedChecked']}, changes=0", flush=True)
+
+    out2 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t2}", "--limit=100", "--pause-ms=0", "--json"])
+    r2 = json.loads(out2)
+    print(f"PASS v0.40.0 Fleet Pass 2 (t-1h): groups={r2['scanGroupsDone']}/{r2['scanGroupsTotal']}, checked={r2['detailedChecked']}, changes={len(r2.get('changes', []))}", flush=True)
+
+    out3 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t3}", "--limit=100", "--pause-ms=0", "--json"])
+    r3 = json.loads(out3)
+    print(f"PASS v0.40.0 Fleet Pass 3 (t0):   groups={r3['scanGroupsDone']}/{r3['scanGroupsTotal']}, checked={r3['detailedChecked']}, changes={len(r3.get('changes', []))}, safety_reverts={r3.get('safetyReverts', 0)}", flush=True)
+
+    # 5. Inspect EVERY SINGLE ONE of the 120 fleet exporters
+    insp = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+    fleet = insp.get("fleet") or {}
+    if len(fleet) != 120:
+        raise CheckFailure(f"Expected 120 fleet entries in inspect-auto-fleet, got {len(fleet)}")
+
+    mismatches: list[str] = []
+    for i in range(1, 121):
+        host = f"fleet-{i:03d}.example.net"
+        st = fleet.get(host)
+        if not isinstance(st, dict):
+            mismatches.append(f"{host}: missing")
+            continue
+        eff = st.get("effective")
+        src = st.get("source")
+        if 1 <= i <= 27:
+            if eff != "leaving" or src != "measured":
+                mismatches.append(f"{host} (busy double): expected leaving/measured, got {eff}/{src} ({st.get('reason')})")
+        elif i == 28:
+            if eff != "all" or st.get("manual") != "all" or src != "manual":
+                mismatches.append(f"{host} (manual all): expected all/manual, got {eff}/{src}")
+        elif i == 29:
+            if eff != "all" or st.get("auto") is not None:
+                mismatches.append(f"{host} (safety revert): expected all/reverted, got {eff}/auto={st.get('auto')} ({st.get('reason')})")
+        elif i == 30:
+            if eff != "leaving" or src != "measured":
+                mismatches.append(f"{host} (VFL chassis links): expected leaving/measured, got {eff}/{src} ({st.get('reason')})")
+        elif 31 <= i <= 70:
+            if eff != "all":
+                mismatches.append(f"{host} (entering only): MUST stay all, got {eff}/{src}")
+        elif 71 <= i <= 90:
+            if eff != "all":
+                mismatches.append(f"{host} (leaving only): MUST stay all, got {eff}/{src}")
+        elif 91 <= i <= 110:
+            if eff != "all" or st.get("scan_class") != "no_data":
+                mismatches.append(f"{host} (silent): expected all/no_data, got {eff}/{st.get('scan_class')}")
+        elif 111 <= i <= 118:
+            if eff != "leaving" or src != "measured" or int(st.get("window_minutes") or 0) != 1440:
+                mismatches.append(f"{host} (quiet 24h double): expected leaving/measured/1440m, got {eff}/{src}/{st.get('window_minutes')}m ({st.get('reason')})")
+        elif i == 119:
+            if eff != "leaving" or src != "same_model":
+                mismatches.append(f"{host} (ultra-quiet same_model): expected leaving/same_model, got {eff}/{src} ({st.get('reason')})")
+        elif i == 120:
+            if eff != "all" or st.get("status") != "unclear":
+                mismatches.append(f"{host} (ultra-quiet empty hw): expected all/unclear, got {eff}/{st.get('status')} ({st.get('reason')})")
+
+    if mismatches:
+        raise CheckFailure(f"{len(mismatches)} of 120 fleet exporters had unexpected mode/source: " + " | ".join(mismatches[:12]))
+    if int(r3.get("safetyReverts", 0)) < 1:
+        raise CheckFailure(f"Expected >= 1 safety revert on Pass 3 (fleet-029), got {r3.get('safetyReverts')}")
+    if int(insp.get("eventlog_count", 0)) < 37:
+        raise CheckFailure(f"Expected >= 37 LibreNMS eventlog entries for mode changes/revert, got {insp.get('eventlog_count')}")
+    print(f"PASS v0.40.0 All 120 fleet exporters reached exact expected modes (37 automatic incl. 8x 24h quiet + VFL + same_model; fleet-028 manual all preserved; fleet-029 safety reverted; 40 entering-only stayed all; eventlog={insp['eventlog_count']})", flush=True)
+
+    # 6. Verify Device page badge + Admin Overview page (KPIs, pagination, bulk actions) + non-admin 403
+    admin_sess = LibreNmsHttpSession(args.librenms_url)
+    admin_sess.login("e2e-admin", args.admin_password)
+
+    f1_id = fleet["fleet-001.example.net"]["device_id"]
+    st_f1, body_f1, _ = admin_sess.get(f"/device/{f1_id}/akvorado?period=60")
+    if st_f1 != 200 or "Counting traffic leaving the switch (detected automatically)" not in visible_html_text(body_f1):
+        raise CheckFailure(f"fleet-001 device page missing 'Counting traffic leaving the switch (detected automatically)' (HTTP {st_f1})")
+    print("PASS v0.40.0 Device page badge: 'Counting traffic leaving the switch (detected automatically)'", flush=True)
+
+    st_ov, body_ov, _ = admin_sess.get("/plugin/akvorado/double-counting")
+    vis_ov = visible_html_text(body_ov)
+    if st_ov != 200 or "Automatic Double-Counting Detection" not in vis_ov or "Page 1 of 3" not in vis_ov:
+        raise CheckFailure(f"Double Counting Overview page failed (HTTP {st_ov}; expected 'Page 1 of 3')")
+    st_ov2, body_ov2, _ = admin_sess.get("/plugin/akvorado/double-counting?page=2")
+    if st_ov2 != 200 or "Page 2 of 3" not in visible_html_text(body_ov2):
+        raise CheckFailure(f"Double Counting Overview page 2 failed (HTTP {st_ov2})")
+    st_ov3, body_ov3, _ = admin_sess.get("/plugin/akvorado/double-counting?bucket=automatic")
+    vis_ov3 = visible_html_text(body_ov3)
+    if st_ov3 != 200 or "Measured" not in vis_ov3 or "Same model" not in vis_ov3:
+        raise CheckFailure(f"Double Counting Overview bucket=automatic missing Measured / Same model (HTTP {st_ov3})")
+
+    # Bulk action: set fleet-001 to manual "all", verify, then restore to Automatic
+    st_b1, _, _ = admin_sess.post_form(
+        "/plugin/akvorado/double-counting/bulk",
+        {"action": "set_all", "scope": "selected", "device_ids[]": str(f1_id)},
+    )
+    if st_b1 not in (200, 302):
+        raise CheckFailure(f"Bulk set_all returned HTTP {st_b1}")
+    insp_b1 = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+    if insp_b1["fleet"]["fleet-001.example.net"]["effective"] != "all" or insp_b1["fleet"]["fleet-001.example.net"]["manual"] != "all":
+        raise CheckFailure(f"Bulk set_all did not set fleet-001 to manual all: {insp_b1['fleet']['fleet-001.example.net']}")
+
+    st_b2, _, _ = admin_sess.post_form(
+        "/plugin/akvorado/double-counting/bulk",
+        {"action": "set_auto", "scope": "selected", "device_ids[]": str(f1_id)},
+    )
+    if st_b2 not in (200, 302):
+        raise CheckFailure(f"Bulk set_auto returned HTTP {st_b2}")
+    print("PASS v0.40.0 Admin Overview page (KPIs, 3-page pagination, filters, bulk actions)", flush=True)
+
+    # 7. Akvorado stopped during a run -> ZERO mode changes!
+    insp_before_outage = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+    subprocess.run(["docker", "compose", "-f", args.compose_file, "-p", args.project, "stop", "akvorado-console"], check=True)
+    try:
+        out_err = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={base_ts + 3600}", "--limit=100", "--pause-ms=0", "--json"])
+        r_err = json.loads(out_err)
+        if r_err.get("changes"):
+            raise CheckFailure(f"Akvorado outage run must produce 0 mode changes, got {r_err['changes']}")
+        insp_after_outage = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+        if insp_after_outage["auto_count"] != insp_before_outage["auto_count"]:
+            raise CheckFailure(f"Akvorado outage altered auto_count ({insp_before_outage['auto_count']} -> {insp_after_outage['auto_count']})")
+        print("PASS v0.40.0 Akvorado outage mid-run: stopped cleanly with ZERO mode changes", flush=True)
+    finally:
+        subprocess.run(["docker", "compose", "-f", args.compose_file, "-p", args.project, "start", "akvorado-console"], check=True)
+
+    assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_path, log_offset), "auto-fleet")
+    return {"ok": True, "fleet_checked": 120, "auto_count": insp["auto_count"], "eventlog_count": insp["eventlog_count"]}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run real HTTP E2E assertions against LibreNMS + Akvorado")
-    parser.add_argument("--phase", choices=["main", "akvorado-stopped"], required=True)
+    parser.add_argument("--phase", choices=["main", "auto-fleet", "akvorado-stopped"], required=True)
     parser.add_argument("--librenms-url", required=True)
     parser.add_argument("--akvorado-url", required=True)
     parser.add_argument("--manifest", required=True)
@@ -1397,12 +1641,15 @@ def main() -> int:
     parser.add_argument("--restricted-password", required=True)
     parser.add_argument("--compose-file", required=True)
     parser.add_argument("--project", required=True)
+    parser.add_argument("--fleet-base-ts", type=int, default=0)
     parser.add_argument("--report-out", default="")
     args = parser.parse_args()
 
     try:
         if args.phase == "main":
             out = run_main_phase(args)
+        elif args.phase == "auto-fleet":
+            out = run_auto_fleet_phase(args)
         else:
             out = run_stopped_phase(args)
         if args.report_out:

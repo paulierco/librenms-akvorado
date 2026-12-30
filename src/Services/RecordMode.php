@@ -19,16 +19,25 @@ use InvalidArgumentException;
  */
 final class RecordMode
 {
+    public const AUTO = 'auto';
     public const ALL = 'all';
     public const LEAVING = 'leaving';
     public const ENTERING = 'entering';
 
-    /** @var list<string> */
+    /** @var list<string> Effective runtime counting modes. */
     public const VALUES = [self::ALL, self::LEAVING, self::ENTERING];
+
+    /** @var list<string> Per-exporter administrator selection choices. */
+    public const SELECTION_VALUES = [self::AUTO, self::ALL, self::LEAVING, self::ENTERING];
 
     public static function isValid(mixed $value): bool
     {
         return is_string($value) && in_array(strtolower(trim($value)), self::VALUES, true);
+    }
+
+    public static function isValidSelection(mixed $value): bool
+    {
+        return is_string($value) && in_array(strtolower(trim($value)), self::SELECTION_VALUES, true);
     }
 
     public static function normalize(mixed $value): string
@@ -41,7 +50,17 @@ final class RecordMode
         return in_array($clean, self::VALUES, true) ? $clean : self::ALL;
     }
 
-    /** @return array<string,string> */
+    public static function normalizeSelection(mixed $value): string
+    {
+        if (! is_string($value)) {
+            return self::AUTO;
+        }
+        $clean = strtolower(trim($value));
+
+        return in_array($clean, self::SELECTION_VALUES, true) ? $clean : self::AUTO;
+    }
+
+    /** @return array<string,string> Effective execution mode options. */
     public static function options(): array
     {
         return [
@@ -51,9 +70,21 @@ final class RecordMode
         ];
     }
 
+    /** @return array<string,string> Per-exporter selection choices (Automatic + manual overrides). */
+    public static function selectionOptions(): array
+    {
+        return [
+            self::AUTO => 'Automatic',
+            self::ALL => 'All records',
+            self::LEAVING => 'Leaving only',
+            self::ENTERING => 'Entering only',
+        ];
+    }
+
     public static function label(string $mode): string
     {
-        return match (self::normalize($mode)) {
+        return match (strtolower(trim($mode))) {
+            self::AUTO => 'Automatic',
             self::LEAVING => 'Leaving only',
             self::ENTERING => 'Entering only',
             default => 'All records',
@@ -61,13 +92,34 @@ final class RecordMode
     }
 
     /** Short badge text shown near totals when a non-default record mode is active. */
-    public static function countingLabel(string $mode): ?string
+    public static function countingLabel(string $mode, bool $detectedAutomatically = false): ?string
     {
-        return match (self::normalize($mode)) {
+        $base = match (self::normalize($mode)) {
             self::LEAVING => 'Counting traffic leaving the switch',
             self::ENTERING => 'Counting traffic entering the switch',
             default => null,
         };
+        if ($base === null) {
+            return null;
+        }
+
+        return $detectedAutomatically ? $base.' (detected automatically)' : $base;
+    }
+
+    /** Short badge text for a specific LibreNMS device, adding "(detected automatically)" when active from auto-detection. */
+    public static function countingLabelForDevice(
+        object|int|null $device,
+        ?string $mode = null,
+        ?string $rawOverride = null,
+        ?string $autoRawOverride = null
+    ): ?string {
+        $effective = $mode !== null ? self::normalize($mode) : self::forDevice($device, $rawOverride, $autoRawOverride);
+        if ($effective === self::ALL) {
+            return null;
+        }
+        $isAuto = self::isAutomaticForDevice($device, $rawOverride, $autoRawOverride);
+
+        return self::countingLabel($effective, $isAuto);
     }
 
     /** Fast-tooltip explanation for non-default counting modes. */
@@ -87,8 +139,9 @@ final class RecordMode
     }
 
     /**
-     * Parse a JSON object (or array) mapping LibreNMS device IDs to non-default record modes.
-     * Silently skips malformed entries (for runtime reads).
+     * Parse a JSON object (or array) mapping LibreNMS device IDs to manual record modes.
+     * Preserves explicit "all" entries so "All records" chosen by hand stays distinct from
+     * Automatic (no entry). Silently skips malformed entries for runtime reads.
      *
      * @return array<int,string>
      */
@@ -112,13 +165,10 @@ final class RecordMode
         $out = [];
         foreach ($decoded as $k => $v) {
             $id = filter_var($k, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-            if ($id === false || ! is_string($v)) {
+            if ($id === false || ! is_string($v) || ! self::isValid($v)) {
                 continue;
             }
-            $mode = self::normalize($v);
-            if ($mode !== self::ALL) {
-                $out[(int) $id] = $mode;
-            }
+            $out[(int) $id] = self::normalize($v);
         }
         ksort($out, SORT_NUMERIC);
 
@@ -126,7 +176,8 @@ final class RecordMode
     }
 
     /**
-     * Strict validator for Settings persistence. Throws InvalidArgumentException on bad JSON or values.
+     * Strict validator for Settings persistence. Preserves explicit "all", "leaving", and
+     * "entering" entries; throws InvalidArgumentException on bad JSON or values.
      *
      * @return array<int,string>
      */
@@ -154,18 +205,60 @@ final class RecordMode
             if (! self::isValid($v)) {
                 throw new InvalidArgumentException('Exporter record mode for device '.$k.' must be "all", "leaving", or "entering".');
             }
-            $mode = self::normalize($v);
-            if ($mode !== self::ALL) {
-                $out[(int) $id] = $mode;
-            }
+            $out[(int) $id] = self::normalize($v);
         }
         ksort($out, SORT_NUMERIC);
 
         return $out;
     }
 
-    /** @param array<int,string> $map */
+    /**
+     * Encode a manual per-device mode map, preserving explicit "all" entries and omitting
+     * "auto" or invalid keys.
+     *
+     * @param array<int,string> $map
+     */
     public static function encodeMap(array $map): string
+    {
+        $clean = [];
+        foreach ($map as $id => $mode) {
+            $devId = (int) $id;
+            if ($devId > 0 && self::isValid($mode)) {
+                $clean[(string) $devId] = self::normalize($mode);
+            }
+        }
+        if ($clean === []) {
+            return '{}';
+        }
+        ksort($clean, SORT_NUMERIC);
+
+        return json_encode($clean, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * Parse the compact automatic modes map (only non-default "leaving" / "entering" entries).
+     *
+     * @return array<int,string>
+     */
+    public static function parseAutoMap(mixed $raw): array
+    {
+        $parsed = self::parseMap($raw);
+        $out = [];
+        foreach ($parsed as $id => $mode) {
+            if ($mode !== self::ALL) {
+                $out[$id] = $mode;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Encode the compact automatic modes map (only non-default "leaving" / "entering" entries).
+     *
+     * @param array<int,string> $map
+     */
+    public static function encodeAutoMap(array $map): string
     {
         $clean = [];
         foreach ($map as $id => $mode) {
@@ -183,18 +276,22 @@ final class RecordMode
         return json_encode($clean, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
-    /** Update a single device's record mode inside a stored JSON map string. */
+    /**
+     * Update a single device's manual record selection inside a stored JSON map string.
+     * Choosing "all", "leaving", or "entering" stores it explicitly as a manual override;
+     * choosing "auto" removes the entry so the device returns to Automatic.
+     */
     public static function setModeInMap(string $currentRaw, int $deviceId, string $mode): string
     {
         if ($deviceId <= 0) {
             throw new InvalidArgumentException('Device ID must be a positive integer.');
         }
-        if (! self::isValid($mode)) {
-            throw new InvalidArgumentException('Traffic records mode must be "all", "leaving", or "entering".');
+        if (! self::isValidSelection($mode)) {
+            throw new InvalidArgumentException('Traffic records mode must be "auto", "all", "leaving", or "entering".');
         }
         $map = self::parseMap($currentRaw);
-        $norm = self::normalize($mode);
-        if ($norm === self::ALL) {
+        $norm = self::normalizeSelection($mode);
+        if ($norm === self::AUTO) {
             unset($map[$deviceId]);
         } else {
             $map[$deviceId] = $norm;
@@ -204,11 +301,11 @@ final class RecordMode
     }
 
     /**
-     * All non-default per-device record modes currently active in config.
+     * Manual per-device overrides currently stored (includes explicit manual "all").
      *
      * @return array<int,string>
      */
-    public static function allConfigured(?string $rawOverride = null): array
+    public static function manualModes(?string $rawOverride = null): array
     {
         if ($rawOverride !== null) {
             return self::parseMap($rawOverride);
@@ -223,8 +320,80 @@ final class RecordMode
         }
     }
 
-    /** Resolve the configured record mode for a LibreNMS device (object or integer ID). */
-    public static function forDevice(object|int|null $device, ?string $rawOverride = null): string
+    /**
+     * Active automatic per-device non-default modes. Returns [] whenever automatic
+     * detection is turned off (unless an explicit $rawOverride is supplied).
+     *
+     * @return array<int,string>
+     */
+    public static function autoModes(?string $rawOverride = null, ?bool $enabledOverride = null): array
+    {
+        $enabled = $enabledOverride;
+        if ($enabled === null) {
+            if ($rawOverride !== null) {
+                $enabled = true;
+            } elseif (class_exists(PluginSettings::class)) {
+                $enabled = PluginSettings::isAutoDetectEnabled();
+            } elseif (function_exists('config')) {
+                try {
+                    $enabled = (bool) config('akvorado-flow.auto_detect_double_counting', false);
+                } catch (\Throwable) {
+                    $enabled = false;
+                }
+            } else {
+                $enabled = false;
+            }
+        }
+        if (! $enabled) {
+            return [];
+        }
+        if ($rawOverride !== null) {
+            return self::parseAutoMap($rawOverride);
+        }
+        if (! function_exists('config')) {
+            return [];
+        }
+        try {
+            return self::parseAutoMap(config('akvorado-flow.auto_exporter_record_modes', '{}'));
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Effective non-default per-device record modes currently active (manual overrides
+     * automatic, and manual "all" suppresses any automatic non-default mode).
+     *
+     * @return array<int,string>
+     */
+    public static function allConfigured(?string $rawOverride = null, ?string $autoRawOverride = null): array
+    {
+        $manual = self::manualModes($rawOverride);
+        $auto = ($rawOverride !== null && $autoRawOverride === null)
+            ? []
+            : self::autoModes($autoRawOverride);
+
+        $effective = [];
+        foreach ($auto as $id => $mode) {
+            if (! array_key_exists($id, $manual) && $mode !== self::ALL) {
+                $effective[$id] = $mode;
+            }
+        }
+        foreach ($manual as $id => $mode) {
+            if ($mode !== self::ALL) {
+                $effective[$id] = $mode;
+            }
+        }
+        ksort($effective, SORT_NUMERIC);
+
+        return $effective;
+    }
+
+    /**
+     * Resolve the effective record mode for a LibreNMS device (object or integer ID):
+     * manual override (including manual "all") -> active automatic mode -> All records.
+     */
+    public static function forDevice(object|int|null $device, ?string $rawOverride = null, ?string $autoRawOverride = null): string
     {
         if ($device === null) {
             return self::ALL;
@@ -233,21 +402,68 @@ final class RecordMode
         if ($id <= 0) {
             return self::ALL;
         }
-        $map = self::allConfigured($rawOverride);
+        $manual = self::manualModes($rawOverride);
+        if (array_key_exists($id, $manual)) {
+            return $manual[$id];
+        }
+        if ($rawOverride !== null && $autoRawOverride === null) {
+            return self::ALL;
+        }
+        $auto = self::autoModes($autoRawOverride);
 
-        return $map[$id] ?? self::ALL;
+        return $auto[$id] ?? self::ALL;
     }
 
     /**
-     * Build a map of exporter IP => non-default record mode for multi-exporter queries.
+     * Configured administrator selection for a device: "all" / "leaving" / "entering" when
+     * saved by hand, or "auto" when left on Automatic.
+     */
+    public static function selectionForDevice(object|int|null $device, ?string $rawOverride = null): string
+    {
+        if ($device === null) {
+            return self::AUTO;
+        }
+        $id = is_int($device) ? $device : (int) ($device->device_id ?? 0);
+        if ($id <= 0) {
+            return self::AUTO;
+        }
+        $manual = self::manualModes($rawOverride);
+
+        return $manual[$id] ?? self::AUTO;
+    }
+
+    /** True when the device's effective non-default mode comes from automatic detection. */
+    public static function isAutomaticForDevice(object|int|null $device, ?string $rawOverride = null, ?string $autoRawOverride = null): bool
+    {
+        if ($device === null) {
+            return false;
+        }
+        $id = is_int($device) ? $device : (int) ($device->device_id ?? 0);
+        if ($id <= 0) {
+            return false;
+        }
+        $manual = self::manualModes($rawOverride);
+        if (array_key_exists($id, $manual)) {
+            return false;
+        }
+        if ($rawOverride !== null && $autoRawOverride === null) {
+            return false;
+        }
+        $auto = self::autoModes($autoRawOverride);
+
+        return isset($auto[$id]) && $auto[$id] !== self::ALL;
+    }
+
+    /**
+     * Build a map of exporter IP => non-default effective record mode for multi-exporter queries.
      * Exporters on the default ("all") mode are omitted so default queries stay unchanged.
      *
      * @param iterable<int|string,array{ip:string,device_id:int}> $entries
      * @return array<string,string>
      */
-    public static function modesByExporterIp(iterable $entries, ?string $rawOverride = null): array
+    public static function modesByExporterIp(iterable $entries, ?string $rawOverride = null, ?string $autoRawOverride = null): array
     {
-        $configured = self::allConfigured($rawOverride);
+        $configured = self::allConfigured($rawOverride, $autoRawOverride);
         if ($configured === []) {
             return [];
         }

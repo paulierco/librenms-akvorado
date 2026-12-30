@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""
+Schema-agnostic ClickHouse steady-traffic & 120-exporter fleet seeder for real E2E tests.
+
+Always clones real Akvorado-ingested template rows from `flows` (produced by real sFlow v5
+packets sent through akvorado-inlet -> Kafka -> akvorado-outlet -> ClickHouse) so that:
+  - Both Akvorado 2.0.0 (ClickHouse 25.8) and Akvorado 2026.12.0 (ClickHouse 26.8) schemas
+    work identically without hardcoding version-specific columns.
+  - All ClickHouse materialized views (flows_1m0s, flows_5m0s, flows_1h0m0s) are populated
+    automatically via normal INSERT INTO flows.
+  - Zero future timestamps are ever inserted (all timestamps <= current UTC second).
+
+Modes:
+  seed-s4     Replicate S4 (192.0.2.14) real 1-minute template rows backwards for 120 minutes
+              so traffic runs continuously before, during, and after the measured hour up to now.
+  fill-s4     Fill any newly elapsed 1-minute slots for S4 up to current UTC second so steady
+              traffic continues unbroken right up to the live query edge.
+  seed-fleet  Expand the real fleet template exporter (203.0.113.101) into 120 distinct exporters
+              (203.0.113.101..220) covering busy double-records, entering-only, leaving-only,
+              silent, quiet 24h double-records (>= 1,000 consolidated flow records/port),
+              safety-revert switch (leaving stops in final hour), and ultra-quiet same-model switches.
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+import time
+
+
+def ch_query(compose_file: str, project: str, sql: str) -> str:
+    cmd = [
+        "docker", "compose", "-f", compose_file, "-p", project,
+        "exec", "-T", "clickhouse", "clickhouse-client", "--query", sql,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"ClickHouse query failed (exit {res.returncode}): {res.stderr.strip()}\nSQL:\n{sql[:800]}")
+    return res.stdout.strip()
+
+
+def get_flows_columns(compose_file: str, project: str) -> list[tuple[str, str]]:
+    out = ch_query(
+        compose_file,
+        project,
+        "SELECT name, type FROM system.columns "
+        "WHERE database = currentDatabase() AND table = 'flows' "
+        "AND default_kind NOT IN ('MATERIALIZED', 'ALIAS', 'EPHEMERAL') "
+        "ORDER BY position FORMAT TabSeparated",
+    )
+    cols: list[tuple[str, str]] = []
+    for line in out.splitlines():
+        if "\t" in line:
+            name, ctype = line.split("\t", 1)
+            cols.append((name.strip(), ctype.strip()))
+    if not cols:
+        raise RuntimeError("Could not discover columns of ClickHouse table `flows`.")
+    return cols
+
+
+def ip_expr(col_type: str, ip_str_expr: str) -> str:
+    if "IPv6" in col_type:
+        return f"toIPv6({ip_str_expr})"
+    if "IPv4" in col_type:
+        return f"toIPv4({ip_str_expr})"
+    return ip_str_expr
+
+
+def ip_match(col_name: str, col_type: str, ip_literal: str) -> str:
+    return f"{col_name} = {ip_expr(col_type, repr(ip_literal))}"
+
+
+def ts_shift_expr(col_name: str, delta_sec_expr: str) -> str:
+    return f"({col_name} + toIntervalSecond({delta_sec_expr}))"
+
+
+def seed_s4(compose_file: str, project: str) -> None:
+    cols = get_flows_columns(compose_file, project)
+    col_types = dict(cols)
+    exp_cond = ip_match("ExporterAddress", col_types["ExporterAddress"], "192.0.2.14")
+
+    # Wait briefly to make sure S4's 30 template samples landed in ClickHouse
+    cnt = int(ch_query(compose_file, project, f"SELECT count() FROM flows WHERE {exp_cond}"))
+    if cnt == 0:
+        raise RuntimeError("No S4 (192.0.2.14) template rows found in ClickHouse `flows`.")
+
+    min_max = ch_query(
+        compose_file,
+        project,
+        f"SELECT toUnixTimestamp(min(TimeReceived)), toUnixTimestamp(max(TimeReceived)) "
+        f"FROM flows WHERE {exp_cond} FORMAT TabSeparated",
+    )
+    min_ts, max_ts = [int(x) for x in min_max.split("\t")]
+    print(f"S4 template rows in ClickHouse: count={cnt}, range=[{min_ts}, {max_ts}]")
+
+    # Replicate the exact 1-minute template backwards for 120 consecutive minutes:
+    # shifts = -60, -120, ..., -7200 (zero overlap with existing template rows!)
+    col_names = ", ".join(name for name, _ in cols)
+    select_parts: list[str] = []
+    for name, _ in cols:
+        if name in ("TimeReceived", "TimeFlowStart", "TimeFlowEnd"):
+            select_parts.append(f"({name} - toIntervalSecond((n.number + 1) * 60))")
+        else:
+            select_parts.append(name)
+
+    sql = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {', '.join(select_parts)} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {exp_cond} AND TimeReceived >= toDateTime({min_ts})) AS tpl "
+        f"CROSS JOIN numbers(0, 120) AS n"
+    )
+    ch_query(compose_file, project, sql)
+    new_cnt = int(ch_query(compose_file, project, f"SELECT count() FROM flows WHERE {exp_cond}"))
+    print(f"Seeded S4 steady history: {new_cnt} rows across 121 unbroken minutes.")
+
+
+def fill_s4_up_to_now(compose_file: str, project: str, wait_bucket_min: int, wait_bucket_max: int) -> None:
+    cols = get_flows_columns(compose_file, project)
+    col_types = dict(cols)
+    exp_cond = ip_match("ExporterAddress", col_types["ExporterAddress"], "192.0.2.14")
+
+    # Optionally wait so the current 5-minute ClickHouse bucket (`flows_5m0s`) is >= 60% full
+    # (180..255s into the 300s bucket). That ensures real steady traffic right up to `now` puts
+    # >= 60% of a full 5-minute row in the extra boundary bucket (guaranteed > 2% bias on commit
+    # 3e12573, and 0% bias on b929579), without ever inserting future timestamps!
+    if wait_bucket_min > 0:
+        while True:
+            rem = int(time.time()) % 300
+            if wait_bucket_min <= rem <= wait_bucket_max:
+                break
+            sleep_s = (wait_bucket_min - rem) if rem < wait_bucket_min else (300 - rem + wait_bucket_min)
+            sleep_s = min(sleep_s, 15)
+            print(f"Aligning steady-traffic probe to live 5m bucket (pos={rem}s, waiting {sleep_s}s) ...", flush=True)
+            time.sleep(sleep_s)
+
+    max_ts = int(ch_query(compose_file, project, f"SELECT toUnixTimestamp(max(TimeReceived)) FROM flows WHERE {exp_cond}"))
+    now_ts = int(time.time())
+    missing_mins = (now_ts - max_ts) // 60
+    if missing_mins <= 0:
+        print(f"S4 already steady up to now (max_ts={max_ts}, now={now_ts}).")
+        return
+
+    # Use the latest 1-minute slice as template and step forward minute-by-minute up to <= now_ts
+    col_names = ", ".join(name for name, _ in cols)
+    select_parts: list[str] = []
+    for name, _ in cols:
+        if name in ("TimeReceived", "TimeFlowStart", "TimeFlowEnd"):
+            select_parts.append(f"({name} + toIntervalSecond((n.number + 1) * 60))")
+        else:
+            select_parts.append(name)
+
+    sql = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {', '.join(select_parts)} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {exp_cond} AND TimeReceived > toDateTime({max_ts - 55})) AS tpl "
+        f"CROSS JOIN numbers(0, {missing_mins}) AS n"
+    )
+    ch_query(compose_file, project, sql)
+    new_max = int(ch_query(compose_file, project, f"SELECT toUnixTimestamp(max(TimeReceived)) FROM flows WHERE {exp_cond}"))
+    print(f"Filled {missing_mins} steady minute(s) for S4 up to {new_max} (now={now_ts}, bucket_pos={now_ts % 300}s).")
+
+
+def seed_fleet(compose_file: str, project: str, now_ts: int) -> None:
+    """
+    Expand the real sFlow-ingested template rows for 203.0.113.101 (3 entering + 3 leaving,
+    1 sample each = 15,000,000 L2B per row) into all 120 fleet switches (203.0.113.101..220):
+      #001..#028, #030 (29): busy double records (3 ports x 20 Mbps L2 each over [now-4h, now])
+      #029              (1): safety-revert switch (double records over [now-4h, now-1h], ONLY entering over [now-1h, now])
+      #031..#070       (40): busy entering only (3 ports x 20 Mbps L2 each over [now-4h, now])
+      #071..#090       (20): busy leaving only (3 ports x 20 Mbps L2 each over [now-4h, now])
+      #091..#110       (20): silent (no flows)
+      #111..#118        (8): quiet double records (3 ports x 2 Mbps L2 over [now-28h, now], 60 distinct SrcPorts/hr -> 1,440 flow records/port/24h >= 1,000!)
+      #119..#120        (2): ultra-quiet double records (3 ports x 0.2 Mbps L2 over [now-28h, now], 6 distinct SrcPorts/hr -> 144 flow records/port/24h < 1,000 -> same-model test!)
+    """
+    cols = get_flows_columns(compose_file, project)
+    col_types = dict(cols)
+    exp_type = col_types["ExporterAddress"]
+    tpl_cond = ip_match("ExporterAddress", exp_type, "203.0.113.101")
+
+    tpl_cnt = int(ch_query(compose_file, project, f"SELECT count() FROM flows WHERE {tpl_cond}"))
+    if tpl_cnt < 6:
+        raise RuntimeError(f"Expected >= 6 template rows for 203.0.113.101, found {tpl_cnt}.")
+
+    tpl_ts = int(ch_query(compose_file, project, f"SELECT toUnixTimestamp(max(TimeReceived)) FROM flows WHERE {tpl_cond}"))
+    # Align base timestamp to a clean 5-minute boundary <= now_ts
+    base_ts = (now_ts // 300) * 300
+    col_names = ", ".join(name for name, _ in cols)
+
+    def build_select(
+        exp_ip_sql: str,
+        ts_offset_sec_sql: str,
+        bytes_mult: int = 1,
+        src_port_offset_sql: str | None = None,
+    ) -> str:
+        parts: list[str] = []
+        for name, ctype in cols:
+            if name == "ExporterAddress":
+                parts.append(ip_expr(exp_type, exp_ip_sql))
+            elif name == "ExporterName":
+                parts.append("concat('fleet-', leftPad(toString(sw_idx), 3, '0'), '.example.net')")
+            elif name in ("TimeReceived", "TimeFlowStart", "TimeFlowEnd"):
+                parts.append(f"(toDateTime({base_ts}) - toIntervalSecond({ts_offset_sec_sql}))")
+            elif name == "Bytes" and bytes_mult != 1:
+                parts.append(f"CAST(Bytes * {bytes_mult} AS {ctype})")
+            elif name == "Packets" and bytes_mult != 1:
+                parts.append(f"CAST(Packets * {bytes_mult} AS {ctype})")
+            elif name == "SrcPort" and src_port_offset_sql is not None:
+                parts.append(f"CAST(SrcPort + {src_port_offset_sql} AS {ctype})")
+            else:
+                parts.append(name)
+        return ", ".join(parts)
+
+    # One template row = 15,000,000 L2B (1 packet * 10,000 sampling * 1,500 L2B).
+    # For 20.0 Mbps L2 over a 5-minute (300s) slot: need 750,000,000 L2B = 50x template row!
+    # Check 50 * 15,000,000 * 8 / 300 = 20,000,000 bps = EXACT 20.000 Mbps L2!
+    # 4 hours = 48 five-minute slots: offset = slot * 300 (slots 0..47 -> [base_ts - 14100, base_ts]).
+    # Wait: leave #001's original template row negligible (15 MB vs 36 GB = 0.04%), well within 90-110%.
+
+    # 1. Busy double-record switches (#001..#028 and #030) -> both entering & leaving across 48 x 5m slots (4h)
+    sel_busy = build_select("concat('203.0.113.', toString(100 + sw_idx))", "slot.number * 300 + 60", bytes_mult=50)
+    sql_double = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_busy} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) LIMIT 6) AS tpl "
+        f"CROSS JOIN (SELECT number + 1 AS sw_idx FROM numbers(0, 30) WHERE number + 1 != 29) AS sw "
+        f"CROSS JOIN numbers(0, 48) AS slot"
+    )
+    ch_query(compose_file, project, sql_double)
+
+    # 2. Safety-revert switch (#029):
+    #    - Entering records across all 48 slots (full 4h: [base_ts - 4h, base_ts])
+    #    - Leaving records ONLY in slots 12..47 ([base_ts - 4h, base_ts - 1h]) -> stops in final hour!
+    sql_rev_ent = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_busy} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) AND InIfName != '' LIMIT 3) AS tpl "
+        f"CROSS JOIN (SELECT 29 AS sw_idx) AS sw "
+        f"CROSS JOIN numbers(0, 48) AS slot"
+    )
+    ch_query(compose_file, project, sql_rev_ent)
+    sql_rev_lv = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_busy} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) AND InIfName = '' LIMIT 3) AS tpl "
+        f"CROSS JOIN (SELECT 29 AS sw_idx) AS sw "
+        f"CROSS JOIN (SELECT number + 12 AS number FROM numbers(0, 36)) AS slot"
+    )
+    ch_query(compose_file, project, sql_rev_lv)
+
+    # 3. Entering-only switches (#031..#070) -> 40 switches, entering only across 48 x 5m slots
+    sql_ent_only = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_busy} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) AND InIfName != '' LIMIT 3) AS tpl "
+        f"CROSS JOIN (SELECT number + 31 AS sw_idx FROM numbers(0, 40)) AS sw "
+        f"CROSS JOIN numbers(0, 48) AS slot"
+    )
+    ch_query(compose_file, project, sql_ent_only)
+
+    # 4. Leaving-only switches (#071..#090) -> 20 switches, leaving only across 48 x 5m slots
+    sql_lv_only = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_busy} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) AND InIfName = '' LIMIT 3) AS tpl "
+        f"CROSS JOIN (SELECT number + 71 AS sw_idx FROM numbers(0, 20)) AS sw "
+        f"CROSS JOIN numbers(0, 48) AS slot"
+    )
+    ch_query(compose_file, project, sql_lv_only)
+
+    # 5. Quiet double-record switches (#111..#118):
+    #    60 distinct SrcPorts per hour x 1 sample (15 MB L2B) = 900 MB/hr = EXACT 2.000 Mbps L2 per port!
+    #    Over 24h: 60 * 24 = 1,440 consolidated flow rows per port per direction (2,880 total >= 1,000!)
+    #    Seed 28 hours (hr = 0..27) so 24h checks at now-2h, now-1h, and now all see a complete 24h window!
+    sel_quiet = build_select(
+        "concat('203.0.113.', toString(100 + sw_idx))",
+        "hr.number * 3600 + sp.number * 60 + 30",
+        bytes_mult=1,
+        src_port_offset_sql="sp.number * 10",
+    )
+    sql_quiet = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_quiet} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) LIMIT 6) AS tpl "
+        f"CROSS JOIN (SELECT number + 111 AS sw_idx FROM numbers(0, 8)) AS sw "
+        f"CROSS JOIN numbers(0, 28) AS hr "
+        f"CROSS JOIN numbers(0, 60) AS sp"
+    )
+    ch_query(compose_file, project, sql_quiet)
+
+    # 6. Ultra-quiet double-record switches (#119..#120):
+    #    6 distinct SrcPorts per hour x 1 sample = 90 MB/hr = 200 Kbps L2 per port,
+    #    only 6 * 24 = 144 rows/direction (288 total < 1,000!) -> tooQuiet -> #119 uses same_model!
+    sql_ultra_quiet = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_quiet} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) LIMIT 6) AS tpl "
+        f"CROSS JOIN (SELECT number + 119 AS sw_idx FROM numbers(0, 2)) AS sw "
+        f"CROSS JOIN numbers(0, 28) AS hr "
+        f"CROSS JOIN numbers(0, 6) AS sp"
+    )
+    ch_query(compose_file, project, sql_ultra_quiet)
+
+    # #091..#110 are intentionally silent (0 rows in ClickHouse).
+    distinct_exps = int(ch_query(
+        compose_file,
+        project,
+        "SELECT uniqExact(ExporterAddress) FROM flows WHERE toString(ExporterAddress) LIKE '%203.0.113.%'",
+    ))
+    print(f"Seeded 120-exporter fleet in ClickHouse (100 active exporters + 20 silent; observed distinct={distinct_exps}, base_ts={base_ts}).")
+    if distinct_exps != 100:
+        raise RuntimeError(f"Expected 100 active fleet exporters in ClickHouse, found {distinct_exps}.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="ClickHouse steady-traffic & 120-exporter fleet E2E seeder")
+    parser.add_argument("action", choices=["seed-s4", "fill-s4", "seed-fleet"])
+    parser.add_argument("--compose-file", required=True)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--now-ts", type=int, default=0)
+    parser.add_argument("--wait-bucket-min", type=int, default=185)
+    parser.add_argument("--wait-bucket-max", type=int, default=250)
+    args = parser.parse_args()
+
+    if args.action == "seed-s4":
+        seed_s4(args.compose_file, args.project)
+    elif args.action == "fill-s4":
+        fill_s4_up_to_now(args.compose_file, args.project, args.wait_bucket_min, args.wait_bucket_max)
+    elif args.action == "seed-fleet":
+        seed_fleet(args.compose_file, args.project, args.now_ts if args.now_ts > 0 else int(time.time()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

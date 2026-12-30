@@ -1,5 +1,5 @@
 ---
-# Real Akvorado + real LibreNMS end-to-end test stack (v0.39.1).
+# Real Akvorado + real LibreNMS end-to-end test stack (v0.40.0).
 #
 # Follows Akvorado's docker/docker-compose.yml + docker/versions.yml and
 # librenms/docker's examples/compose/compose.yml.

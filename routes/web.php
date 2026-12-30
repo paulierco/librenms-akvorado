@@ -74,6 +74,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('akvorado.port-names.delete');
     Route::post('/plugin/akvorado/exporter-record-mode', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'storeExporterRecordMode'])
         ->name('akvorado.exporter-record-mode.store');
+    Route::get('/plugin/akvorado/double-counting', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\DoubleCountingOverviewController::class, 'index'])
+        ->name('akvorado.double-counting');
+    Route::post('/plugin/akvorado/double-counting/bulk', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\DoubleCountingOverviewController::class, 'bulk'])
+        ->name('akvorado.double-counting.bulk');
 });
 // LibreNMS -> Akvorado metadata feed. Uses LibreNMS's `api` middleware group, which carries
 // `auth:sanctum` (bearer token) plus JSON enforcement, so no anonymous caller can read it.

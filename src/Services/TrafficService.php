@@ -721,7 +721,7 @@ final class TrafficService
             $data['portId'] = $port !== null ? (int) ($port->port_id ?? 0) : null;
             $data['recordMode'] = $recordMode;
             $data['recordModeLabel'] = RecordMode::label($recordMode);
-            $data['recordCountingLabel'] = RecordMode::countingLabel($recordMode);
+            $data['recordCountingLabel'] = RecordMode::countingLabelForDevice($device, $recordMode);
             $data['recordCountingTooltip'] = RecordMode::countingTooltip($recordMode);
             $data['outAvailable'] = $outAvailable;
             $data['outUnavailableReason'] = $outUnavailableReason;
@@ -784,7 +784,7 @@ final class TrafficService
                 ]),
                 'recordMode' => $recordMode,
                 'recordModeLabel' => RecordMode::label($recordMode),
-                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
                 'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
                 'outAvailable' => $outAvailable,
                 'outUnavailableReason' => $outUnavailableReason,

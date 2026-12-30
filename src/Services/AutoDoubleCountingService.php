@@ -1,0 +1,1493 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use App\Models\Device;
+use App\Models\Eventlog;
+use App\Models\Port;
+use Illuminate\Support\Facades\Log;
+use LibreNMS\Enum\Severity;
+use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
+
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+if (! class_exists(PluginSettings::class, false) && is_file(__DIR__.'/PluginSettings.php')) {
+    require_once __DIR__.'/PluginSettings.php';
+}
+if (! class_exists(FlowFormatter::class, false) && is_file(__DIR__.'/FlowFormatter.php')) {
+    require_once __DIR__.'/FlowFormatter.php';
+}
+if (! class_exists(DoubleCountingCheckService::class, false) && is_file(__DIR__.'/DoubleCountingCheckService.php')) {
+    require_once __DIR__.'/DoubleCountingCheckService.php';
+}
+if (! class_exists(AutoDetectionStore::class, false) && is_file(__DIR__.'/AutoDetectionStore.php')) {
+    require_once __DIR__.'/AutoDetectionStore.php';
+}
+if (! class_exists(AutoDetectionLock::class, false) && is_file(__DIR__.'/AutoDetectionLock.php')) {
+    require_once __DIR__.'/AutoDetectionLock.php';
+}
+
+/**
+ * Automatic fleet-wide double-counting detection engine (v0.40.0).
+ *
+ * Orchestrates:
+ *  1. Hourly quick scan in groups of <= dimensions-limit (at most 2 concurrent Akvorado queries
+ *     with pacing and circuit breaking), classifying each exporter as entering_only, leaving_only,
+ *     both, no_data, or unknown (never treating failed/incomplete responses as zero).
+ *  2. Immediate safety reverts: if an automatic Leaving-only exporter emits entering records with
+ *     no leaving records (or vice versa), reverts to All records in the same run with a 24h cooldown.
+ *  3. Detailed checks (reusing DoubleCountingCheckService, including 24h quiet-switch fallback with
+ *     >= 1,000 flow records lower bound) for up to $limit "both" exporters per run, oldest first.
+ *  4. Same-model consensus (only when switch sends both, is still too quiet, has non-empty os +
+ *     hardware + version, >= 20 other switches of the exact same model were measured, and all agree).
+ *  5. Two-check confirmation (>= 1 hour apart) before any automatic mode change, 7-day / OS-version
+ *     rechecks, LibreNMS Eventlog audit entry per change, and ONE locked settings write per run.
+ */
+final class AutoDoubleCountingService
+{
+    public const SCAN_BOTH = 'both';
+    public const SCAN_ENTERING_ONLY = 'entering_only';
+    public const SCAN_LEAVING_ONLY = 'leaving_only';
+    public const SCAN_NO_DATA = 'no_data';
+    public const SCAN_UNKNOWN = 'unknown';
+
+    public const SOURCE_MANUAL = 'manual';
+    public const SOURCE_MEASURED = 'measured';
+    public const SOURCE_SAME_MODEL = 'same_model';
+    public const SOURCE_NONE = 'none';
+
+    public const STATUS_MEASURED = 'measured';
+    public const STATUS_SAME_MODEL = 'same_model';
+    public const STATUS_FINE = 'fine';
+    public const STATUS_WAITING = 'waiting';
+    public const STATUS_UNCLEAR = 'unclear';
+    public const STATUS_NO_DATA = 'no_data';
+    public const STATUS_COOLDOWN = 'cooldown';
+    public const STATUS_UNKNOWN = 'unknown';
+
+    public const CONFIRM_GAP_SECONDS = 3600;       // 1 hour between two confirming checks
+    public const RECHECK_INTERVAL_SECONDS = 604800; // 7 days
+    public const COOLDOWN_SECONDS = 86400;          // 24 hours after safety revert
+    public const MIN_SAME_MODEL_PEERS = 20;
+    public const MAX_CONCURRENT_SCAN_QUERIES = 2;
+    public const DEFAULT_PAUSE_MS = 100;
+    public const MAX_CONSECUTIVE_ERRORS = 2;
+    public const MAX_CONSECUTIVE_SLOW = 3;
+
+    /** @var ?callable(Device,string,string,string,bool):void Optional test hook for Eventlog entries */
+    public static $eventLogHandler = null;
+
+    public function __construct(
+        private readonly AkvoradoClient $client,
+        private readonly ExporterResolver $resolver,
+        private readonly DoubleCountingCheckService $doubleCheck,
+        private readonly AutoDetectionStore $store,
+        private readonly ?PluginManagerInterface $plugins = null,
+    ) {}
+
+    /**
+     * Execute one full automatic detection pass.
+     *
+     * @param array{
+     *     dryRun?:bool,
+     *     deviceId?:?int,
+     *     limit?:?int,
+     *     nowTs?:?int,
+     *     pauseMs?:int,
+     *     slowThresholdSeconds?:float,
+     *     maxRunSeconds?:float,
+     *     devices?:?list<Device>,
+     *     portsByDevice?:?array<int,list<Port>>
+     * } $options
+     * @return array<string,mixed>
+     */
+    public function run(array $options = []): array
+    {
+        $dryRun = ! empty($options['dryRun']);
+        $onlyDeviceId = isset($options['deviceId']) && (int) $options['deviceId'] > 0 ? (int) $options['deviceId'] : null;
+        $nowTs = isset($options['nowTs']) && (int) $options['nowTs'] > 0 ? (int) $options['nowTs'] : time();
+        $pauseMs = max(0, (int) ($options['pauseMs'] ?? self::DEFAULT_PAUSE_MS));
+        $timeout = max(1, (int) config('akvorado-flow.timeout_seconds', 7));
+        $slowThreshold = isset($options['slowThresholdSeconds'])
+            ? (float) $options['slowThresholdSeconds']
+            : max(3.0, $timeout * 0.8);
+        $maxRunSeconds = isset($options['maxRunSeconds']) ? (float) $options['maxRunSeconds'] : 600.0;
+        $limit = isset($options['limit']) && (int) $options['limit'] > 0
+            ? max(1, min(500, (int) $options['limit']))
+            : PluginSettings::autoDetectLimitPerRun();
+
+        $startedMono = microtime(true);
+        $startedAt = $nowTs;
+
+        // 1. Load enabled devices (or injected device list for scale unit tests).
+        $devices = is_array($options['devices'] ?? null)
+            ? $options['devices']
+            : $this->loadEnabledDevices($onlyDeviceId);
+        $portsByDevice = is_array($options['portsByDevice'] ?? null) ? $options['portsByDevice'] : null;
+
+        /** @var array<int,Device> $devicesById */
+        $devicesById = [];
+        /** @var array<int,string> $deviceIpById */
+        $deviceIpById = [];
+        foreach ($devices as $dev) {
+            if (! ($dev instanceof Device)) {
+                continue;
+            }
+            $did = (int) ($dev->device_id ?? 0);
+            if ($did <= 0 || ! empty($dev->disabled)) {
+                continue;
+            }
+            if ($onlyDeviceId !== null && $did !== $onlyDeviceId) {
+                continue;
+            }
+            $devicesById[$did] = $dev;
+            $resolved = $this->resolver->resolve($dev);
+            if ($resolved !== null && ! empty($resolved['ip'])) {
+                $deviceIpById[$did] = (string) $resolved['ip'];
+            }
+        }
+        ksort($devicesById, SORT_NUMERIC);
+
+        // 2. Load current manual & automatic mode maps + saved per-device details + run meta.
+        $manualModes = $this->readCurrentManualModes();
+        $autoModes = $this->readCurrentAutoModes();
+        $savedRecords = $onlyDeviceId !== null
+            ? $this->store->loadAllDevices() // needed for same-model consensus across fleet
+            : $this->store->loadAllDevices();
+        $runMeta = $this->store->loadRunMeta();
+
+        // Ensure saved records know their current auto_mode from persisted settings.
+        foreach ($autoModes as $did => $aMode) {
+            if (! isset($savedRecords[$did])) {
+                $savedRecords[$did] = $this->emptyRecord();
+            }
+            $savedRecords[$did]['auto_mode'] = $aMode;
+        }
+
+        // 3. Hourly Quick Scan over mapped exporters (in groups <= dimensions-limit, max 2 concurrent).
+        $scanStartOffset = ($onlyDeviceId === null) ? max(0, (int) ($runMeta['next_scan_offset'] ?? 0)) : 0;
+        $scanResult = $this->quickScan(
+            $deviceIpById,
+            $nowTs,
+            $pauseMs,
+            $slowThreshold,
+            $maxRunSeconds,
+            $startedMono,
+            $scanStartOffset
+        );
+
+        $dirtyRecords = [];
+        $changes = [];
+        $dryRunFindings = [];
+        $safetyReverts = 0;
+        $newAutoModes = $autoModes;
+        $stoppedEarly = $scanResult['stoppedEarly'];
+        $abortedByError = ! empty($scanResult['abortedByError']);
+        $stopReason = $scanResult['stopReason'];
+        $totalAkvoradoQueries = $scanResult['queryCount'];
+        $totalRrdReads = 0;
+
+        // Keep snapshots of records before applying any mode changes in this run so that
+        // if Akvorado stops or returns errors mid-run, zero mode changes are committed.
+        $preChangeSnapshots = [];
+
+        // 4. Update scan results on each scanned device and apply IMMEDIATE safety reverts.
+        foreach ($scanResult['byDevice'] as $did => $scan) {
+            $rec = $savedRecords[$did] ?? $this->emptyRecord();
+            $scanClass = (string) $scan['class'];
+            $rec['scan_class'] = $scanClass;
+            $rec['scan_at'] = $nowTs;
+            $rec['scan_entering_bps'] = $scan['entering_bps'];
+            $rec['scan_leaving_bps'] = $scan['leaving_bps'];
+            $rec['scan_fps'] = $scan['fps'];
+
+            $isManual = array_key_exists($did, $manualModes);
+            $currentAuto = $isManual ? RecordMode::ALL : RecordMode::normalize($newAutoModes[$did] ?? ($rec['auto_mode'] ?? RecordMode::ALL));
+
+            if (! $isManual && $scanClass !== self::SCAN_UNKNOWN) {
+                // SAFETY REVERT: automatic Leaving only + entering_only (no leaving records) -> revert to All immediately.
+                //                automatic Entering only + leaving_only (no entering records) -> revert to All immediately.
+                $revertReason = null;
+                if ($currentAuto === RecordMode::LEAVING && $scanClass === self::SCAN_ENTERING_ONLY) {
+                    $revertReason = 'Safety revert: hourly scan observed entering records but no leaving records; reverted to All records (24h cooldown).';
+                } elseif ($currentAuto === RecordMode::ENTERING && $scanClass === self::SCAN_LEAVING_ONLY) {
+                    $revertReason = 'Safety revert: hourly scan observed leaving records but no entering records; reverted to All records (24h cooldown).';
+                }
+
+                if ($revertReason !== null) {
+                    if ($abortedByError) {
+                        // Akvorado errored during this run: do not apply mode changes mid-outage.
+                        $savedRecords[$did] = $rec;
+                        $dirtyRecords[$did] = $rec;
+                        continue;
+                    }
+                    $preChangeSnapshots[$did] = $savedRecords[$did] ?? $this->emptyRecord();
+                    $oldMode = $currentAuto;
+                    $rec['auto_mode'] = RecordMode::ALL;
+                    $rec['source'] = self::SOURCE_NONE;
+                    $rec['status'] = self::STATUS_COOLDOWN;
+                    $rec['reason'] = $revertReason;
+                    $rec['pending_mode'] = null;
+                    $rec['pending_at'] = null;
+                    $rec['pending_reason'] = null;
+                    $rec['cooldown_until'] = $nowTs + self::COOLDOWN_SECONDS;
+                    $rec['changed_at'] = $nowTs;
+                    unset($newAutoModes[$did]);
+                    $safetyReverts++;
+                    $changes[] = [
+                        'device_id' => $did,
+                        'hostname' => (string) ($devicesById[$did]->hostname ?? 'Device #'.$did),
+                        'old_mode' => $oldMode,
+                        'new_mode' => RecordMode::ALL,
+                        'source' => 'safety_revert',
+                        'reason' => $revertReason,
+                        'safety_revert' => true,
+                    ];
+                } elseif ($currentAuto === RecordMode::ALL) {
+                    if ($scanClass === self::SCAN_ENTERING_ONLY) {
+                        $rec['status'] = self::STATUS_FINE;
+                        $rec['pending_mode'] = null;
+                        $rec['pending_at'] = null;
+                        $rec['pending_reason'] = null;
+                        if (($rec['source'] ?? self::SOURCE_NONE) === self::SOURCE_NONE) {
+                            $rec['reason'] = 'Hourly scan observed entering records only — no double counting.';
+                        }
+                    } elseif ($scanClass === self::SCAN_LEAVING_ONLY) {
+                        $rec['status'] = self::STATUS_FINE;
+                        $rec['pending_mode'] = null;
+                        $rec['pending_at'] = null;
+                        $rec['pending_reason'] = null;
+                        if (($rec['source'] ?? self::SOURCE_NONE) === self::SOURCE_NONE) {
+                            $rec['reason'] = 'Hourly scan observed leaving records only — no double counting.';
+                        }
+                    } elseif ($scanClass === self::SCAN_NO_DATA) {
+                        $rec['status'] = self::STATUS_NO_DATA;
+                        $rec['reason'] = 'No flows observed in the last 60 minutes.';
+                    } elseif ($scanClass === self::SCAN_BOTH && empty($rec['last_check_at']) && ($rec['status'] ?? '') !== self::STATUS_COOLDOWN) {
+                        $rec['status'] = self::STATUS_WAITING;
+                        $rec['reason'] = 'Both entering and leaving records observed; waiting for detailed check.';
+                    }
+                }
+            } elseif (! $isManual && $scanClass === self::SCAN_UNKNOWN && empty($rec['last_check_at'])) {
+                $rec['status'] = self::STATUS_UNKNOWN;
+                $rec['reason'] = 'Hourly scan query failed or was incomplete; treated as unknown (never zero).';
+            }
+
+            $savedRecords[$did] = $rec;
+            $dirtyRecords[$did] = $rec;
+        }
+
+        // Mark devices without a mapped exporter IP as no_data if they have no prior record.
+        foreach ($devicesById as $did => $_dev) {
+            if (! isset($deviceIpById[$did]) && ! isset($savedRecords[$did])) {
+                $rec = $this->emptyRecord();
+                $rec['scan_class'] = self::SCAN_NO_DATA;
+                $rec['scan_at'] = $nowTs;
+                $rec['status'] = self::STATUS_NO_DATA;
+                $rec['reason'] = 'No Akvorado exporter IP mapped for this device.';
+                $savedRecords[$did] = $rec;
+                $dirtyRecords[$did] = $rec;
+            }
+        }
+
+        // 5. Select automatic "both" exporters due for a detailed check (oldest first, capped at $limit).
+        $dueDevices = [];
+        if (! $stoppedEarly) {
+            foreach ($devicesById as $did => $dev) {
+                if (! isset($deviceIpById[$did])) {
+                    continue;
+                }
+                if (array_key_exists($did, $manualModes)) {
+                    continue; // Manual mode always wins; never auto-check or change
+                }
+                $rec = $savedRecords[$did] ?? $this->emptyRecord();
+                if (($rec['scan_class'] ?? null) !== self::SCAN_BOTH) {
+                    continue; // Only "both" needs the detailed check
+                }
+                $cooldownUntil = (int) ($rec['cooldown_until'] ?? 0);
+                if ($cooldownUntil > $nowTs) {
+                    $rec['status'] = self::STATUS_COOLDOWN;
+                    $savedRecords[$did] = $rec;
+                    $dirtyRecords[$did] = $rec;
+                    continue;
+                }
+                if ($onlyDeviceId === null && ! $this->isDueForDetailedCheck($dev, $rec, $nowTs)) {
+                    continue;
+                }
+                $dueDevices[] = [
+                    'device_id' => $did,
+                    'device' => $dev,
+                    'force' => ! empty($rec['force_recheck']),
+                    'last_check_at' => (int) ($rec['last_check_at'] ?? 0),
+                ];
+            }
+
+            // Oldest result first (never-checked = 0 first, forced rechecks prioritized at equal age).
+            usort($dueDevices, static function (array $a, array $b): int {
+                if ($a['force'] !== $b['force']) {
+                    return $a['force'] ? -1 : 1;
+                }
+
+                return ($a['last_check_at'] <=> $b['last_check_at']) ?: ($a['device_id'] <=> $b['device_id']);
+            });
+            $dueDevices = array_slice($dueDevices, 0, $limit);
+        }
+
+        // 6. Run detailed checks (reusing DoubleCountingCheckService with 24h quiet-switch fallback).
+        $checkedCount = 0;
+        $quietCandidates = [];
+        $consecutiveDetailErrors = 0;
+        $consecutiveDetailSlow = 0;
+
+        foreach ($dueDevices as $item) {
+            if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
+                $stoppedEarly = true;
+                $stopReason = 'Run time budget reached; remaining switches will continue in the next run.';
+                break;
+            }
+
+            $did = $item['device_id'];
+            /** @var Device $dev */
+            $dev = $item['device'];
+            $rec = $savedRecords[$did] ?? $this->emptyRecord();
+            $currentAuto = RecordMode::normalize($newAutoModes[$did] ?? ($rec['auto_mode'] ?? RecordMode::ALL));
+
+            $preloaded = ($portsByDevice !== null && isset($portsByDevice[$did])) ? $portsByDevice[$did] : null;
+            $tCheckStart = microtime(true);
+            $dc = $this->doubleCheck->checkDevice($dev, $nowTs, true, null, $preloaded);
+            $checkElapsed = microtime(true) - $tCheckStart;
+
+            $totalAkvoradoQueries += (int) ($dc['queryCount'] ?? 0);
+            $totalRrdReads += (int) ($dc['rrdReads'] ?? 0);
+            $checkedCount++;
+
+            if (empty($dc['ok'])) {
+                $consecutiveDetailErrors++;
+                if ($consecutiveDetailErrors >= self::MAX_CONSECUTIVE_ERRORS) {
+                    $stoppedEarly = true;
+                    $abortedByError = true;
+                    $stopReason = 'Akvorado returned repeated errors during detailed checks; stopped cleanly without changing modes.';
+                    break;
+                }
+                continue; // Failed query changes NOTHING
+            }
+
+            $consecutiveDetailErrors = 0;
+            if ($checkElapsed >= $slowThreshold) {
+                $consecutiveDetailSlow++;
+                if ($consecutiveDetailSlow >= self::MAX_CONSECUTIVE_SLOW) {
+                    $stoppedEarly = true;
+                    $stopReason = 'Akvorado responded slowly during detailed checks; stopped cleanly and saved progress.';
+                }
+            } else {
+                $consecutiveDetailSlow = 0;
+            }
+
+            $whole = is_array($dc['wholeSwitch'] ?? null) ? $dc['wholeSwitch'] : null;
+            $rec['last_check_at'] = $nowTs;
+            $rec['window_minutes'] = (int) ($dc['windowMinutes'] ?? DoubleCountingCheckService::WINDOW_MINUTES);
+            $rec['all_pct'] = ($whole !== null && is_numeric($whole['allPct'] ?? null)) ? (float) $whole['allPct'] : null;
+            $rec['leaving_pct'] = ($whole !== null && is_numeric($whole['leavingPct'] ?? null)) ? (float) $whole['leavingPct'] : null;
+            $rec['entering_pct'] = ($whole !== null && is_numeric($whole['enteringPct'] ?? null)) ? (float) $whole['enteringPct'] : null;
+            $rec['force_recheck'] = false;
+
+            $devOs = self::normAttr($dev->os ?? null);
+            $devHw = self::normAttr($dev->hardware ?? null);
+            $devVer = self::normAttr($dev->version ?? null);
+            $dcReason = trim((string) ($dc['reason'] ?? ($dc['message'] ?? '')));
+
+            $recommended = is_string($dc['recommendedMode'] ?? null) ? RecordMode::normalize($dc['recommendedMode']) : null;
+            $isClean = ! empty($dc['cleanNoDoubleCounting']);
+            $isTooQuiet = ! empty($dc['tooQuiet']);
+
+            if ($recommended !== null) {
+                $preChangeSnapshots[$did] ??= $savedRecords[$did] ?? $this->emptyRecord();
+                $this->applyConfirmedOrPending(
+                    $did,
+                    $dev,
+                    $rec,
+                    $newAutoModes,
+                    $changes,
+                    $dryRunFindings,
+                    $currentAuto,
+                    $recommended,
+                    self::SOURCE_MEASURED,
+                    $dcReason,
+                    $nowTs,
+                    $devOs,
+                    $devHw,
+                    $devVer,
+                    $dryRun
+                );
+            } elseif ($isClean) {
+                if ($currentAuto === RecordMode::ALL) {
+                    $rec['auto_mode'] = RecordMode::ALL;
+                    $rec['source'] = self::SOURCE_MEASURED;
+                    $rec['status'] = self::STATUS_FINE;
+                    $rec['reason'] = $dcReason !== '' ? $dcReason : 'Double counting was not detected.';
+                    $rec['pending_mode'] = null;
+                    $rec['pending_at'] = null;
+                    $rec['pending_reason'] = null;
+                    $rec['measured_os'] = $devOs;
+                    $rec['measured_hardware'] = $devHw;
+                    $rec['measured_version'] = $devVer;
+                } else {
+                    $preChangeSnapshots[$did] ??= $savedRecords[$did] ?? $this->emptyRecord();
+                    $this->applyConfirmedOrPending(
+                        $did,
+                        $dev,
+                        $rec,
+                        $newAutoModes,
+                        $changes,
+                        $dryRunFindings,
+                        $currentAuto,
+                        RecordMode::ALL,
+                        self::SOURCE_MEASURED,
+                        $dcReason !== '' ? $dcReason : 'Double counting was not detected.',
+                        $nowTs,
+                        $devOs,
+                        $devHw,
+                        $devVer,
+                        $dryRun
+                    );
+                }
+            } elseif ($isTooQuiet) {
+                $rec['status'] = self::STATUS_UNCLEAR;
+                $rec['reason'] = $dcReason !== '' ? $dcReason : 'Switch is too quiet to measure directly (< 3 qualifying ports over 24h).';
+                $quietCandidates[$did] = $dev;
+            } else {
+                // Unclear result changes NOTHING.
+                $rec['status'] = self::STATUS_UNCLEAR;
+                $rec['reason'] = $dcReason !== '' ? $dcReason : 'No clear recommendation.';
+                $rec['pending_mode'] = null;
+                $rec['pending_at'] = null;
+                $rec['pending_reason'] = null;
+            }
+
+            $savedRecords[$did] = $rec;
+            $dirtyRecords[$did] = $rec;
+
+            if ($pauseMs > 0 && ! $stoppedEarly) {
+                usleep($pauseMs * 1000);
+            }
+            if ($stoppedEarly) {
+                break;
+            }
+        }
+        if ($consecutiveDetailErrors > 0) {
+            $abortedByError = true;
+            $stoppedEarly = true;
+            $stopReason ??= 'Akvorado returned errors during detailed checks; stopped cleanly without changing modes.';
+        }
+
+        // 7. Same-model fallback pass for switches that were STILL too quiet after 24h check.
+        //    Requires ALL of:
+        //      - switch itself sent both entering & leaving records in quick scan
+        //      - non-empty LibreNMS os, hardware, AND version
+        //      - >= 20 OTHER switches with identical (os, hardware, version) have a measured result
+        //      - ALL of those measured switches agree on the exact same result
+        //      - marked source="same_model", never "measured"
+        if ($quietCandidates !== [] && ! $abortedByError) {
+            $modelIndex = $this->buildMeasuredModelIndex($savedRecords);
+            foreach ($quietCandidates as $did => $dev) {
+                $rec = $savedRecords[$did] ?? $this->emptyRecord();
+                if (($rec['scan_class'] ?? null) !== self::SCAN_BOTH) {
+                    continue;
+                }
+                if (array_key_exists($did, $manualModes)) {
+                    continue;
+                }
+                $cooldownUntil = (int) ($rec['cooldown_until'] ?? 0);
+                if ($cooldownUntil > $nowTs) {
+                    continue;
+                }
+                $consensus = self::resolveModelConsensus($dev, $did, $modelIndex);
+                if ($consensus === null) {
+                    continue;
+                }
+
+                $currentAuto = RecordMode::normalize($newAutoModes[$did] ?? ($rec['auto_mode'] ?? RecordMode::ALL));
+                $modelMode = $consensus['mode'];
+                $modelReason = sprintf(
+                    'Same model consensus (%d measured switches of %s / %s / %s all use %s).',
+                    $consensus['count'],
+                    self::normAttr($dev->os ?? null),
+                    self::normAttr($dev->hardware ?? null),
+                    self::normAttr($dev->version ?? null),
+                    RecordMode::label($modelMode)
+                );
+
+                if ($modelMode === RecordMode::ALL && $currentAuto === RecordMode::ALL) {
+                    $rec['auto_mode'] = RecordMode::ALL;
+                    $rec['source'] = self::SOURCE_SAME_MODEL;
+                    $rec['status'] = self::STATUS_FINE;
+                    $rec['reason'] = $modelReason;
+                    $rec['pending_mode'] = null;
+                    $rec['pending_at'] = null;
+                    $rec['pending_reason'] = null;
+                } else {
+                    $preChangeSnapshots[$did] ??= $savedRecords[$did] ?? $this->emptyRecord();
+                    $this->applyConfirmedOrPending(
+                        $did,
+                        $dev,
+                        $rec,
+                        $newAutoModes,
+                        $changes,
+                        $dryRunFindings,
+                        $currentAuto,
+                        $modelMode,
+                        self::SOURCE_SAME_MODEL,
+                        $modelReason,
+                        $nowTs,
+                        self::normAttr($dev->os ?? null),
+                        self::normAttr($dev->hardware ?? null),
+                        self::normAttr($dev->version ?? null),
+                        $dryRun
+                    );
+                }
+
+                $savedRecords[$did] = $rec;
+                $dirtyRecords[$did] = $rec;
+            }
+        }
+
+        // Safety guarantee: if Akvorado stopped or returned errors mid-run, commit ZERO
+        // mode changes while still preserving scan/check progress for the next run.
+        if ($abortedByError && $changes !== []) {
+            foreach ($changes as $ch) {
+                $cDid = (int) $ch['device_id'];
+                if (isset($preChangeSnapshots[$cDid])) {
+                    $snap = $preChangeSnapshots[$cDid];
+                    $savedRecords[$cDid]['auto_mode'] = $snap['auto_mode'] ?? RecordMode::ALL;
+                    $savedRecords[$cDid]['source'] = $snap['source'] ?? self::SOURCE_NONE;
+                    $savedRecords[$cDid]['status'] = $snap['status'] ?? self::STATUS_WAITING;
+                    $savedRecords[$cDid]['changed_at'] = $snap['changed_at'] ?? null;
+                    $savedRecords[$cDid]['cooldown_until'] = $snap['cooldown_until'] ?? 0;
+                    $dirtyRecords[$cDid] = $savedRecords[$cDid];
+                }
+                if (isset($autoModes[$cDid])) {
+                    $newAutoModes[$cDid] = $autoModes[$cDid];
+                } else {
+                    unset($newAutoModes[$cDid]);
+                }
+            }
+            $changes = [];
+            $safetyReverts = 0;
+        }
+
+        // 8. Persist results ONCE per run (never on --dry-run!).
+        $finishedAt = $nowTs;
+        $durationMs = (int) round((microtime(true) - $startedMono) * 1000);
+        $nextRunMeta = [
+            'last_started_at' => $startedAt,
+            'last_finished_at' => $finishedAt,
+            'last_status' => $stoppedEarly ? 'stopped_early' : 'ok',
+            'last_error' => $stopReason,
+            'scan_groups_total' => $scanResult['groupsTotal'],
+            'scan_groups_done' => $scanResult['groupsDone'],
+            'next_scan_offset' => $scanResult['nextOffset'],
+            'checked_this_run' => $checkedCount,
+            'mode_changes' => count($changes),
+            'safety_reverts' => $safetyReverts,
+            'akvorado_queries' => $totalAkvoradoQueries,
+            'rrd_reads' => $totalRrdReads,
+            'duration_ms' => $durationMs,
+        ];
+
+        $appliedChanges = [];
+        if (! $dryRun) {
+            // Re-read manual settings inside the exclusive lock ONCE per run so any manual
+            // override or setting saved by an administrator during this run is NEVER lost!
+            $appliedChanges = $this->commitAutoModesOnce($newAutoModes, $changes, $devicesById, $savedRecords, $dirtyRecords);
+            $this->store->saveDevices($dirtyRecords);
+            if ($onlyDeviceId === null) {
+                $this->store->saveRunMeta($nextRunMeta);
+            }
+        }
+
+        return [
+            'ok' => true,
+            'dryRun' => $dryRun,
+            'startedAt' => $startedAt,
+            'finishedAt' => $finishedAt,
+            'durationMs' => $durationMs,
+            'stoppedEarly' => $stoppedEarly,
+            'abortedByError' => $abortedByError,
+            'stopReason' => $stopReason,
+            'totalDevices' => count($devicesById),
+            'mappedExporters' => count($deviceIpById),
+            'scanGroupsTotal' => $scanResult['groupsTotal'],
+            'scanGroupsDone' => $scanResult['groupsDone'],
+            'nextScanOffset' => $scanResult['nextOffset'],
+            'scanCounts' => $scanResult['counts'],
+            'detailedChecked' => $checkedCount,
+            'safetyReverts' => $safetyReverts,
+            'changes' => $dryRun ? $changes : $appliedChanges,
+            'dryRunFindings' => $dryRunFindings,
+            'akvoradoQueries' => $totalAkvoradoQueries,
+            'rrdReads' => $totalRrdReads,
+            'dbQueries' => $this->store->dbQueryCount,
+        ];
+    }
+
+    /**
+     * Hourly Quick Scan: grouped by ExporterAddress (<= dimensions-limit per group),
+     * at most 2 concurrent Akvorado queries with pause between pairs and circuit breaking.
+     *
+     * @param array<int,string> $deviceIpById
+     * @return array{
+     *     byDevice:array<int,array{class:string,entering_bps:?float,leaving_bps:?float,fps:?float}>,
+     *     counts:array<string,int>,
+     *     groupsTotal:int,
+     *     groupsDone:int,
+     *     nextOffset:int,
+     *     queryCount:int,
+     *     stoppedEarly:bool,
+     *     abortedByError:bool,
+     *     stopReason:?string
+     * }
+     */
+    public function quickScan(
+        array $deviceIpById,
+        int $nowTs,
+        int $pauseMs = self::DEFAULT_PAUSE_MS,
+        float $slowThresholdSec = 5.6,
+        float $maxRunSeconds = 600.0,
+        ?float $startedMono = null,
+        int $startOffset = 0
+    ): array {
+        $startedMono ??= microtime(true);
+        $counts = [
+            self::SCAN_BOTH => 0,
+            self::SCAN_ENTERING_ONLY => 0,
+            self::SCAN_LEAVING_ONLY => 0,
+            self::SCAN_NO_DATA => 0,
+            self::SCAN_UNKNOWN => 0,
+        ];
+        if ($deviceIpById === []) {
+            return [
+                'byDevice' => [],
+                'counts' => $counts,
+                'groupsTotal' => 0,
+                'groupsDone' => 0,
+                'nextOffset' => 0,
+                'queryCount' => 0,
+                'stoppedEarly' => false,
+                'abortedByError' => false,
+                'stopReason' => null,
+            ];
+        }
+
+        // Map canonical IP -> list of LibreNMS device IDs sharing that exporter IP.
+        /** @var array<string,list<int>> $ipToDevices */
+        $ipToDevices = [];
+        /** @var array<string,string> $canonToRawIp */
+        $canonToRawIp = [];
+        foreach ($deviceIpById as $did => $ip) {
+            $canon = ExporterResolver::canonicalIp($ip) ?? $ip;
+            $ipToDevices[$canon][] = $did;
+            if (! isset($canonToRawIp[$canon])) {
+                $canonToRawIp[$canon] = $ip;
+            }
+        }
+        ksort($canonToRawIp, SORT_STRING);
+        $allCanonIps = array_keys($canonToRawIp);
+
+        $groupSize = max(1, $this->client->boundedLimit(50));
+        $groups = array_chunk($allCanonIps, $groupSize);
+        $groupsTotal = count($groups);
+        $offset = ($startOffset >= 0 && $startOffset < $groupsTotal) ? $startOffset : 0;
+
+        $startTs = $nowTs - 3600;
+        $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
+        $endIso = gmdate('Y-m-d\TH:i:s\Z', $nowTs);
+
+        // Flatten all remaining groups' 3 queries (entering, leaving, fps) into a queue so
+        // we run at most 2 Akvorado queries concurrently with a pause between pairs.
+        $orderedGroupIndices = [];
+        for ($i = 0; $i < $groupsTotal; $i++) {
+            $orderedGroupIndices[] = ($offset + $i) % $groupsTotal;
+        }
+
+        /** @var array<int,array{entering:?array<string,mixed>,leaving:?array<string,mixed>,fps:?array<string,mixed>,failed:bool}> $groupResponses */
+        $groupResponses = [];
+        $byDevice = [];
+        $queryCount = 0;
+        $groupsDone = 0;
+        $stoppedEarly = false;
+        $abortedByError = false;
+        $stopReason = null;
+        $consecutiveErrors = 0;
+        $consecutiveSlow = 0;
+        $nextOffset = 0;
+
+        // Build task queue in group order: each group has 3 queries (entering, leaving, fps).
+        /** @var list<array{groupIdx:int,kind:string,req:array{endpoint:string,payload:array<string,mixed>}}> $queue */
+        $queue = [];
+        foreach ($orderedGroupIndices as $gIdx) {
+            $groupCanonIps = $groups[$gIdx];
+            $rawIps = array_map(static fn (string $c): string => $canonToRawIp[$c], $groupCanonIps);
+            $expClause = FlowQuery::multiExporterFilter($rawIps, [], []);
+            $qLimit = max(1, count($rawIps));
+
+            $queue[] = [
+                'groupIdx' => $gIdx,
+                'kind' => 'entering',
+                'req' => [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $startIso,
+                        'end' => $endIso,
+                        'filter' => '('.$expClause.') AND InIfName != ""',
+                        'dimensions' => ['ExporterAddress'],
+                        'limit' => $qLimit,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 12,
+                        'bidirectional' => false,
+                    ],
+                ],
+            ];
+            $queue[] = [
+                'groupIdx' => $gIdx,
+                'kind' => 'leaving',
+                'req' => [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $startIso,
+                        'end' => $endIso,
+                        'filter' => '('.$expClause.') AND InIfName = ""',
+                        'dimensions' => ['ExporterAddress'],
+                        'limit' => $qLimit,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 12,
+                        'bidirectional' => false,
+                    ],
+                ],
+            ];
+            $queue[] = [
+                'groupIdx' => $gIdx,
+                'kind' => 'fps',
+                'req' => [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $startIso,
+                        'end' => $endIso,
+                        'filter' => $expClause,
+                        'dimensions' => ['ExporterAddress'],
+                        'limit' => $qLimit,
+                        'limitType' => 'avg',
+                        'units' => 'fps',
+                        'points' => 12,
+                        'bidirectional' => false,
+                    ],
+                ],
+            ];
+        }
+
+        $queuePairs = array_chunk($queue, self::MAX_CONCURRENT_SCAN_QUERIES);
+        $completedGroups = [];
+
+        foreach ($queuePairs as $pairIdx => $pair) {
+            if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
+                $stoppedEarly = true;
+                $stopReason = 'Scan time budget reached; remaining exporter groups will continue in the next run.';
+                $nextOffset = $pair[0]['groupIdx'];
+                break;
+            }
+
+            $poolReqs = [];
+            foreach ($pair as $slotIdx => $task) {
+                $poolReqs['q_'.$slotIdx] = $task['req'];
+            }
+            $queryCount += count($poolReqs);
+
+            $t0 = microtime(true);
+            $poolFailedAll = false;
+            try {
+                $resMap = $this->client->postPool($poolReqs);
+            } catch (\Throwable $e) {
+                Log::warning('Akvorado plugin: automatic quick scan pool failed', ['exception_type' => get_class($e)]);
+                $resMap = [];
+                $poolFailedAll = true;
+            }
+            $elapsed = microtime(true) - $t0;
+
+            $pairHadError = $poolFailedAll;
+            foreach ($pair as $slotIdx => $task) {
+                $gIdx = $task['groupIdx'];
+                $kind = $task['kind'];
+                if (! isset($groupResponses[$gIdx])) {
+                    $groupResponses[$gIdx] = ['entering' => null, 'leaving' => null, 'fps' => null, 'failed' => false];
+                }
+                $res = $resMap['q_'.$slotIdx] ?? null;
+                if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
+                    $groupResponses[$gIdx]['failed'] = true;
+                    $pairHadError = true;
+                } else {
+                    $groupResponses[$gIdx][$kind] = $res['data'];
+                }
+
+                // Finalize group as soon as all 3 queries (entering, leaving, fps) have returned.
+                if ($kind === 'fps' && ! isset($completedGroups[$gIdx])) {
+                    $completedGroups[$gIdx] = true;
+                    $groupsDone++;
+                    $classified = self::classifyGroupResponses(
+                        $groups[$gIdx],
+                        $groupResponses[$gIdx]['entering'],
+                        $groupResponses[$gIdx]['leaving'],
+                        $groupResponses[$gIdx]['fps'],
+                        $groupResponses[$gIdx]['failed'],
+                        $nowTs,
+                        $startTs
+                    );
+                    foreach ($classified as $canonIp => $info) {
+                        foreach ($ipToDevices[$canonIp] ?? [] as $did) {
+                            $byDevice[$did] = $info;
+                            $counts[$info['class']]++;
+                        }
+                    }
+                    unset($groupResponses[$gIdx]);
+                }
+            }
+
+            if ($pairHadError) {
+                $consecutiveErrors++;
+                if ($consecutiveErrors >= self::MAX_CONSECUTIVE_ERRORS) {
+                    $stoppedEarly = true;
+                    $abortedByError = true;
+                    $stopReason = 'Akvorado returned repeated errors during the hourly quick scan; stopped cleanly and will continue in the next run.';
+                    $nextOffset = $pair[0]['groupIdx'];
+                    foreach ($groupResponses as $unfinishedIdx => $_u) {
+                        if (! isset($completedGroups[$unfinishedIdx])) {
+                            $nextOffset = (int) $unfinishedIdx;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            } else {
+                $consecutiveErrors = 0;
+            }
+
+            if ($elapsed >= $slowThresholdSec) {
+                $consecutiveSlow++;
+                if ($consecutiveSlow >= self::MAX_CONSECUTIVE_SLOW) {
+                    $stoppedEarly = true;
+                    $stopReason = 'Akvorado responded slowly during the hourly quick scan; stopped cleanly and will continue in the next run.';
+                    $nextOffset = isset($queuePairs[$pairIdx + 1]) ? $queuePairs[$pairIdx + 1][0]['groupIdx'] : 0;
+                    foreach ($groupResponses as $unfinishedIdx => $_u) {
+                        if (! isset($completedGroups[$unfinishedIdx])) {
+                            $nextOffset = (int) $unfinishedIdx;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            } else {
+                $consecutiveSlow = 0;
+            }
+
+            if ($pauseMs > 0 && isset($queuePairs[$pairIdx + 1])) {
+                usleep($pauseMs * 1000);
+            }
+        }
+
+        if (! $stoppedEarly && $consecutiveErrors > 0) {
+            $stoppedEarly = true;
+            $abortedByError = true;
+            $stopReason = 'Akvorado returned errors at the end of the hourly quick scan; stopped cleanly and will continue in the next run.';
+            foreach ($orderedGroupIndices as $ogIdx) {
+                if (! isset($completedGroups[$ogIdx])) {
+                    $nextOffset = $ogIdx;
+                    break;
+                }
+            }
+        }
+
+        // Any group that only partially ran before an early stop is marked unknown (never zero).
+        foreach ($groupResponses as $gIdx => $partial) {
+            if (isset($completedGroups[$gIdx])) {
+                continue;
+            }
+            foreach ($groups[$gIdx] as $canonIp) {
+                foreach ($ipToDevices[$canonIp] ?? [] as $did) {
+                    $byDevice[$did] = [
+                        'class' => self::SCAN_UNKNOWN,
+                        'entering_bps' => null,
+                        'leaving_bps' => null,
+                        'fps' => null,
+                    ];
+                    $counts[self::SCAN_UNKNOWN]++;
+                }
+            }
+        }
+
+        return [
+            'byDevice' => $byDevice,
+            'counts' => $counts,
+            'groupsTotal' => $groupsTotal,
+            'groupsDone' => $groupsDone,
+            'nextOffset' => $stoppedEarly ? $nextOffset : 0,
+            'queryCount' => $queryCount,
+            'stoppedEarly' => $stoppedEarly,
+            'abortedByError' => $abortedByError,
+            'stopReason' => $stopReason,
+        ];
+    }
+
+    /**
+     * Parse and classify one group of exporters from its 3 Akvorado responses using
+     * FlowFormatter::seriesAverage() exclusively. Failed or truncated ("Other" > 0)
+     * responses produce SCAN_UNKNOWN — never zero.
+     *
+     * @param list<string> $groupCanonIps
+     * @param ?array<string,mixed> $enteringPayload
+     * @param ?array<string,mixed> $leavingPayload
+     * @param ?array<string,mixed> $fpsPayload
+     * @return array<string,array{class:string,entering_bps:?float,leaving_bps:?float,fps:?float}>
+     */
+    public static function classifyGroupResponses(
+        array $groupCanonIps,
+        ?array $enteringPayload,
+        ?array $leavingPayload,
+        ?array $fpsPayload,
+        bool $hadFailure,
+        int $endTs,
+        int $startTs
+    ): array {
+        $unknownAll = static function () use ($groupCanonIps): array {
+            $out = [];
+            foreach ($groupCanonIps as $ip) {
+                $out[$ip] = ['class' => self::SCAN_UNKNOWN, 'entering_bps' => null, 'leaving_bps' => null, 'fps' => null];
+            }
+
+            return $out;
+        };
+
+        if ($hadFailure || $enteringPayload === null || $leavingPayload === null || $fpsPayload === null) {
+            return $unknownAll();
+        }
+
+        $ent = self::extractExporterAverages($enteringPayload, $endTs, $startTs);
+        $lv = self::extractExporterAverages($leavingPayload, $endTs, $startTs);
+        $fps = self::extractExporterAverages($fpsPayload, $endTs, $startTs);
+        if ($ent === null || $lv === null || $fps === null) {
+            return $unknownAll();
+        }
+
+        $out = [];
+        foreach ($groupCanonIps as $ip) {
+            $entKnown = array_key_exists($ip, $ent['rates']) || ! $ent['truncated'];
+            $lvKnown = array_key_exists($ip, $lv['rates']) || ! $lv['truncated'];
+            $fpsKnown = array_key_exists($ip, $fps['rates']) || ! $fps['truncated'];
+
+            if (! $entKnown || ! $lvKnown) {
+                $out[$ip] = [
+                    'class' => self::SCAN_UNKNOWN,
+                    'entering_bps' => $ent['rates'][$ip] ?? null,
+                    'leaving_bps' => $lv['rates'][$ip] ?? null,
+                    'fps' => $fps['rates'][$ip] ?? null,
+                ];
+                continue;
+            }
+
+            $entBps = (float) ($ent['rates'][$ip] ?? 0.0);
+            $lvBps = (float) ($lv['rates'][$ip] ?? 0.0);
+            $fpsVal = $fpsKnown ? (float) ($fps['rates'][$ip] ?? 0.0) : null;
+
+            if ($entBps > 0.0 && $lvBps > 0.0) {
+                $cls = self::SCAN_BOTH;
+            } elseif ($entBps > 0.0) {
+                $cls = self::SCAN_ENTERING_ONLY;
+            } elseif ($lvBps > 0.0) {
+                $cls = self::SCAN_LEAVING_ONLY;
+            } else {
+                $cls = self::SCAN_NO_DATA;
+            }
+
+            $out[$ip] = [
+                'class' => $cls,
+                'entering_bps' => $entBps,
+                'leaving_bps' => $lvBps,
+                'fps' => $fpsVal,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Extract per-exporter averages strictly via FlowFormatter::seriesAverage() and flag
+     * truncation whenever Akvorado returns a positive "Other" remainder row.
+     *
+     * @param array<string,mixed> $payload
+     * @return ?array{rates:array<string,float>,truncated:bool}
+     */
+    private static function extractExporterAverages(array $payload, int $endTs, int $startTs): ?array
+    {
+        $rows = $payload['rows'] ?? null;
+        if (! is_array($rows)) {
+            return null;
+        }
+        $rates = [];
+        $truncated = false;
+
+        foreach ($rows as $i => $row) {
+            if (! is_array($row) || ! isset($row[0]) || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $label = trim((string) $row[0]);
+            if ($label === '') {
+                continue;
+            }
+            $avg = FlowFormatter::seriesAverage($payload, (int) $i, $endTs, $startTs);
+            if ($avg === null) {
+                continue;
+            }
+            if (strcasecmp($label, 'Other') === 0) {
+                if ($avg > 0.0) {
+                    $truncated = true;
+                }
+                continue;
+            }
+            $canon = ExporterResolver::canonicalIp($label);
+            if ($canon !== null) {
+                $rates[$canon] = ($rates[$canon] ?? 0.0) + max(0.0, $avg);
+            }
+        }
+
+        return ['rates' => $rates, 'truncated' => $truncated];
+    }
+
+    /**
+     * Build map of `(os, hardware, version)` -> list of measured (device_id => mode) entries.
+     * Empty os, hardware, or version are NEVER indexed.
+     *
+     * @param array<int,array<string,mixed>> $savedRecords
+     * @return array<string,array<int,string>>
+     */
+    private function buildMeasuredModelIndex(array $savedRecords): array
+    {
+        $index = [];
+        foreach ($savedRecords as $did => $rec) {
+            if (($rec['source'] ?? null) !== self::SOURCE_MEASURED) {
+                continue;
+            }
+            $status = (string) ($rec['status'] ?? '');
+            if ($status !== self::STATUS_MEASURED && $status !== self::STATUS_FINE) {
+                continue;
+            }
+            $os = self::normAttr($rec['measured_os'] ?? null);
+            $hw = self::normAttr($rec['measured_hardware'] ?? null);
+            $ver = self::normAttr($rec['measured_version'] ?? null);
+            if ($os === '' || $hw === '' || $ver === '') {
+                continue;
+            }
+            $key = $os."\0".$hw."\0".$ver;
+            $index[$key][(int) $did] = RecordMode::normalize($rec['auto_mode'] ?? RecordMode::ALL);
+        }
+
+        return $index;
+    }
+
+    /**
+     * Return unanimous same-model recommendation ONLY when:
+     *  - os, hardware, and version are all non-empty
+     *  - at least 20 OTHER measured switches share the exact same (os, hardware, version)
+     *  - ALL of them have the exact same measured mode
+     *
+     * @param array<string,array<int,string>> $modelIndex
+     * @return ?array{mode:string,count:int}
+     */
+    public static function resolveModelConsensus(Device $device, int $deviceId, array $modelIndex): ?array
+    {
+        $os = self::normAttr($device->os ?? null);
+        $hw = self::normAttr($device->hardware ?? null);
+        $ver = self::normAttr($device->version ?? null);
+        if ($os === '' || $hw === '' || $ver === '') {
+            return null;
+        }
+        $key = $os."\0".$hw."\0".$ver;
+        $peers = $modelIndex[$key] ?? [];
+        unset($peers[$deviceId]);
+        if (count($peers) < self::MIN_SAME_MODEL_PEERS) {
+            return null;
+        }
+        $uniqueModes = array_values(array_unique(array_values($peers)));
+        if (count($uniqueModes) !== 1) {
+            return null;
+        }
+
+        return ['mode' => $uniqueModes[0], 'count' => count($peers)];
+    }
+
+    /**
+     * Decide whether an automatic "both" switch needs a detailed check in this run.
+     *
+     * @param array<string,mixed> $rec
+     */
+    private function isDueForDetailedCheck(Device $device, array $rec, int $nowTs): bool
+    {
+        if (! empty($rec['force_recheck'])) {
+            return true;
+        }
+        $lastCheck = (int) ($rec['last_check_at'] ?? 0);
+        if ($lastCheck <= 0) {
+            return true;
+        }
+        // OS version changed since last measurement -> recheck immediately!
+        $currentVer = self::normAttr($device->version ?? null);
+        $measuredVer = self::normAttr($rec['measured_version'] ?? null);
+        if ($currentVer !== '' && $measuredVer !== '' && $currentVer !== $measuredVer) {
+            return true;
+        }
+        // Pending 2nd confirmation check ready (>= 1 hour after 1st check).
+        $pendingMode = $rec['pending_mode'] ?? null;
+        $pendingAt = (int) ($rec['pending_at'] ?? 0);
+        if (is_string($pendingMode) && $pendingMode !== '' && $pendingAt > 0) {
+            return ($nowTs - $pendingAt) >= self::CONFIRM_GAP_SECONDS;
+        }
+        // Measured, fine, or same-model switches are rechecked every 7 days (sooner on OS version change).
+        $status = (string) ($rec['status'] ?? '');
+        if ($status === self::STATUS_MEASURED || $status === self::STATUS_FINE || $status === self::STATUS_SAME_MODEL) {
+            return ($nowTs - $lastCheck) >= self::RECHECK_INTERVAL_SECONDS;
+        }
+
+        // Unclear / waiting retries after 1 hour.
+        return ($nowTs - $lastCheck) >= self::CONFIRM_GAP_SECONDS;
+    }
+
+    /**
+     * Enforce the 2-check (>= 1 hour apart) confirmation rule before applying any automatic mode change.
+     *
+     * @param array<string,mixed> $rec
+     * @param array<int,string> $newAutoModes
+     * @param list<array<string,mixed>> $changes
+     * @param list<array<string,mixed>> $dryRunFindings
+     */
+    private function applyConfirmedOrPending(
+        int $did,
+        Device $dev,
+        array &$rec,
+        array &$newAutoModes,
+        array &$changes,
+        array &$dryRunFindings,
+        string $currentAuto,
+        string $recommended,
+        string $source,
+        string $reason,
+        int $nowTs,
+        string $devOs,
+        string $devHw,
+        string $devVer,
+        bool $dryRun
+    ): void {
+        if ($recommended === $currentAuto) {
+            // Already active on the recommended mode: refresh measurement metadata.
+            $rec['auto_mode'] = $recommended;
+            $rec['source'] = $source;
+            $rec['status'] = ($recommended === RecordMode::ALL)
+                ? self::STATUS_FINE
+                : ($source === self::SOURCE_SAME_MODEL ? self::STATUS_SAME_MODEL : self::STATUS_MEASURED);
+            $rec['reason'] = $reason;
+            $rec['pending_mode'] = null;
+            $rec['pending_at'] = null;
+            $rec['pending_reason'] = null;
+            $rec['measured_os'] = $devOs;
+            $rec['measured_hardware'] = $devHw;
+            $rec['measured_version'] = $devVer;
+
+            return;
+        }
+
+        $pendingMode = is_string($rec['pending_mode'] ?? null) ? $rec['pending_mode'] : null;
+        $pendingAt = is_int($rec['pending_at'] ?? null) ? $rec['pending_at'] : null;
+
+        if ($pendingMode === $recommended && $pendingAt !== null && ($nowTs - $pendingAt) >= self::CONFIRM_GAP_SECONDS) {
+            // Second confirming check >= 1h after the first -> apply the mode!
+            $rec['auto_mode'] = $recommended;
+            $rec['source'] = $source;
+            $rec['status'] = ($recommended === RecordMode::ALL)
+                ? self::STATUS_FINE
+                : ($source === self::SOURCE_SAME_MODEL ? self::STATUS_SAME_MODEL : self::STATUS_MEASURED);
+            $rec['reason'] = $reason;
+            $rec['pending_mode'] = null;
+            $rec['pending_at'] = null;
+            $rec['pending_reason'] = null;
+            $rec['changed_at'] = $nowTs;
+            $rec['measured_os'] = $devOs;
+            $rec['measured_hardware'] = $devHw;
+            $rec['measured_version'] = $devVer;
+            if ($recommended === RecordMode::ALL) {
+                unset($newAutoModes[$did]);
+            } else {
+                $newAutoModes[$did] = $recommended;
+            }
+
+            $changes[] = [
+                'device_id' => $did,
+                'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                'old_mode' => $currentAuto,
+                'new_mode' => $recommended,
+                'source' => $source,
+                'reason' => $reason,
+                'safety_revert' => false,
+            ];
+            if ($dryRun) {
+                $dryRunFindings[] = [
+                    'device_id' => $did,
+                    'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                    'current_mode' => $currentAuto,
+                    'recommended_mode' => $recommended,
+                    'source' => $source,
+                    'reason' => $reason,
+                    'needs_second_check' => false,
+                ];
+            }
+
+            return;
+        }
+
+        // First clear recommendation (or < 1 hour since first check): hold pending, do NOT change mode yet.
+        if ($pendingMode !== $recommended || $pendingAt === null) {
+            $rec['pending_mode'] = $recommended;
+            $rec['pending_at'] = $nowTs;
+            $rec['pending_reason'] = $reason;
+        }
+        $rec['status'] = self::STATUS_WAITING;
+        $rec['reason'] = sprintf(
+            'First check recommended %s (%s). Waiting for a second confirming check at least 1 hour later.',
+            RecordMode::label($recommended),
+            $reason
+        );
+
+        if ($dryRun) {
+            $dryRunFindings[] = [
+                'device_id' => $did,
+                'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                'current_mode' => $currentAuto,
+                'recommended_mode' => $recommended,
+                'source' => $source,
+                'reason' => $reason,
+                'needs_second_check' => true,
+            ];
+        }
+    }
+
+    /**
+     * Commit automatic mode changes ONCE per run inside PluginSettings::withSettingsLock()
+     * with a fresh DB read, respecting any manual override saved concurrently by a user.
+     *
+     * @param array<int,string> $proposedAutoModes
+     * @param list<array<string,mixed>> $proposedChanges
+     * @param array<int,Device> $devicesById
+     * @param array<int,array<string,mixed>> $savedRecords
+     * @param array<int,array<string,mixed>> $dirtyRecords
+     * @return list<array<string,mixed>> Actually applied changes (excluding devices made manual mid-run)
+     */
+    private function commitAutoModesOnce(
+        array $proposedAutoModes,
+        array $proposedChanges,
+        array $devicesById,
+        array &$savedRecords,
+        array &$dirtyRecords
+    ): array {
+        $applied = [];
+        $saveClosure = function () use ($proposedChanges, &$savedRecords, &$dirtyRecords, &$applied): void {
+            $fresh = $this->plugins !== null
+                ? PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $this->plugins)
+                : [];
+            $freshManualRaw = array_key_exists('exporter_record_modes', $fresh)
+                ? (string) $fresh['exporter_record_modes']
+                : (string) config('akvorado-flow.exporter_record_modes', '{}');
+            $freshManual = RecordMode::parseMap($freshManualRaw);
+
+            // Start from fresh stored auto modes so unrelated devices are preserved.
+            $freshAutoRaw = array_key_exists('auto_exporter_record_modes', $fresh)
+                ? (string) $fresh['auto_exporter_record_modes']
+                : (string) config('akvorado-flow.auto_exporter_record_modes', '{}');
+            $mergedAuto = RecordMode::parseAutoMap($freshAutoRaw);
+
+            foreach ($proposedChanges as $ch) {
+                $did = (int) $ch['device_id'];
+                if (array_key_exists($did, $freshManual)) {
+                    // An administrator saved a manual mode during this run -> manual ALWAYS wins!
+                    unset($mergedAuto[$did]);
+                    if (isset($savedRecords[$did])) {
+                        $savedRecords[$did]['auto_mode'] = RecordMode::ALL;
+                        $dirtyRecords[$did] = $savedRecords[$did];
+                    }
+                    continue;
+                }
+                $newMode = (string) $ch['new_mode'];
+                if ($newMode === RecordMode::ALL) {
+                    unset($mergedAuto[$did]);
+                } else {
+                    $mergedAuto[$did] = $newMode;
+                }
+                $applied[] = $ch;
+            }
+
+            // Strip any device that now has a manual override from automatic modes.
+            foreach ($freshManual as $mDid => $_mMode) {
+                unset($mergedAuto[$mDid]);
+            }
+
+            $encodedAuto = RecordMode::encodeAutoMap($mergedAuto);
+            if ($encodedAuto !== $freshAutoRaw || array_key_exists('auto_exporter_record_modes', $fresh)) {
+                $fresh['auto_exporter_record_modes'] = $encodedAuto;
+                if ($this->plugins !== null) {
+                    PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $fresh, $this->plugins);
+                }
+            }
+            config(['akvorado-flow.auto_exporter_record_modes' => $encodedAuto]);
+        };
+
+        PluginSettings::withSettingsLock($saveClosure);
+
+        // Write one LibreNMS Eventlog entry on each device whose automatic mode actually changed.
+        foreach ($applied as $ch) {
+            $did = (int) $ch['device_id'];
+            $dev = $devicesById[$did] ?? null;
+            if ($dev !== null) {
+                self::writeEventLog(
+                    $dev,
+                    (string) $ch['old_mode'],
+                    (string) $ch['new_mode'],
+                    (string) $ch['reason'],
+                    ! empty($ch['safety_revert'])
+                );
+            }
+        }
+
+        return $applied;
+    }
+
+    /** Write one LibreNMS event log entry on the device for an automatic or manual mode change. */
+    public static function writeEventLog(
+        Device $device,
+        string $oldMode,
+        string $newMode,
+        string $reason,
+        bool $isWarning = false
+    ): void {
+        if (is_callable(self::$eventLogHandler)) {
+            (self::$eventLogHandler)($device, $oldMode, $newMode, $reason, $isWarning);
+
+            return;
+        }
+        $text = sprintf(
+            'Akvorado Traffic records to count changed from %s to %s: %s',
+            RecordMode::label($oldMode),
+            RecordMode::label($newMode),
+            $reason
+        );
+        if (class_exists(Eventlog::class) && method_exists(Eventlog::class, 'log')) {
+            try {
+                if (class_exists(Severity::class)) {
+                    Eventlog::log($text, $device, 'akvorado', $isWarning ? Severity::Warning : Severity::Info);
+                } else {
+                    Eventlog::log($text, $device, 'akvorado');
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Akvorado plugin: failed writing LibreNMS eventlog entry', ['exception_type' => get_class($e)]);
+            }
+        }
+    }
+
+    /** @return list<Device> */
+    private function loadEnabledDevices(?int $onlyDeviceId = null): array
+    {
+        if (! class_exists(Device::class)) {
+            return [];
+        }
+        $q = Device::query()->where('disabled', 0);
+        if ($onlyDeviceId !== null) {
+            $q->where('device_id', $onlyDeviceId);
+        }
+        $rows = $q->get(['device_id', 'hostname', 'display', 'sysName', 'ip', 'os', 'hardware', 'version', 'disabled', 'status']);
+        $out = [];
+        foreach ($rows as $row) {
+            if ($row instanceof Device) {
+                $out[] = $row;
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array<int,string> */
+    private function readCurrentManualModes(): array
+    {
+        if ($this->plugins !== null) {
+            try {
+                $fresh = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $this->plugins);
+                if (array_key_exists('exporter_record_modes', $fresh)) {
+                    return RecordMode::parseMap((string) $fresh['exporter_record_modes']);
+                }
+            } catch (\Throwable) {
+                // Fall back to config.
+            }
+        }
+
+        return RecordMode::manualModes();
+    }
+
+    /** @return array<int,string> */
+    private function readCurrentAutoModes(): array
+    {
+        if ($this->plugins !== null) {
+            try {
+                $fresh = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $this->plugins);
+                if (array_key_exists('auto_exporter_record_modes', $fresh)) {
+                    return RecordMode::parseAutoMap((string) $fresh['auto_exporter_record_modes']);
+                }
+            } catch (\Throwable) {
+                // Fall back to config.
+            }
+        }
+
+        return RecordMode::parseAutoMap(config('akvorado-flow.auto_exporter_record_modes', '{}'));
+    }
+
+    /** @return array<string,mixed> */
+    private function emptyRecord(): array
+    {
+        return [
+            'scan_class' => null,
+            'scan_at' => null,
+            'scan_entering_bps' => null,
+            'scan_leaving_bps' => null,
+            'scan_fps' => null,
+            'status' => self::STATUS_NO_DATA,
+            'auto_mode' => RecordMode::ALL,
+            'source' => self::SOURCE_NONE,
+            'last_check_at' => null,
+            'window_minutes' => null,
+            'all_pct' => null,
+            'leaving_pct' => null,
+            'entering_pct' => null,
+            'reason' => '',
+            'pending_mode' => null,
+            'pending_at' => null,
+            'pending_reason' => null,
+            'measured_os' => '',
+            'measured_hardware' => '',
+            'measured_version' => '',
+            'cooldown_until' => 0,
+            'force_recheck' => false,
+            'changed_at' => null,
+        ];
+    }
+
+    private static function normAttr(mixed $val): string
+    {
+        return is_string($val) ? trim($val) : '';
+    }
+}
