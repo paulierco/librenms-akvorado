@@ -219,7 +219,7 @@ final class GetTrafficAnomaliesTool extends AbstractAkvoradoTool
                 $hiddenHighPorts
             );
         }
-        if ($port !== null && ($port->ifType ?? null) === 'ieee8023adLag' && LagMembers::forPort($port) === []) {
+        if ($port !== null && LagMembers::isLagPort($port) && LagMembers::forPort($port) === []) {
             $warnings[] = 'LAG member ports are unknown in LibreNMS ports_stack; members cannot be included automatically.';
         }
 
@@ -238,7 +238,7 @@ final class GetTrafficAnomaliesTool extends AbstractAkvoradoTool
                 'port_id' => (int) $port->port_id,
                 'ifName' => (string) ($port->ifName ?? ''),
                 'ifAlias' => trim((string) ($port->ifAlias ?? '')),
-                'is_lag' => (($port->ifType ?? null) === 'ieee8023adLag'),
+                'is_lag' => LagMembers::isLagPort($port),
             ] : null,
             'resolution' => (string) ($data['resolution'] ?? $resolution),
             'learning_days' => (int) ($data['learningDays'] ?? $learningDays),

@@ -17,6 +17,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Mcp\McpInputValidator;
 use LibreNMS\Plugins\AkvoradoFlow\Mcp\McpResponseFormatter;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter;
 use LibreNMS\Plugins\AkvoradoFlow\Services\HostCell;
+use LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers;
 use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 
 #[Name('get_traffic')]
@@ -120,7 +121,7 @@ final class GetTrafficTool extends AbstractAkvoradoTool
         if ($port !== null && ! $outAvailable) {
             $warnings[] = $outUnavailableReason ?? 'Outbound traffic is unavailable for this port under the current record mode.';
         }
-        if ($port !== null && ($port->ifType ?? null) === 'ieee8023adLag' && empty($panel['lagMembers'])) {
+        if ($port !== null && LagMembers::isLagPort($port) && empty($panel['lagMembers'])) {
             $warnings[] = 'LAG member ports are unknown in LibreNMS ports_stack; members cannot be included automatically.';
         }
         if (! empty($panel['coverage']['directions']['in']['mayBeIncomplete'])) {
@@ -260,7 +261,7 @@ final class GetTrafficTool extends AbstractAkvoradoTool
                 'port_id' => (int) $port->port_id,
                 'ifName' => (string) ($port->ifName ?? ''),
                 'ifAlias' => trim((string) ($port->ifAlias ?? '')),
-                'is_lag' => (($port->ifType ?? null) === 'ieee8023adLag'),
+                'is_lag' => LagMembers::isLagPort($port),
                 'lag_members_included' => ! empty($panel['lagIncluded']),
                 'lag_members' => array_values(array_map(
                     static fn (array $m): array => ['port_id' => (int) ($m['port_id'] ?? 0), 'ifName' => (string) ($m['ifName'] ?? '')],

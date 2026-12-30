@@ -361,12 +361,14 @@ final class RecordMode
             ];
         }
 
-        $ifName = is_string($port->ifName ?? null) ? trim($port->ifName) : '';
-        $isAggregate = ($port->ifType ?? null) === 'ieee8023adLag';
-        if (($isAggregate || $mode === self::ENTERING) && ! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php')) {
+        if (! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php')) {
             require_once __DIR__.'/LagMembers.php';
         }
-        $lagMembers = $isAggregate ? LagMembers::forPort($port) : [];
+        $ifName = is_string($port->ifName ?? null) ? trim($port->ifName) : '';
+        $isAggregate = LagMembers::isLagPort($port);
+        $resolvedLag = $isAggregate ? LagMembers::resolveLagForPort($port) : null;
+        $lagMembers = $resolvedLag !== null ? $resolvedLag['members'] : [];
+        $isJuniperUnitLag = $resolvedLag !== null && ! empty($resolvedLag['isJuniperUnitLag']);
         $lagIncluded = $includeLagMembers && count($lagMembers) > 0;
         $parentLag = (! $isAggregate && $mode === self::ENTERING)
             ? LagMembers::parentLagForPort($port)
@@ -390,11 +392,13 @@ final class RecordMode
             array_column($lagMembers, 'ifName'),
             static fn ($n): bool => is_string($n) && $n !== ''
         ));
-        $allLagNames = $memberNames !== []
-            ? array_values(array_unique(array_merge([$ifName], $memberNames)))
-            : [$ifName];
+        $allLagNames = ($resolvedLag !== null && $resolvedLag['flowInterfaces'] !== [])
+            ? $resolvedLag['flowInterfaces']
+            : ($memberNames !== []
+                ? array_values(array_unique(array_merge([$ifName], $memberNames)))
+                : [$ifName]);
 
-        $inInterfaces = $lagIncluded ? $allLagNames : $ifName;
+        $inInterfaces = ($lagIncluded || $isJuniperUnitLag) ? $allLagNames : $ifName;
         $outInterfaces = $inInterfaces;
         $outAvailable = true;
         $outUnavailableReason = null;

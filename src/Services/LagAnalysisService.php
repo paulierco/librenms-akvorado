@@ -570,13 +570,14 @@ final class LagAnalysisService
                 $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIp, $logicalIf, $discovered, $startIso, $endIso, $recordMode, $lagScope): array {
                     $requests = [];
                     if ($logicalIf !== null) {
-                        $logicalOut = ($lagScope['outInterfaces'] !== $lagScope['inInterfaces']) ? $lagScope['outInterfaces'] : null;
+                        $logicalIn = $lagScope['inInterfaces'] ?? $logicalIf;
+                        $logicalOut = ($lagScope['outInterfaces'] !== $logicalIn) ? $lagScope['outInterfaces'] : null;
                         $logicalDir = $lagScope['outAvailable'] ? 'both' : 'in';
                         $requests['logical'] = [
                             'endpoint' => 'graph/line',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => FlowQuery::filter($exporterIp, $logicalIf, $logicalDir, [], $recordMode, $logicalOut),
+                                'filter' => FlowQuery::filter($exporterIp, $logicalIn, $logicalDir, [], $recordMode, $logicalOut),
                                 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                             ],
                         ];

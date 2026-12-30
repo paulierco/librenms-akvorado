@@ -170,7 +170,7 @@ final class AnalyzeTrafficSpikeTool extends AbstractAkvoradoTool
         if (is_string($dossier['outUnavailableReason'] ?? null) && $dossier['outUnavailableReason'] !== '') {
             $warnings[] = $dossier['outUnavailableReason'];
         }
-        if (($port->ifType ?? null) === 'ieee8023adLag' && LagMembers::forPort($port) === []) {
+        if (LagMembers::isLagPort($port) && LagMembers::forPort($port) === []) {
             $warnings[] = 'LAG member ports are unknown in LibreNMS ports_stack; members cannot be included automatically.';
         }
         if ($recordMode === RecordMode::ALL && $unkPct !== null && $unkPct >= 20.0) {
@@ -197,7 +197,7 @@ final class AnalyzeTrafficSpikeTool extends AbstractAkvoradoTool
                 'port_id' => (int) ($dossier['portId'] ?? $port->port_id),
                 'ifName' => (string) ($dossier['ifName'] ?? $port->ifName ?? ''),
                 'ifAlias' => (string) ($dossier['ifAlias'] ?? ''),
-                'is_lag' => (($port->ifType ?? null) === 'ieee8023adLag'),
+                'is_lag' => LagMembers::isLagPort($port),
             ],
             'current_avg_l3_bps' => isset($dossier['currentAvgBps']) && is_numeric($dossier['currentAvgBps']) ? (float) $dossier['currentAvgBps'] : null,
             'current_peak_l3_bps' => isset($dossier['currentPeakBps']) && is_numeric($dossier['currentPeakBps']) ? (float) $dossier['currentPeakBps'] : null,

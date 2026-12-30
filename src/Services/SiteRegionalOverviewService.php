@@ -133,7 +133,7 @@ final class SiteRegionalOverviewService
                 $buckets[$key]['unconfigured']++;
             }
 
-            if ($active && ($rateUnavailable || $bps === null)) {
+            if (($active || $unknown) && ($rateUnavailable || $bps === null)) {
                 $buckets[$key]['unavailableCount']++;
                 $buckets[$key]['incomplete'] = true;
             } else {
@@ -540,8 +540,8 @@ final class SiteRegionalOverviewService
                 'expected' => $isExpected,
                 'unknown' => $isUnknown,
                 'silent' => $isSilent,
-                'rate_bps' => $isActive ? $rateBps : ($rateBps ?? 0.0),
-                'rate_unavailable' => $isActive && $rateUnavailable,
+                'rate_bps' => (! $collectorReachable) ? null : ($isActive ? $rateBps : ($rateBps ?? 0.0)),
+                'rate_unavailable' => ! $collectorReachable || ($isActive && $rateUnavailable),
             ];
         }
 
@@ -552,7 +552,7 @@ final class SiteRegionalOverviewService
         // 2. Query Akvorado for current vs. previous period total (and Akvorado dimension breakdown if selected).
         $groupTotalsIncomplete = $unavailableActiveCount > 0;
         $observedTrafficIncomplete = $unavailableActiveCount > 0;
-        $observedTrafficBps = ($unavailableActiveCount > 0 && $availableActiveCount === 0)
+        $observedTrafficBps = (! $collectorReachable || ($unavailableActiveCount > 0 && $availableActiveCount === 0))
             ? null
             : $probeSumBps;
         $previousTrafficBps = null;

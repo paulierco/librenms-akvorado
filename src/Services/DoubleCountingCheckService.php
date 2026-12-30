@@ -11,6 +11,9 @@ use Illuminate\Support\Facades\Log;
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
+if (! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php')) {
+    require_once __DIR__.'/LagMembers.php';
+}
 
 /**
  * On-demand administrator diagnostic ("Check for double counting").
@@ -36,13 +39,13 @@ final class DoubleCountingCheckService
     public const MAY_BELONG_TO_LAG_ENTERING_PCT = 10.0;
     public const WINDOW_MINUTES = 60;
 
-    /** Non-physical IF-MIB interface types excluded from whole-switch physical SNMP sums. */
+    /** Non-physical IF-MIB interface types excluded from whole-switch physical SNMP sums (LAGs are excluded via LagMembers::isLagPort()). */
     private const NON_PHYSICAL_IF_TYPES = [
-        'ieee8023adLag',
         'softwareLoopback',
         'l2vlan',
         'l3ipvlan',
         'propVirtual',
+        'propMultiplexor',
         'tunnel',
         'mplsTunnel',
         'bridge',
@@ -56,6 +59,9 @@ final class DoubleCountingCheckService
     /** True when a LibreNMS port represents a physical switch port (not a LAG or logical/virtual interface). */
     public static function isPhysicalPort(Port $port): bool
     {
+        if (LagMembers::isLagPort($port)) {
+            return false;
+        }
         $type = is_string($port->ifType ?? null) ? trim($port->ifType) : '';
 
         return $type === '' || ! in_array($type, self::NON_PHYSICAL_IF_TYPES, true);
@@ -345,9 +351,12 @@ final class DoubleCountingCheckService
                     'lagIfName' => (string) $info['lagIfName'],
                     'lagLabel' => (string) $info['lagLabel'],
                     'members' => [],
+                    'flowIfNames' => [],
                 ];
             }
-            if (empty($info['isLag'])) {
+            $verifiedLags[$lagId]['flowIfNames'][$ifName] = $ifName;
+            // SNMP totals MUST sum only physical members, never logical units (e.g. Juniper ae38.0 / xe-0/0/38.0).
+            if (empty($info['isLag']) && empty($info['isUnit'])) {
                 foreach ($allPorts as $pid => $pObj) {
                     if (trim((string) ($pObj->ifName ?? '')) === $ifName) {
                         $verifiedLags[$lagId]['members'][$pid] = $pObj;
@@ -361,7 +370,7 @@ final class DoubleCountingCheckService
         // Detect LAG ports without verified LibreNMS ports_stack membership (never guess members).
         $skippedUnknownLags = [];
         foreach ($allPorts as $pid => $p) {
-            if (($p->ifType ?? null) === 'ieee8023adLag' && ! isset($verifiedLags[$pid])) {
+            if (LagMembers::isLagPort($p) && ! isset($verifiedLags[$pid])) {
                 $lbl = trim((string) ($p->ifName ?: ($p->ifDescr ?: 'Port #'.$pid)));
                 $skippedUnknownLags[] = $lbl;
             }
@@ -476,7 +485,10 @@ final class DoubleCountingCheckService
             if (! $allMembersHaveRrd) {
                 continue;
             }
-            $flowIfs = array_values(array_unique(array_merge([$lag['lagIfName']], $memberIfNames)));
+            $flowIfs = array_values(array_unique(array_filter(
+                array_merge([$lag['lagIfName']], array_values($lag['flowIfNames']), $memberIfNames),
+                static fn (string $n): bool => $n !== '' && FlowQuery::validInterfaceName($n)
+            )));
             $candidates[] = [
                 'isLag' => true,
                 'portId' => $lagId,
