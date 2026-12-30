@@ -19,6 +19,9 @@ jobs:
         with:
           php-version: ${{ matrix.php-version }}
           extensions: json, mbstring
+          tools: composer
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
       - name: PHP syntax lint
         run: find src config routes tests -name '*.php' -exec php -l {} + >/dev/null
       - name: Run PHP test suites

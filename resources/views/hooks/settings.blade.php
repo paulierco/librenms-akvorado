@@ -14,6 +14,9 @@
     <style>
         .akv-settings-page code { overflow-wrap: anywhere; }
         .akv-settings-page .checkbox label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; max-width: 100%; }
+        .akv-mcp-snippet-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+        .akv-mcp-pre { margin: 0 0 12px; font-size: 11.5px; line-height: 1.45; white-space: pre; overflow-x: auto; padding: 8px 10px; border-radius: 4px; }
+        .akv-mcp-pre-cli { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
     </style>
     @include('akvorado-flow::partials.subnav', ['active' => 'settings'])
     <div class="panel panel-default">
@@ -264,6 +267,113 @@
             </div>
         </div>
 
+        @php
+            $mcpAvailClass = \LibreNMS\Plugins\AkvoradoFlow\Mcp\McpAvailability::class;
+            $mcpAvail = array_key_exists('mcpAvailable', get_defined_vars())
+                ? (bool) $mcpAvailable
+                : (class_exists($mcpAvailClass) ? $mcpAvailClass::isInstalled() : false);
+            $mcpUnavailReason = $mcpUnavailableReason ?? ($mcpAvail
+                ? null
+                : (class_exists($mcpAvailClass) ? $mcpAvailClass::unavailableReason() : 'The official laravel/mcp (^1.4) package is not installed.'));
+            $mcpUrl = is_string($mcpEndpointUrl ?? null) && $mcpEndpointUrl !== '' ? $mcpEndpointUrl : '/api/v1/akvorado/mcp';
+            $mcpOn = $checked('mcp_enabled', false);
+            $fmtJson = static function (array $obj): string {
+                $raw = json_encode($obj, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}';
+                return (string) preg_replace_callback('/^ +/m', static fn (array $m): string => str_repeat(' ', intdiv(strlen($m[0]), 2)), $raw);
+            };
+            $agyCli = 'agy mcp add --type http -H "Authorization: Bearer YOUR_TOKEN" librenms-akvorado '.$mcpUrl;
+            $agyJson = $fmtJson([
+                'mcpServers' => [
+                    'librenms-akvorado' => [
+                        'serverUrl' => $mcpUrl,
+                        'headers' => ['Authorization' => 'Bearer YOUR_TOKEN'],
+                    ],
+                ],
+            ]);
+            $claudeCli = 'claude mcp add --transport http librenms-akvorado '.$mcpUrl.' --header "Authorization: Bearer YOUR_TOKEN"';
+            $claudeJson = $fmtJson([
+                'mcpServers' => [
+                    'librenms-akvorado' => [
+                        'type' => 'http',
+                        'url' => $mcpUrl,
+                        'headers' => ['Authorization' => 'Bearer YOUR_TOKEN'],
+                    ],
+                ],
+            ]);
+        @endphp
+        <div class="panel panel-default" id="akv-ai-mcp-section">
+            <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <strong>AI access (MCP)</strong>
+                @if(!$mcpAvail)
+                    <span class="label label-warning">Unavailable</span>
+                @elseif($mcpOn)
+                    <span class="label label-success">Enabled</span>
+                @else
+                    <span class="label label-default">Off by default</span>
+                @endif
+            </div>
+            <div class="panel-body">
+                @if(!$mcpAvail)
+                    <div class="alert alert-warning" style="margin-bottom:12px">
+                        <strong>MCP server unavailable:</strong> {{ $mcpUnavailReason }}
+                    </div>
+                @endif
+
+                <div class="checkbox" style="margin-top:0">
+                    <label>
+                        <input type="hidden" name="settings[mcp_enabled]" value="0">
+                        <input type="checkbox" id="akv-set-mcp-enabled" name="settings[mcp_enabled]" value="1" @checked($mcpOn) @disabled(!$mcpAvail)>
+                        Enable built-in read-only MCP server <small class="text-muted"><code>AKVORADO_FLOW_MCP_ENABLED</code></small>
+                    </label>
+                </div>
+
+                <p class="help-block" style="margin-top:4px;margin-bottom:6px">
+                    The AI app receives the traffic data it asks for, including IP addresses and hostnames.
+                </p>
+                <p class="help-block" style="margin-top:0;margin-bottom:12px">
+                    Create a separate LibreNMS user with only the device and port access the AI needs, and use an API token for that user — the same token can also be used for the LibreNMS API.
+                </p>
+
+                <div class="form-group">
+                    <label for="akv-mcp-endpoint-url">MCP Endpoint URL</label>
+                    <div class="input-group">
+                        <input id="akv-mcp-endpoint-url" type="text" class="form-control" readonly value="{{ $mcpUrl }}" style="font-family:monospace;font-size:12px">
+                        <span class="input-group-btn">
+                            <button type="button" class="btn btn-default akv-copy-btn" data-akv-copy-target="akv-mcp-endpoint-url">Copy</button>
+                        </span>
+                    </div>
+                    <p class="help-block" style="margin-bottom:0">Read-only Streamable HTTP endpoint (<code>POST</code>, authenticated with <code>Authorization: Bearer YOUR_TOKEN</code>, 30 req/min per user). When switched off, all requests return HTTP 404 immediately.</p>
+                </div>
+
+                <div class="row" style="margin-top:12px">
+                    <div class="col-md-6">
+                        <div class="akv-mcp-snippet-head">
+                            <strong>Antigravity</strong>
+                            <div style="display:flex;gap:4px">
+                                <button type="button" class="btn btn-default btn-xs akv-copy-btn" data-akv-copy-target="akv-mcp-agy-cli">Copy CLI</button>
+                                <button type="button" class="btn btn-default btn-xs akv-copy-btn" data-akv-copy-target="akv-mcp-agy-json">Copy JSON</button>
+                            </div>
+                        </div>
+                        <pre id="akv-mcp-agy-cli" class="akv-mcp-pre akv-mcp-pre-cli">{{ $agyCli }}</pre>
+                        <small class="text-muted" style="display:block;margin-bottom:4px">Or add to <code>~/.gemini/config/mcp_config.json</code>:</small>
+                        <pre id="akv-mcp-agy-json" class="akv-mcp-pre">{{ $agyJson }}</pre>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="akv-mcp-snippet-head">
+                            <strong>Claude Code</strong>
+                            <div style="display:flex;gap:4px">
+                                <button type="button" class="btn btn-default btn-xs akv-copy-btn" data-akv-copy-target="akv-mcp-claude-cli">Copy CLI</button>
+                                <button type="button" class="btn btn-default btn-xs akv-copy-btn" data-akv-copy-target="akv-mcp-claude-json">Copy JSON</button>
+                            </div>
+                        </div>
+                        <pre id="akv-mcp-claude-cli" class="akv-mcp-pre akv-mcp-pre-cli">{{ $claudeCli }}</pre>
+                        <small class="text-muted" style="display:block;margin-bottom:4px">Or add to <code>.mcp.json</code> / <code>~/.claude.json</code>:</small>
+                        <pre id="akv-mcp-claude-json" class="akv-mcp-pre">{{ $claudeJson }}</pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div class="panel panel-default">
             <div class="panel-heading"><strong>Retention &amp; Historical Time Limits</strong></div>
             <div class="panel-body">
@@ -437,6 +547,44 @@
         }).finally(function(){
             btn.disabled = false;
         });
+    });
+})();
+(function(){
+    var root = document.querySelector('.akv-settings-page');
+    if (!root) return;
+    function fallbackCopy(text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        document.body.removeChild(ta);
+        return ok;
+    }
+    root.addEventListener('click', function(ev){
+        var btn = ev.target && ev.target.closest ? ev.target.closest('.akv-copy-btn') : null;
+        if (!btn) return;
+        var targetId = btn.getAttribute('data-akv-copy-target');
+        var el = targetId ? document.getElementById(targetId) : null;
+        if (!el) return;
+        var text = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value : (el.textContent || '');
+        var orig = btn.getAttribute('data-akv-orig-label') || btn.textContent;
+        btn.setAttribute('data-akv-orig-label', orig);
+        function done(ok) {
+            btn.textContent = ok ? '✓ Copied' : 'Copy failed';
+            clearTimeout(btn._akvCopyTimer);
+            btn._akvCopyTimer = setTimeout(function(){ btn.textContent = orig; }, 1600);
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(text).then(function(){ done(true); }).catch(function(){ done(fallbackCopy(text)); });
+        } else {
+            done(fallbackCopy(text));
+        }
     });
 })();
 </script>

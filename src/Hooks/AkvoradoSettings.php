@@ -7,10 +7,15 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Hooks;
 use App\Models\Device;
 use App\Models\User;
 use Illuminate\Support\Facades\Gate;
+use LibreNMS\Plugins\AkvoradoFlow\Mcp\McpAvailability;
 use LibreNMS\Plugins\AkvoradoFlow\Services\HostCell;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver;
 use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
+
+if (! class_exists(McpAvailability::class, false) && is_file(__DIR__.'/../Mcp/McpAvailability.php')) {
+    require_once __DIR__.'/../Mcp/McpAvailability.php';
+}
 
 /**
  * Native LibreNMS Plugin Admin settings page (Overview -> Plugins -> Akvorado Settings).
@@ -45,6 +50,21 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
         unset($effective['bearer_token']);
         $effective['ot_security_enabled'] = PluginSettings::isOtSecurityEnabled($effective);
         $effective['firewall_readiness_enabled'] = PluginSettings::isFirewallReadinessEnabled($effective);
+        $effective['mcp_enabled'] = PluginSettings::isMcpEnabled($effective);
+
+        $mcpAvailable = McpAvailability::isInstalled();
+        $mcpUnavailableReason = McpAvailability::unavailableReason();
+        $mcpEndpointUrl = '/api/v1/akvorado/mcp';
+        if (function_exists('url')) {
+            try {
+                $candidateUrl = url('/api/v1/akvorado/mcp');
+                if (is_string($candidateUrl) && $candidateUrl !== '') {
+                    $mcpEndpointUrl = $candidateUrl;
+                }
+            } catch (\Throwable) {
+                $mcpEndpointUrl = '/api/v1/akvorado/mcp';
+            }
+        }
         $currentCustomPorts = array_key_exists('custom_port_names', $settings)
             ? (string) $settings['custom_port_names']
             : (string) ($effective['custom_port_names'] ?? '');
@@ -87,6 +107,9 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
             'customPortNamesHash' => PluginSettings::customPortNamesHash($currentCustomPorts),
             'communityPortsMeta' => PortNameResolver::communityMetadata(),
             'recordModeDevices' => $recordModeDevices,
+            'mcpAvailable' => $mcpAvailable,
+            'mcpUnavailableReason' => $mcpUnavailableReason,
+            'mcpEndpointUrl' => $mcpEndpointUrl,
         ];
     }
 }

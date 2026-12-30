@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.38.0
+
+- **Breaking Requirement Update (Laravel 11 Dropped):**
+  - Added `"laravel/mcp": "^1.4"` and updated `illuminate/support`, `illuminate/http`, and `laravel/framework` constraints to `"^12.41.1 || ^13.0"` while keeping PHP `"^8.2"`. Support for Laravel 11 has been dropped to use the official `laravel/mcp` package.
+  - Graceful degradation: if `laravel/mcp` classes are missing from the host vendor tree, the rest of the plugin (tabs, pages, REST API, and settings) continues working and the Settings page clearly explains that MCP is unavailable and why.
+- **Built-in, Read-Only MCP Server (`POST /api/v1/akvorado/mcp`):**
+  - Added `AkvoradoMcpServer` backed by the official `laravel/mcp` (`^1.4`) package, supporting both the stateless `2026-07-28` protocol (`server/discover`, `tools/list`, `tools/call` with required headers) and legacy `initialize`-based clients (`2025-11-25`, `2025-06-18`).
+  - Opt-in admin setting `mcp_enabled` (default **OFF**, env `AKVORADO_FLOW_MCP_ENABLED`), saved via `PluginSettings::withSettingsLock()` / `readFreshSettings()` / `saveFreshSettings()` and read fresh from the database on every request via `EnsureMcpEnabled` middleware so switching it off works immediately (including with cached routes).
+  - Security controls: uses LibreNMS's `api` middleware (`Authorization: Bearer <token>`, no OAuth, rejects URL query tokens with HTTP `401`), enforces `30` requests/minute per user (`throttle:30,1`), retains `laravel/mcp`'s `ValidateOrigin` check without ever setting allowed origins to `*`, returns HTTP `404` across `GET`, `POST`, and `DELETE` whenever MCP is off, the plugin is disabled, `laravel/mcp` is missing, or no Akvorado URL is configured, and logs one audit line per tool call (`tool`, `user_id`, `duration_ms`, `status`) without ever logging tokens, arguments, or results.
+- **Shared Analytics Service & 8 Read-Only MCP Tools (`AkvoradoAnalyticsApiService`, `src/Mcp/Tools/*`):**
+  - Extracted shared query and lookup logic from `AkvoradoApiV1Controller` into `AkvoradoAnalyticsApiService` so REST API v1 and MCP tools run the exact same Akvorado queries, record modes (`All records`, `Leaving only`, `Entering only`), LAG names, custom port names, `"Unavailable"` (`null`) handling, and LibreNMS `view` / `hasAccess()` authorization without internal HTTP calls. Existing REST API endpoints, fields, and `resolveOptionalPort()` behavior remain unchanged; when MCP is disabled, queries, cache keys, pages, and REST responses remain identical to v0.37.0.
+  - Exposes exactly 8 `#[IsReadOnly(true)]` tools with strict input validation (`additionalProperties: false`, `period` enum `15|60|360|1440|10080`, ISO 8601 + timezone `start`/`end` alternative, strict port lookup failing with zero Akvorado queries on unknown `ifName`, ambiguity errors listing only authorized matches, identical not-found/access-denied errors, no `raw_filter` or forced cache refresh): `find_devices_and_ports`, `get_exporter_health`, `get_traffic`, `get_top_talkers`, `get_conversations`, `investigate_ip`, `analyze_traffic_spike`, and `get_traffic_anomalies`.
+  - Structured + mirrored JSON text answers with exact UTC `start`/`end`, explicit units on every number, `record_mode` + readable label, comprehensive `warnings`, `null` + reason for unavailable values (never `0`), default 10 / max 25 rows, optional `include_points` capped at 60 points per series, ~40 KB valid-JSON size cap (`truncated` + `removed_rows`), redacted upstream errors, and server instructions guarding against prompt injection in network strings while explaining sampling and all three record modes.
+- **Settings UI & Documentation (`settings.blade.php`, `AkvoradoSettings`, `README.md`, `docs/mcp-tools.json`):**
+  - Added the **AI access (MCP)** section to Plugin Settings with on/off switch, endpoint URL + HTTP-safe copy button, privacy disclosure, dedicated-user guidance, and copyable Antigravity & Claude Code configuration examples using `YOUR_TOKEN` (never displaying or creating real tokens).
+  - Updated `README.md` with **Use with AI apps (MCP)** and noted in `docs/mcp-tools.json` that the built-in MCP server is now the recommended integration path while preserving all existing tool names.
+
 ## v0.37.0
 
 - **Per-Exporter `"Traffic records to count"` Setting (`RecordMode`, `PluginSettings`, `AkvoradoSettingsController`, `settings.blade.php`):**
