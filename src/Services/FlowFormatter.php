@@ -714,6 +714,79 @@ final class FlowFormatter
     }
 
     /**
+     * Resolve switch interface badge entries for a single talker IP on a given side ('source' or 'destination').
+     *
+     * Priority order (ensures egress-only/ingress-only exporters resolve an endpoint's own attached
+     * port via the reverse flow before falling back to the uplink port):
+     * 1. Primary flow direction (`bySource` InIfName for sources; `byDestination` OutIfName for destinations)
+     * 2. Local switch FDB / device-local interface match for this IP
+     * 3. Opposite flow direction (`byDestination` for sources; `bySource` for destinations)
+     * 4. Direction fallback (`bySourceFallback` with `out:` / `byDestinationFallback` with `in:`)
+     *
+     * @param array<string,mixed> $convInterfaces Output of `conversationInterfaces()`
+     * @param ?array<string,mixed> $localPort Optional local FDB/device port entry for this IP
+     * @return array{ports: list<array<string,mixed>>, more: list<string>}
+     */
+    public static function resolveTalkerSwitchPorts(
+        string $ip,
+        string $side,
+        array $convInterfaces,
+        ?array $localPort = null
+    ): array {
+        $primaryMap = $side === 'destination' ? ($convInterfaces['byDestination'] ?? []) : ($convInterfaces['bySource'] ?? []);
+        $oppositeMap = $side === 'destination' ? ($convInterfaces['bySource'] ?? []) : ($convInterfaces['byDestination'] ?? []);
+        $dirFallbackMap = $side === 'destination' ? ($convInterfaces['byDestinationFallback'] ?? []) : ($convInterfaces['bySourceFallback'] ?? []);
+
+        $out = [];
+        $seen = [];
+        $more = [];
+
+        $addEntry = static function (array $entry) use (&$out, &$seen, &$more): void {
+            $name = (string) ($entry['ifName'] ?? '');
+            if ($name === '' || isset($seen[$name])) {
+                return;
+            }
+            $seen[$name] = true;
+            if (count($out) < 2) {
+                $out[] = $entry;
+            } else {
+                $dir = is_string($entry['dir'] ?? null) ? $entry['dir'].': ' : '';
+                $more[] = $dir.$name;
+            }
+        };
+
+        // 1. Primary flow direction (InIfName for sources, OutIfName for destinations)
+        foreach ($primaryMap[$ip] ?? [] as $r) {
+            $addEntry(['ifName' => (string) ($r['ifName'] ?? ''), 'source' => 'flow', 'dir' => null]);
+        }
+
+        // 2. Local switch ARP/FDB (or device-local) port when known for this IP
+        if ($localPort !== null && ! empty($localPort['ifName'])) {
+            $addEntry($localPort);
+        }
+
+        // 3. Opposite direction identifies where the IP is attached on egress-only / ingress-only exporters
+        if ($out === []) {
+            foreach ($oppositeMap[$ip] ?? [] as $r) {
+                $addEntry(['ifName' => (string) ($r['ifName'] ?? ''), 'source' => 'flow', 'dir' => null]);
+            }
+        }
+
+        // 4. Last-resort directional fallback (e.g. unidirectional flow with unknown InIfName -> out: uplink)
+        if ($out === []) {
+            foreach ($dirFallbackMap[$ip] ?? [] as $r) {
+                $addEntry([
+                    'ifName' => (string) ($r['ifName'] ?? ''),
+                    'source' => 'flow',
+                    'dir' => is_string($r['dir'] ?? null) ? $r['dir'] : ($side === 'destination' ? 'in' : 'out'),
+                ]);
+            }
+        }
+
+        return ['ports' => $out, 'more' => $more];
+    }
+
+    /**
      * Index Akvorado observed switch interfaces (`InIfName`, `OutIfName`) from a 4-column
      * `['Proto', 'DstPort', 'InIfName', 'OutIfName']` Sankey response, keyed by canonical
      * `PROTO/PORT` (matching `portAnalytics()` labels, e.g. `TCP/443`, `UDP/53`).

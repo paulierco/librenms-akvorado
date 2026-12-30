@@ -52,12 +52,14 @@ final class ExporterInventory
     {
         $minutes = max(5, min(1440, (int) config('akvorado-flow.inventory_probe_minutes', self::PROBE_MINUTES)));
         $urlHash = hash('sha256', (string) config('akvorado-flow.url', ''));
+        $limit = method_exists($this->client, 'boundedLimit')
+            ? $this->client->boundedLimit(250)
+            : (method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50);
         try {
-            $parsed = Cache::remember('akvorado-flow-v080-observed-addresses-'.$minutes.':'.$urlHash,
+            $parsed = Cache::remember('akvorado-flow-v0346-observed-addresses-'.$minutes.'-'.$limit.':'.$urlHash,
                 max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300))),
-                function () use ($minutes): array {
+                function () use ($minutes, $limit): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-                    $limit = method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50;
                     $response = $this->client->post('graph/line', [
                         'dimensions' => ['ExporterAddress'],
                         'start' => $now->modify('-'.$minutes.' minutes')->format('Y-m-d\TH:i:s\Z'),

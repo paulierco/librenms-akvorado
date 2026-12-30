@@ -25,10 +25,14 @@ final class PeriodComparison
         ], static fn ($curve) => ! empty($curve['samples']));
         $directions = array_keys($currentCurves);
 
+        $convLimit = method_exists($this->client, 'boundedLimit')
+            ? $this->client->boundedLimit(FlowQuery::CONVERSATION_RANK_LIMIT)
+            : max(1, min(FlowQuery::CONVERSATION_RANK_LIMIT, method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50));
+
         $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
-        $key = 'akvorado-period-comparison-v2:'.hash('sha256', json_encode([
+        $key = 'akvorado-period-comparison-v3:'.hash('sha256', json_encode([
             config('akvorado-flow.url'), $ip, $interfaces, $metric, $focus, $directions,
-            $previousStart->getTimestamp(), $start->getTimestamp(),
+            $previousStart->getTimestamp(), $start->getTimestamp(), $convLimit,
         ], JSON_THROW_ON_ERROR));
         $previous = Cache::get($key);
         if (! is_array($previous)) {
@@ -41,7 +45,7 @@ final class PeriodComparison
             }
             $requests['conversations'] = [
                 'endpoint' => 'graph/sankey',
-                'payload' => FlowQuery::sankey($ip, $interfaces, $minutes, $start, ['SrcAddr', 'DstAddr'], FlowQuery::CONVERSATION_RANK_LIMIT, $focus, $previousStart),
+                'payload' => FlowQuery::sankey($ip, $interfaces, $minutes, $start, ['SrcAddr', 'DstAddr'], $convLimit, $focus, $previousStart),
             ];
             $responses = $this->postMany($requests);
             $hadFailure = false;
@@ -68,7 +72,7 @@ final class PeriodComparison
                 }
             }
             $conversations = FlowFormatter::conversationRows($convPayload ?? []) === null
-                ? null : FlowFormatter::conversations($convPayload, FlowQuery::CONVERSATION_RANK_LIMIT);
+                ? null : FlowFormatter::conversations($convPayload, $convLimit);
             if ($conversations === null) {
                 $hadFailure = true;
             }

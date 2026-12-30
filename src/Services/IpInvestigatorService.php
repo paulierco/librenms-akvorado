@@ -339,7 +339,7 @@ final class IpInvestigatorService
 
         // 2. Determine authorized exporters in scope.
         $mapped = [];
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
         $devices = $deviceQuery
             ->orderBy('hostname')
@@ -417,16 +417,22 @@ final class IpInvestigatorService
         $outFilter = self::buildFilter($exporterIps, $queryTarget, 'outbound');
         $inFilter = self::buildFilter($exporterIps, $queryTarget, 'inbound');
 
+        $expLimit = $this->client->boundedLimit(25);
+        $dstLimit = $this->client->boundedLimit(12);
+        $portLimit = $this->client->boundedLimit(15);
+        $convLimit = $this->client->boundedLimit(25);
+
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0140-investigate:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-investigate:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,
             'filter' => $bothFilter,
+            'limit' => $expLimit,
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter): array {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit): array {
                 $requests = [
                     'outbound' => [
                         'endpoint' => 'graph/line',
@@ -449,7 +455,7 @@ final class IpInvestigatorService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $bothFilter, 'dimensions' => ['ExporterAddress'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
+                            'limit' => $expLimit, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
                         ],
                     ],
                     'destinations' => [
@@ -457,7 +463,7 @@ final class IpInvestigatorService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $outFilter, 'dimensions' => ['DstAddr'],
-                            'limit' => 12, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                            'limit' => $dstLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                         ],
                     ],
                     'ports' => [
@@ -465,7 +471,7 @@ final class IpInvestigatorService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $bothFilter, 'dimensions' => ['Proto', 'DstPort'],
-                            'limit' => 15, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $portLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'conversations' => [
@@ -473,7 +479,7 @@ final class IpInvestigatorService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $convLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'detailedFlows' => [
@@ -481,7 +487,7 @@ final class IpInvestigatorService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $convLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'prevConversations' => [
@@ -489,7 +495,7 @@ final class IpInvestigatorService
                         'payload' => [
                             'start' => $prevStartIso, 'end' => $startIso,
                             'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 25, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $convLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ];
@@ -515,7 +521,7 @@ final class IpInvestigatorService
         $inLine = $raw['inbound'] !== null ? FlowFormatter::line($raw['inbound'], $metric, $minutes) : null;
         $seen = self::firstAndLastSeen($outLine, $inLine);
 
-        $rawExporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], $metric, 25, 'ExporterAddress') : [];
+        $rawExporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], $metric, $expLimit, 'ExporterAddress') : [];
         $observingExporters = [];
         foreach ($rawExporters as $row) {
             if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
@@ -533,7 +539,7 @@ final class IpInvestigatorService
 
         $destinations = [];
         if ($raw['destinations'] !== null) {
-            foreach (FlowFormatter::rankings($raw['destinations'], 'l3bps', 12, 'DstAddr') as $row) {
+            foreach (FlowFormatter::rankings($raw['destinations'], 'l3bps', $dstLimit, 'DstAddr') as $row) {
                 if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
                     continue;
                 }
@@ -545,11 +551,11 @@ final class IpInvestigatorService
             }
         }
 
-        $protoPorts = $raw['ports'] !== null ? FlowFormatter::protocolPorts($raw['ports'], 15) : [];
-        $services = FlowFormatter::portBreakdown($protoPorts, 12);
-        $conversations = $raw['conversations'] !== null ? FlowFormatter::conversations($raw['conversations'], 25) : [];
-        $prevConversations = $raw['prevConversations'] !== null ? FlowFormatter::conversations($raw['prevConversations'], 25) : [];
-        $detailedFlows = $raw['detailedFlows'] !== null ? FlowFormatter::detailedFlows($raw['detailedFlows'], 25) : [];
+        $protoPorts = $raw['ports'] !== null ? FlowFormatter::protocolPorts($raw['ports'], $portLimit) : [];
+        $services = FlowFormatter::portBreakdown($protoPorts, min(12, $portLimit));
+        $conversations = $raw['conversations'] !== null ? FlowFormatter::conversations($raw['conversations'], $convLimit) : [];
+        $prevConversations = $raw['prevConversations'] !== null ? FlowFormatter::conversations($raw['prevConversations'], $convLimit) : [];
+        $detailedFlows = $raw['detailedFlows'] !== null ? FlowFormatter::detailedFlows($raw['detailedFlows'], $convLimit) : [];
 
         $targetIp = $queryTarget['type'] === 'ip' ? $queryTarget['value'] : null;
         $newPeersList = $raw['prevConversations'] !== null

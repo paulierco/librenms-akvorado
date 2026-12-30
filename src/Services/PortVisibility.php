@@ -57,8 +57,11 @@ final class PortVisibility
         $observations = ['ingress' => [], 'egress' => []];
         $url = config('akvorado-flow.url');
         $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
+        $batchSize = method_exists($this->client, 'boundedLimit')
+            ? $this->client->boundedLimit(25)
+            : max(1, min(25, method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50));
         $pending = [];
-        foreach (array_chunk($names, 25) as $chunkIndex => $batch) {
+        foreach (array_chunk($names, $batchSize) as $chunkIndex => $batch) {
             foreach (array_keys($observations) as $direction) {
                 try {
                     $query = FlowQuery::interfaceVisibility($ip, $batch, $direction, $start, $end);

@@ -140,57 +140,13 @@
     };
     $validIp = static fn ($value): bool => is_string($value) && $value !== '::' && (bool) filter_var($value, FILTER_VALIDATE_IP);
     $validPort = static fn ($value): bool => is_scalar($value) && preg_match('/\A[0-9]{1,5}\z/D', (string)$value) && (int)$value <= 65535;
-    $switchPortsForIp = static function (string $ip, string $side) use ($convInterfaces, $localPortForIp, $validIp): array {
-        $primaryMap = $side === 'destination' ? ($convInterfaces['byDestination'] ?? []) : ($convInterfaces['bySource'] ?? []);
-        $oppositeMap = $side === 'destination' ? ($convInterfaces['bySource'] ?? []) : ($convInterfaces['byDestination'] ?? []);
-        $dirFallbackMap = $side === 'destination' ? ($convInterfaces['byDestinationFallback'] ?? []) : ($convInterfaces['bySourceFallback'] ?? []);
-
-        $out = [];
-        $seen = [];
-        $more = [];
-
-        $addEntry = static function (array $entry) use (&$out, &$seen, &$more): void {
-            $name = (string) ($entry['ifName'] ?? '');
-            if ($name === '' || isset($seen[$name])) {
-                return;
-            }
-            $seen[$name] = true;
-            if (count($out) < 2) {
-                $out[] = $entry;
-            } else {
-                $dir = is_string($entry['dir'] ?? null) ? $entry['dir'].': ' : '';
-                $more[] = $dir.$name;
-            }
-        };
-
-        // 1. Primary flow direction (InIfName for sources, OutIfName for destinations)
-        foreach ($primaryMap[$ip] ?? [] as $r) {
-            $addEntry(['ifName' => (string) ($r['ifName'] ?? ''), 'source' => 'flow', 'dir' => null]);
-        }
-
-        // 2. Local switch ARP/FDB port when known for this IP
-        $fdb = $validIp($ip) ? $localPortForIp($ip) : null;
-        if ($fdb !== null && !empty($fdb['ifName'])) {
-            $addEntry($fdb);
-        }
-
-        // 3. Fallback when primary direction was absent (e.g. egress-only sFlow where InIfName=unknown)
-        if ($out === []) {
-            foreach ($dirFallbackMap[$ip] ?? [] as $r) {
-                $addEntry([
-                    'ifName' => (string) ($r['ifName'] ?? ''),
-                    'source' => 'flow',
-                    'dir' => is_string($r['dir'] ?? null) ? $r['dir'] : ($side === 'destination' ? 'in' : 'out'),
-                ]);
-            }
-            if ($out === []) {
-                foreach ($oppositeMap[$ip] ?? [] as $r) {
-                    $addEntry(['ifName' => (string) ($r['ifName'] ?? ''), 'source' => 'flow', 'dir' => null]);
-                }
-            }
-        }
-
-        return ['ports' => $out, 'more' => $more];
+    $switchPortsForIp = static function (string $ip, string $side) use ($fmt, $convInterfaces, $localPortForIp, $validIp): array {
+        return $fmt::resolveTalkerSwitchPorts(
+            $ip,
+            $side,
+            $convInterfaces,
+            $validIp($ip) ? $localPortForIp($ip) : null
+        );
     };
     $servicePortsForIp = static function (string $ip, string $side) use ($servicePorts): array {
         $primaryMap = $side === 'destination' ? ($servicePorts['byDestination'] ?? []) : ($servicePorts['bySource'] ?? []);
@@ -272,7 +228,6 @@
         .akv-viz .akv-rank-main, .akv-viz .akv-peer-main { display:flex;flex-direction:column;gap:3px;min-width:0 }
         .akv-viz .akv-peer-main { max-width:78% }
         .akv-viz .akv-peer-row .akv-peer-main .akv-row-label { max-width:100% }
-        .akv-viz .akv-talker-ports { display:flex;flex-wrap:wrap;align-items:center;gap:4px }
         .akv-viz .akv-donut-link { color:var(--akv-link-ink);text-decoration:none }
         .akv-viz .akv-donut-link:hover { text-decoration:underline }
         .akv-viz .akv-peak-link { display:inline-block;margin-top:4px;font-size:11px;color:var(--akv-link-ink);text-decoration:underline }

@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.34.6
+
+> **Important upgrade notice:** On Akvorado installations using the default `console.dimensions-limit` (50), **OT Security** and **Firewall Readiness** (as well as Dependency Mapping and switch-level anomaly port lookups) sent `limit` values above 50, which Akvorado rejected with an HTTP error — causing **OT Security** and **Firewall Readiness** to silently display empty results or `0 violations`. **Please re-check your OT Security and Firewall Readiness pages after updating to `v0.34.6`.**
+
+- **Respect Akvorado `console.dimensions-limit` Across All Graph Queries:**
+  - Added `AkvoradoClient::boundedLimit(int $wanted): int` and applied it across `OtSecurityService`, `FirewallMigrationService`, `DependencyMapService`, `AnomalyDetectionService`, `ExporterHealthService` (fixing `max(50, ...)` ignoring limits below 50), `ExporterInventory`, `TrafficService`, `GlobalTrafficService`, `IpInvestigatorService`, `PathInvestigationService`, `SiteRegionalOverviewService`, `BroadcastMulticastService`, `QosAnalysisService`, `SpikeInvestigationService`, `LanPortInvestigationService`, `PortVisibility`, and `PeriodComparison`.
+  - Updated formatter caps, truncation detection, `generalLimit`/`otPortLimit`/`sliceLimit`, and caveat text to reflect the effective bounded limit, and bumped cache key prefixes with the effective limit included so stale failed responses are never reused.
+  - Cached failed `AkvoradoClient::consoleConfiguration()` lookups (`ok = false`, limit `50`) for the rest of the request and for 30 seconds under a separate cache key so unreachable collectors do not trigger repeated `/configuration` timeouts per `boundedLimit()` call, without ever overwriting a valid cached configuration.
+- **Never Report Failed Queries as "No Findings":**
+  - **OT Security (`OtSecurityService`, `ot/index.blade.php`):** Returns `ok = false` when both `detailed` and `ot_flows` fail; when any subset of `detailed`, `ot_flows`, or `prev_ot_flows` fails, returns explicit `partial` warnings shown above the KPIs and marks KPI cards as `Incomplete` / `Unavailable` rather than displaying a clean `0 violations`.
+  - **Firewall Readiness (`FirewallMigrationService`, `firewall/index.blade.php`):** Returns `ok = false` when all baseline slices fail; counts and displays failed slices and excludes them from `X/Y windows` denominators instead of treating failed slices as empty traffic; flags unavailable post-migration comparisons without showing false `Preserved`/`Dropped after` statuses; includes failed-slice, truncation-limit, and unavailable post-migration `#` warning lines above the CSV header in `toCsv()` and writes `unavailable` (not `baseline`) in the Migration Status column when post-migration comparison fails.
+  - **Dependency Mapping (`DependencyMapService`, `dependencies/index.blade.php`):** Explicitly reports Akvorado query failures when both queries fail; when only the `recent` query fails, preserves baseline dependencies without falsely classifying them as `Missing communication`.
+- **Port-Scoped FDB Authorization (`IpEnricher::resolveLocalSwitchPorts()`):**
+  - Restricted local switch FDB port resolution to ports the viewer is permitted to view (`Port::hasAccess($viewer)` + `Gate::forUser($viewer)->allows('view', $port)`), closing an information leak for port-restricted users on `PortTab`.
+  - Ranked all switch FDB candidates first so when an IP's best access port is hidden from the viewer, no result is returned rather than falling back to a visible trunk/uplink port.
+- **Correct Switch Port Resolution for Egress-Only Exporters:**
+  - Extracted `FlowFormatter::resolveTalkerSwitchPorts()` from `panel.blade.php` and fixed the priority order to `primary direction → local FDB → opposite direction → directional fallback (in:/out:)`, so an endpoint attached to `1/1/5` on an egress-only exporter resolves to `1/1/5` via the reverse flow instead of `out: 2/1/1` (uplink).
+- **Site Overview & Exporter Health Verification and Count/Link Alignment:**
+  - Checked `$known['ok']` in both `ExporterHealthService` and `SiteRegionalOverviewService`: when Akvorado's `widget/exporters` list is unavailable, unconfirmed inactive devices are classified as `unknown` (`Status unverified`) with a visible warning rather than `not_configured` (preventing false `"All expected exporters sending"` banners).
+  - Aligned Site Overview's `"N require investigation →"` count (`attentionExporters = no_flows + delayed + unknown`, excluding `device_down` and `idle`) with Exporter Health's `status=attention` filter, and added `unknown` and `not_configured` to `ExporterHealthController`'s allowed status filters.
+- **Targeted History Verification (`points >= 5`) & Failure Reporting:**
+  - Raised targeted historical `graph/line` verification queries in `AnomalyDetectionService` (new conversations) and `OtSecurityService` (new OT relationships) from `points: 4` to `points: 5` to satisfy Akvorado's `min=5,max=2000` validation constraint (verified no other `graph/line` query can drop below 5 points).
+  - Updated `anomalies.blade.php` and `ot/index.blade.php` so failed targeted history checks never report `"No newly observed high-volume conversations detected"` or a clean `0` KPI; instead they explicitly report that verification could not be completed and how many candidate pairs were unverified.
+- **Consistent Exclusion of Disabled Devices Across Fleet Pages:**
+  - Applied `where('disabled', 0)` consistently across `SiteRegionalOverviewService`, `GlobalTrafficService`, `ExporterInventoryController`, `IpInvestigatorService`, `PathInvestigationService`, `OtSecurityService`, `FirewallMigrationService`, `DependencyMapService`, and `DeviceScope` dropdown helpers — matching `ExporterHealthService` so exporter totals stay consistent across all fleet-wide views.
+- **Cleanup:**
+  - Removed duplicate `AkvoradoTab::buildSwitchPortMap()` in favor of `IpEnricher::switchPortMap()`.
+  - Removed the unused `talker_meta` branch from `resources/views/hooks/port-badges.blade.php` (and unused `.akv-talker-ports` CSS).
+  - Aligned `TrafficService`'s `conversationInterfaces` request and formatter cap to `FlowQuery::CONVERSATION_IF_LIMIT` (`30`, matching `FlowQuery::sankey()`'s cap and bounded by `dimensions-limit`).
+
 ## v0.34.5
 
 - **Spacious, Uncrowded Communications Map (Sankey):**

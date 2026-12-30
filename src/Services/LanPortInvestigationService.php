@@ -239,6 +239,7 @@ final class LanPortInvestigationService
                 $endIso = $now->format('Y-m-d\TH:i:s\Z');
                 $startIso = $now->sub(new \DateInterval('PT'.max(5, $minutes).'M'))->format('Y-m-d\TH:i:s\Z');
             }
+            $convLimit = $this->client->boundedLimit(12);
             try {
                 $res = $this->client->postPool([
                     'line' => [
@@ -254,7 +255,7 @@ final class LanPortInvestigationService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $filter, 'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 12, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $convLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ]);
@@ -263,7 +264,7 @@ final class LanPortInvestigationService
                     $flowAvgBps = (float) (FlowFormatter::line($res['line']['data'], 'l3bps', $minutes, $bounds !== null)['avg'] ?? 0.0);
                 }
                 if (! empty($res['convs']['ok']) && is_array($res['convs']['data'] ?? null)) {
-                    $conversations = FlowFormatter::conversations($res['convs']['data'], 12);
+                    $conversations = FlowFormatter::conversations($res['convs']['data'], $convLimit);
                 }
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: LAN port investigation flow query failed', ['exception_type' => get_class($e)]);

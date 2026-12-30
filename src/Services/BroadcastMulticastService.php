@@ -199,6 +199,10 @@ final class BroadcastMulticastService
                 $startIso = $now->sub(new \DateInterval('PT'.max(5, $minutes).'M'))->format('Y-m-d\TH:i:s\Z');
             }
 
+            $mcastLimit = $this->client->boundedLimit(15);
+            $bcastLimit = $this->client->boundedLimit(10);
+            $portLimit = $this->client->boundedLimit(50);
+
             try {
                 $res = $this->client->postPool([
                     'mcast' => [
@@ -207,7 +211,7 @@ final class BroadcastMulticastService
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => '('.$baseFilter.') AND (DstAddr = 224.0.0.0/4 OR DstAddr = ff00::/8)',
                             'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 15, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $mcastLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'bcast' => [
@@ -216,7 +220,7 @@ final class BroadcastMulticastService
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => '('.$baseFilter.') AND DstAddr = 255.255.255.255',
                             'dimensions' => ['SrcAddr', 'DstAddr'],
-                            'limit' => 10, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $bcastLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'ports' => [
@@ -225,19 +229,19 @@ final class BroadcastMulticastService
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $baseFilter,
                             'dimensions' => ['Proto', 'DstPort'],
-                            'limit' => 50, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $portLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ]);
 
                 if (! empty($res['mcast']['ok']) && is_array($res['mcast']['data'] ?? null)) {
-                    $mcastGroups = FlowFormatter::conversations($res['mcast']['data'], 15);
+                    $mcastGroups = FlowFormatter::conversations($res['mcast']['data'], $mcastLimit);
                 }
                 if (! empty($res['bcast']['ok']) && is_array($res['bcast']['data'] ?? null)) {
-                    $bcastFlows = FlowFormatter::conversations($res['bcast']['data'], 10);
+                    $bcastFlows = FlowFormatter::conversations($res['bcast']['data'], $bcastLimit);
                 }
                 if (! empty($res['ports']['ok']) && is_array($res['ports']['data'] ?? null)) {
-                    $discovery = self::extractDiscoveryProtocols(FlowFormatter::protocolPorts($res['ports']['data'], 50));
+                    $discovery = self::extractDiscoveryProtocols(FlowFormatter::protocolPorts($res['ports']['data'], $portLimit));
                 }
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: BUM troubleshooting query failed', ['exception_type' => get_class($e)]);

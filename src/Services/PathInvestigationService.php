@@ -317,7 +317,7 @@ final class PathInvestigationService
         $minutes = FlowQuery::window($minutes);
 
         $mapped = [];
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId);
         $devices = $deviceQuery->orderBy('hostname')->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
 
@@ -355,22 +355,24 @@ final class PathInvestigationService
         $endIso = $now->format('Y-m-d\TH:i:s\Z');
         $startIso = $now->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
 
+        $hopLimit = $this->client->boundedLimit(30);
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0210-path:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0346-path:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'fwd' => $fwdFilter,
+            'limit' => $hopLimit,
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $fwdFilter, $revFilter): array {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $fwdFilter, $revFilter, $hopLimit): array {
                 $responses = $this->client->postPool([
                     'forward' => [
                         'endpoint' => 'graph/sankey',
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $fwdFilter, 'dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'],
-                            'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $hopLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                     'reverse' => [
@@ -378,7 +380,7 @@ final class PathInvestigationService
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
                             'filter' => $revFilter, 'dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'],
-                            'limit' => 30, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                            'limit' => $hopLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ]);

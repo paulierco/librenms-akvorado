@@ -139,13 +139,20 @@ final class TrafficService
 
         $scope = $port ? 'port'.(string) ($port->port_id ?? $index) : 'device';
         $url = (string) config('akvorado-flow.url', '');
-        // Include the LAG flag, limitType, and CSV subset mode so targeted exports do not pollute full panel caches.
-        $key = 'akvorado-flow-v0340:'.hash('sha256', json_encode([
+        $convLimit = $this->boundedLimit(FlowQuery::CONVERSATION_RANK_LIMIT);
+        $protoLimit = $this->boundedLimit(20);
+        $portTimelineLimit = $this->boundedLimit(6);
+        $rankLimit = $this->boundedLimit(12);
+        $detailedLimit = $this->boundedLimit(FlowQuery::DETAILED_FLOW_LIMIT);
+        $convIfLimit = $this->boundedLimit(FlowQuery::CONVERSATION_IF_LIMIT);
+        // Include the LAG flag, limitType, effective dimensions limit, and CSV subset mode so targeted exports do not pollute full panel caches.
+        $key = 'akvorado-flow-v0346:'.hash('sha256', json_encode([
             $url, $exporter['ip'], $interfaceScope, $scope, $minutes, $metric, $dimension, $limitType, $focus,
             $now->getTimestamp(), $windowStart, $lagIncluded ? 'lag-members' : 'logical', $csvReport,
+            $convLimit, $protoLimit, $rankLimit, $detailedLimit, $convIfLimit,
         ], JSON_THROW_ON_ERROR));
         try {
-            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $metric, $dimension, $limitType, $focus, $start, $interfaceScope, $lagIncluded, $isHistorical, $csvReport): array {
+            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $metric, $dimension, $limitType, $focus, $start, $interfaceScope, $lagIncluded, $isHistorical, $csvReport, $convLimit, $protoLimit, $portTimelineLimit, $rankLimit, $detailedLimit, $convIfLimit): array {
                 $ip = $exporter['ip'];
                 $needPackets = $csvReport === null;
                 $needConversations = $csvReport === null || in_array($csvReport, ['conversations', 'previous-period'], true);
@@ -167,22 +174,22 @@ final class TrafficService
                     $batch['packets'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'pps', 'both', null, 10, $focus, $start)];
                 }
                 if ($needConversations) {
-                    $batch['conversations'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr'], FlowQuery::CONVERSATION_RANK_LIMIT, $focus, $start, $limitType)];
+                    $batch['conversations'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr'], $convLimit, $focus, $start, $limitType)];
                 }
                 if ($needProtocolPorts) {
-                    $batch['protocolPorts'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['Proto', 'DstPort'], 20, $focus, $start, $limitType)];
+                    $batch['protocolPorts'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['Proto', 'DstPort'], $protoLimit, $focus, $start, $limitType)];
                 }
                 if ($needPortTimeline) {
-                    $batch['portTimeline'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'l3bps', 'both', 'DstPort', 6, $focus, $start, $limitType)];
+                    $batch['portTimeline'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'l3bps', 'both', 'DstPort', $portTimelineLimit, $focus, $start, $limitType)];
                 }
                 if ($needRankings) {
-                    $batch['rankings'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', $dimension, 12, $focus, $start, $limitType)];
+                    $batch['rankings'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', $dimension, $rankLimit, $focus, $start, $limitType)];
                 }
                 if ($needDetailedFlows) {
-                    $batch['detailedFlows'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'], FlowQuery::DETAILED_FLOW_LIMIT, $focus, $start, $limitType)];
+                    $batch['detailedFlows'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'], $detailedLimit, $focus, $start, $limitType)];
                 }
                 if ($needConversationInterfaces) {
-                    $batch['conversationInterfaces'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'], 50, $focus, $start, $limitType)];
+                    $batch['conversationInterfaces'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'], $convIfLimit, $focus, $start, $limitType)];
                 }
 
                 $responses = $this->postMany($batch);
@@ -267,7 +274,7 @@ final class TrafficService
                         if (FlowFormatter::conversationRows($conversationPayload) === null) {
                             throw new \RuntimeException('Invalid conversation ranking response');
                         }
-                        $conversations = FlowFormatter::conversations($conversationPayload, FlowQuery::CONVERSATION_RANK_LIMIT);
+                        $conversations = FlowFormatter::conversations($conversationPayload, $convLimit);
                     } catch (\Throwable) {
                         $conversations = [];
                         $partial[] = 'Conversations unavailable';
@@ -276,7 +283,7 @@ final class TrafficService
                 $protocolPorts = [];
                 if ($needProtocolPorts) {
                     if ($responses['protocolPorts']['ok']) {
-                        $protocolPorts = FlowFormatter::protocolPorts($responses['protocolPorts']['data'], 20);
+                        $protocolPorts = FlowFormatter::protocolPorts($responses['protocolPorts']['data'], $protoLimit);
                     } else {
                         $partial[] = 'Protocol/port breakdown unavailable';
                     }
@@ -293,7 +300,7 @@ final class TrafficService
                 $rankingTimeline = ['labels' => [], 'series' => [], 'unit' => $metric];
                 if ($needRankings) {
                     if ($responses['rankings']['ok']) {
-                        $ranks = FlowFormatter::rankings($responses['rankings']['data'], $metric, 12, $dimension);
+                        $ranks = FlowFormatter::rankings($responses['rankings']['data'], $metric, $rankLimit, $dimension);
                         $rankingTimeline = FlowFormatter::groupedSeries($responses['rankings']['data'], 8, $isHistorical);
                         $rankingTimeline['unit'] = $metric;
                     } else {
@@ -310,7 +317,7 @@ final class TrafficService
                         if (! is_array($payload['rows'] ?? null) || ! is_array($payload['xps'] ?? null) || count($payload['rows']) !== count($payload['xps'])) {
                             throw new \RuntimeException('Invalid detailed conversation response');
                         }
-                        $detailedFlows = FlowFormatter::detailedFlows($payload, FlowQuery::DETAILED_FLOW_LIMIT);
+                        $detailedFlows = FlowFormatter::detailedFlows($payload, $detailedLimit);
                     } catch (\Throwable) {
                         $detailedFlows = [];
                         $partial[] = 'Detailed conversations unavailable';
@@ -319,7 +326,7 @@ final class TrafficService
                 $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
                 if ($needConversationInterfaces && ! empty($responses['conversationInterfaces']['ok'])) {
                     try {
-                        $conversationInterfaces = FlowFormatter::conversationInterfaces($responses['conversationInterfaces']['data'], 50);
+                        $conversationInterfaces = FlowFormatter::conversationInterfaces($responses['conversationInterfaces']['data'], $convIfLimit);
                     } catch (\Throwable) {
                         $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
                     }
@@ -383,9 +390,11 @@ final class TrafficService
                     if (is_array($cached)) {
                         $data['lagMemberTraffic'][$direction] = $cached;
                     } else {
+                        $lagPayload = FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start);
+                        $lagPayload['limit'] = $this->boundedLimit((int) ($lagPayload['limit'] ?? 1));
                         $missingMemberDirs[$direction] = [
                             'endpoint' => 'graph/line',
-                            'payload' => FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start),
+                            'payload' => $lagPayload,
                         ];
                     }
                 }
@@ -414,16 +423,17 @@ final class TrafficService
                 // An independent cache means switching Sankey presets does not
                 // re-run the much more expensive core dashboard queries.
                 // Never cache transient failures for the full TTL.
-                $sankeyKey = 'akvorado-sankey-v0100:'.hash('sha256', json_encode([
+                $sankeyLimit = $this->boundedLimit(FlowQuery::MAP_RANK_LIMIT);
+                $sankeyKey = 'akvorado-sankey-v0346:'.hash('sha256', json_encode([
                     $url, $exporter['ip'], $interfaceScope, $minutes, $limitType, $focus,
-                    $now->getTimestamp(), $windowStart, $sankeyView,
+                    $now->getTimestamp(), $windowStart, $sankeyView, $sankeyLimit,
                 ], JSON_THROW_ON_ERROR));
                 $sankeyResult = $this->cacheGet($sankeyKey);
                 if (! is_array($sankeyResult)) {
                     try {
                         $dimensions = FlowQuery::sankeyPreset($sankeyView);
                         $response = $this->client->post('graph/sankey', FlowQuery::sankey(
-                            $exporter['ip'], $interfaceScope, $minutes, $now, $dimensions, FlowQuery::MAP_RANK_LIMIT, $focus, $start, $limitType
+                            $exporter['ip'], $interfaceScope, $minutes, $now, $dimensions, $sankeyLimit, $focus, $start, $limitType
                         ));
                         if (! is_array($response['rows'] ?? null) || ! is_array($response['xps'] ?? null) || count($response['rows']) !== count($response['xps'])) {
                             throw new \RuntimeException('Invalid communication map response');
@@ -477,9 +487,11 @@ final class TrafficService
                             }
                         }
                     } elseif ($memberNames !== []) {
+                        $covPayload = FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start, 'l2bps');
+                        $covPayload['limit'] = $this->boundedLimit((int) ($covPayload['limit'] ?? 1));
                         $coverageRequests[$direction] = [
                             'endpoint' => 'graph/line',
-                            'payload' => FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start, 'l2bps'),
+                            'payload' => $covPayload,
                         ];
                     }
                 }
@@ -622,6 +634,16 @@ final class TrafficService
     private function cacheTtl(): int
     {
         return max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
+    }
+
+    private function boundedLimit(int $wanted): int
+    {
+        if (method_exists($this->client, 'boundedLimit')) {
+            return $this->client->boundedLimit($wanted);
+        }
+        $max = method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50;
+
+        return max(1, min($wanted, $max));
     }
 
     private function cacheGet(string $key): mixed

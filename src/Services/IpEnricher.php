@@ -8,6 +8,7 @@ use App\Models\Device;
 use App\Models\Ipv4Address;
 use App\Models\Ipv4Mac;
 use App\Models\Ipv6Address;
+use App\Models\Port;
 use App\Models\PortsFdb;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
@@ -343,7 +344,7 @@ final class IpEnricher
         if ($viewer === null || $deviceId <= 0 || $ips === []) {
             return [];
         }
-        if (! class_exists(Ipv4Mac::class) || ! class_exists(PortsFdb::class) || ! class_exists(Device::class)) {
+        if (! class_exists(Ipv4Mac::class) || ! class_exists(PortsFdb::class) || ! class_exists(Device::class) || ! class_exists(Port::class)) {
             return [];
         }
 
@@ -405,6 +406,7 @@ final class IpEnricher
 
             $macCandidates = [];
             $candidatePortIds = [];
+            $portModels = [];
             foreach ($fdbRows as $row) {
                 $port = $row->port ?? null;
                 if ($port === null) {
@@ -425,6 +427,7 @@ final class IpEnricher
                     'source' => 'fdb',
                 ];
                 $candidatePortIds[$portId] = true;
+                $portModels[$portId] = $port;
             }
 
             if ($macCandidates === []) {
@@ -432,6 +435,7 @@ final class IpEnricher
             }
 
             // 3. When a MAC appears on multiple ports of this switch, prefer the port with the fewest MACs (access port).
+            // Rank across all FDB ports first so a hidden access port never falls back to a visible trunk/uplink.
             $portMacCounts = [];
             $needsTieBreak = false;
             foreach ($macCandidates as $portsById) {
@@ -456,7 +460,8 @@ final class IpEnricher
                 }
             }
 
-            $resolved = [];
+            $bestByIp = [];
+            $winningPortIds = [];
             foreach ($ipToMacs as $ip => $macs) {
                 $choices = [];
                 foreach (array_keys($macs) as $hex) {
@@ -474,7 +479,40 @@ final class IpEnricher
 
                     return ($ca <=> $cb) ?: strnatcasecmp($a['ifName'], $b['ifName']);
                 });
-                $resolved[$ip] = $list[0];
+                $bestByIp[$ip] = $list[0];
+                $winningPortIds[$list[0]['port_id']] = true;
+            }
+
+            if ($bestByIp === []) {
+                return [];
+            }
+
+            // 4. Restrict results strictly to ports the viewer is authorized to view.
+            // If the best candidate port is hidden from the viewer, omit the IP rather than
+            // falling back to another visible port (which would show a wrong location).
+            $permittedIds = Port::query()
+                ->hasAccess($viewer)
+                ->where('device_id', $deviceId)
+                ->where('deleted', 0)
+                ->whereIn('port_id', array_keys($winningPortIds))
+                ->pluck('port_id')
+                ->all();
+            $allowedSet = [];
+            foreach ($permittedIds as $pid) {
+                $allowedSet[(int) $pid] = true;
+            }
+
+            $resolved = [];
+            foreach ($bestByIp as $ip => $best) {
+                $pid = (int) $best['port_id'];
+                if (! isset($allowedSet[$pid])) {
+                    continue;
+                }
+                $portModel = $portModels[$pid] ?? null;
+                if ($portModel !== null && ! Gate::forUser($viewer)->allows('view', $portModel)) {
+                    continue;
+                }
+                $resolved[$ip] = $best;
             }
 
             return $resolved;

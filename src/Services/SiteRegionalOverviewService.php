@@ -31,6 +31,7 @@ final class SiteRegionalOverviewService
         private readonly AkvoradoClient $client,
         private readonly ExporterResolver $resolver,
         private readonly ExporterInventory $inventory,
+        private readonly ?ExporterHealthService $health = null,
     ) {}
 
     /**
@@ -81,14 +82,16 @@ final class SiteRegionalOverviewService
      *     role:string,
      *     active:bool,
      *     expected?:bool,
+     *     unknown?:bool,
+     *     silent?:bool,
      *     rate_bps:float
      * }> $rows
-     * @return list<array{key:string,label:string,filterParam:?string,filterValue:?string,mapped:int,expected:int,active:int,silent:int,unconfigured:int,bps:float}>
+     * @return list<array{key:string,label:string,filterParam:?string,filterValue:?string,mapped:int,expected:int,active:int,silent:int,unknown:int,unconfigured:int,bps:float}>
      */
     public static function aggregateLibreNmsGroups(array $rows, string $groupBy): array
     {
         $buckets = [];
-        $add = static function (string $key, string $label, ?string $param, ?string $val, bool $active, bool $expected, float $bps) use (&$buckets): void {
+        $add = static function (string $key, string $label, ?string $param, ?string $val, bool $active, bool $expected, bool $unknown, ?bool $silentFlag, float $bps) use (&$buckets): void {
             if (! isset($buckets[$key])) {
                 $buckets[$key] = [
                     'key' => $key,
@@ -99,6 +102,7 @@ final class SiteRegionalOverviewService
                     'expected' => 0,
                     'active' => 0,
                     'silent' => 0,
+                    'unknown' => 0,
                     'unconfigured' => 0,
                     'bps' => 0.0,
                 ];
@@ -107,9 +111,13 @@ final class SiteRegionalOverviewService
             if ($active) {
                 $buckets[$key]['expected']++;
                 $buckets[$key]['active']++;
+            } elseif ($unknown) {
+                $buckets[$key]['unknown']++;
             } elseif ($expected) {
                 $buckets[$key]['expected']++;
-                $buckets[$key]['silent']++;
+                if ($silentFlag === null || $silentFlag) {
+                    $buckets[$key]['silent']++;
+                }
             } else {
                 $buckets[$key]['unconfigured']++;
             }
@@ -118,27 +126,29 @@ final class SiteRegionalOverviewService
 
         foreach ($rows as $row) {
             $active = (bool) $row['active'];
-            $expected = array_key_exists('expected', $row) ? (bool) $row['expected'] : true;
+            $unknown = ! empty($row['unknown']);
+            $expected = array_key_exists('expected', $row) ? (bool) $row['expected'] : ! $unknown;
+            $silentFlag = array_key_exists('silent', $row) ? (bool) $row['silent'] : null;
             $bps = (float) $row['rate_bps'];
             switch ($groupBy) {
                 case 'group':
                     $groups = $row['groups'] ?? [];
                     if ($groups === []) {
-                        $add('__none', 'Ungrouped', null, null, $active, $expected, $bps);
+                        $add('__none', 'Ungrouped', null, null, $active, $expected, $unknown, $silentFlag, $bps);
                     } else {
                         foreach ($groups as $g) {
-                            $add('g:'.$g['id'], $g['name'], 'group_id', (string) $g['id'], $active, $expected, $bps);
+                            $add('g:'.$g['id'], $g['name'], 'group_id', (string) $g['id'], $active, $expected, $unknown, $silentFlag, $bps);
                         }
                     }
                     break;
                 case 'os':
                     $os = trim((string) ($row['os'] ?? ''));
-                    $add($os !== '' ? 'os:'.$os : '__unknown', $os !== '' ? $os : 'Unknown OS', $os !== '' ? 'os' : null, $os !== '' ? $os : null, $active, $expected, $bps);
+                    $add($os !== '' ? 'os:'.$os : '__unknown', $os !== '' ? $os : 'Unknown OS', $os !== '' ? 'os' : null, $os !== '' ? $os : null, $active, $expected, $unknown, $silentFlag, $bps);
                     break;
                 case 'role':
                     $role = trim((string) ($row['role'] ?? ''));
                     $label = $role !== '' ? ucfirst(str_replace(['_', '-'], ' ', $role)) : 'Unclassified';
-                    $add($role !== '' ? 'role:'.$role : '__unknown', $label, $role !== '' ? 'role' : null, $role !== '' ? $role : null, $active, $expected, $bps);
+                    $add($role !== '' ? 'role:'.$role : '__unknown', $label, $role !== '' ? 'role' : null, $role !== '' ? $role : null, $active, $expected, $unknown, $silentFlag, $bps);
                     break;
                 case 'location':
                 default:
@@ -151,6 +161,8 @@ final class SiteRegionalOverviewService
                         $locId !== null ? (string) $locId : null,
                         $active,
                         $expected,
+                        $unknown,
+                        $silentFlag,
                         $bps
                     );
                     break;
@@ -192,13 +204,35 @@ final class SiteRegionalOverviewService
         $supportsExternalBoundary = in_array('InIfBoundary', $advertised, true) || in_array('OutIfBoundary', $advertised, true);
         $boundary = ($boundary === 'external' && $supportsExternalBoundary) ? 'external' : 'all';
 
-        // 1. Load authorized devices in scope (with locations and groups).
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        // 1. Evaluate exporter health using the same service as Exporter Health so counts,
+        // unknown status when known() fails, and the "require investigation" link always match.
+        $healthService = $this->health ?? new ExporterHealthService($this->client, $this->resolver, $this->inventory);
+        $health = $healthService->evaluate($viewer, $locationId, $groupId, $os, $role);
+        $knownAvailable = ! empty($health['knownAvailable']);
+        $knownMessage = (string) ($health['knownMessage'] ?? '');
+        $collectorReachable = ! empty($health['collectorReachable']);
+
+        $healthByCanonical = [];
+        $observedRates = [];
+        foreach (($health['rows'] ?? []) as $hRow) {
+            $canon = ExporterResolver::canonicalIp((string) ($hRow['ip'] ?? ''));
+            if ($canon !== null) {
+                $healthByCanonical[$canon] = $hRow;
+                if ((float) ($hRow['bitrate_bps'] ?? 0.0) > 0.0) {
+                    $observedRates[$canon] = (float) $hRow['bitrate_bps'];
+                }
+            }
+        }
+
+        // Load authorized active devices in scope (matching ExporterHealthService's disabled=0 filter)
+        // with locations and groups for LibreNMS site/regional grouping.
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
         $devices = $deviceQuery
             ->with(['groups' => static fn ($q) => $q->select(['device_groups.id', 'device_groups.name'])])
             ->orderBy('hostname')
-            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id', 'os', 'type']);
+            ->limit(2000)
+            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id', 'os', 'type', 'status']);
 
         $locationNames = [];
         try {
@@ -212,16 +246,15 @@ final class SiteRegionalOverviewService
             $locationNames = [];
         }
 
-        $observed = $this->inventory->observedAddresses();
-        $observedRates = $observed['rates'] ?? [];
-        $observedSet = $observed['addresses'] ?? [];
-        $known = $this->inventory->known();
-        $knownSet = $known['addresses'] ?? [];
-
         $mappedByCanonical = [];
         $exporterRows = [];
         $activeCount = 0;
+        $healthyCount = 0;
+        $delayedCount = 0;
         $silentCount = 0;
+        $unknownCount = 0;
+        $idleCount = 0;
+        $downCount = 0;
         $notConfiguredCount = 0;
         $probeSumBps = 0.0;
 
@@ -238,14 +271,31 @@ final class SiteRegionalOverviewService
                 continue;
             }
             $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
-            $isActive = isset($observedSet[$canonical]);
-            $isExpected = ! empty($resolved['confirmed']) || $isActive || isset($knownSet[$canonical]);
-            $rateBps = (float) ($observedRates[$canonical] ?? 0.0);
-            if ($isActive) {
+            $hRow = $healthByCanonical[$canonical] ?? null;
+            $status = is_array($hRow) ? (string) ($hRow['status'] ?? 'unknown') : ($knownAvailable ? 'not_configured' : 'unknown');
+            $rateBps = is_array($hRow) ? (float) ($hRow['bitrate_bps'] ?? 0.0) : 0.0;
+
+            $isActive = in_array($status, ['healthy', 'delayed'], true);
+            $isUnknown = $status === 'unknown';
+            $isSilent = $status === 'no_flows';
+            $isExpected = ! in_array($status, ['not_configured', 'unknown'], true);
+
+            if ($status === 'healthy') {
+                $healthyCount++;
                 $activeCount++;
                 $probeSumBps += max(0.0, $rateBps);
-            } elseif ($isExpected) {
+            } elseif ($status === 'delayed') {
+                $delayedCount++;
+                $activeCount++;
+                $probeSumBps += max(0.0, $rateBps);
+            } elseif ($status === 'no_flows') {
                 $silentCount++;
+            } elseif ($status === 'unknown') {
+                $unknownCount++;
+            } elseif ($status === 'idle') {
+                $idleCount++;
+            } elseif ($status === 'device_down') {
+                $downCount++;
             } else {
                 $notConfiguredCount++;
             }
@@ -274,6 +324,8 @@ final class SiteRegionalOverviewService
                 'role' => (string) ($device->type ?? ''),
                 'active' => $isActive,
                 'expected' => $isExpected,
+                'unknown' => $isUnknown,
+                'silent' => $isSilent,
                 'rate_bps' => $rateBps,
             ];
         }
@@ -313,17 +365,19 @@ final class SiteRegionalOverviewService
             $startDt = $now->sub(new \DateInterval('PT'.$minutes.'M'));
             $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
             $prevStartIso = $startDt->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
+            $breakdownLimit = $this->client->boundedLimit(20);
 
             $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-            $cacheKey = 'akvorado-flow-v0150-overview:'.hash('sha256', json_encode([
+            $cacheKey = 'akvorado-flow-v0346-overview:'.hash('sha256', json_encode([
                 'url' => (string) config('akvorado-flow.url', ''),
                 'minutes' => $minutes,
                 'groupBy' => $isAkvoradoDim ? $groupBy : 'none',
                 'filter' => $scopeFilter,
+                'limit' => $breakdownLimit,
             ]));
 
             try {
-                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy): array {
+                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy, $breakdownLimit): array {
                     $requests = [
                         'current' => [
                             'endpoint' => 'graph/line',
@@ -348,7 +402,7 @@ final class SiteRegionalOverviewService
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
                                 'filter' => $scopeFilter, 'dimensions' => [$groupBy],
-                                'limit' => 20, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                                'limit' => $breakdownLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                             ],
                         ];
                     }
@@ -371,7 +425,7 @@ final class SiteRegionalOverviewService
                     $deltaPercent = self::percentDelta($observedTrafficBps, $previousTrafficBps);
                 }
                 if ($isAkvoradoDim && is_array($raw['breakdown'] ?? null)) {
-                    foreach (FlowFormatter::rankings($raw['breakdown'], 'l3bps', 20, $groupBy) as $row) {
+                    foreach (FlowFormatter::rankings($raw['breakdown'], 'l3bps', $breakdownLimit, $groupBy) as $row) {
                         $label = trim((string) ($row['label'] ?? ''));
                         if ($label === '' || $label === '??') {
                             $label = 'Other / Unclassified';
@@ -388,6 +442,9 @@ final class SiteRegionalOverviewService
             }
         }
 
+        $attentionCount = $silentCount + $delayedCount + $unknownCount;
+        $expectedExporters = $activeCount + $silentCount + $idleCount + $downCount;
+
         return [
             'groupBy' => $groupBy,
             'groupByOptions' => $groupByOptions,
@@ -395,18 +452,27 @@ final class SiteRegionalOverviewService
             'boundary' => $boundary,
             'supportsExternalBoundary' => $supportsExternalBoundary,
             'totalMapped' => $totalMapped,
-            'expectedExporters' => $activeCount + $silentCount,
+            'expectedExporters' => $expectedExporters,
             'notConfiguredExporters' => $notConfiguredCount,
             'includedExporters' => $includedExporters,
             'activeExporters' => $activeCount,
+            'healthyExporters' => $healthyCount,
+            'delayedExporters' => $delayedCount,
             'silentExporters' => $silentCount,
+            'unknownExporters' => $unknownCount,
+            'idleExporters' => $idleCount,
+            'downExporters' => $downCount,
+            'attentionExporters' => $attentionCount,
+            'knownAvailable' => $knownAvailable,
+            'knownMessage' => $knownMessage,
+            'collectorReachable' => $collectorReachable,
             'observedTrafficBps' => $observedTrafficBps,
             'previousTrafficBps' => $previousTrafficBps,
             'deltaPercent' => $deltaPercent,
             'libreNmsGroups' => $libreNmsGroups,
             'akvoradoGroups' => $akvoradoGroups,
-            'observedMinutes' => $observed['minutes'] ?? 60,
-            'observedAvailable' => (bool) ($observed['ok'] ?? false),
+            'observedMinutes' => 60,
+            'observedAvailable' => $collectorReachable,
             'generatedAt' => gmdate('Y-m-d H:i').' UTC',
         ];
     }

@@ -82,8 +82,11 @@
                 @if(!empty($anomalies['isHistorical']))
                     <span class="label label-info">Historical · ending {{ gmdate('Y-m-d H:i', (int) $anomalies['endTs']) }} UTC</span>
                 @endif
-                <span class="label {{ ($anomalies['totalSignals'] ?? 0) > 0 ? 'label-warning' : 'label-success' }}">
-                    {{ $anomalies['totalSignals'] ?? 0 }} anomaly signal{{ ($anomalies['totalSignals'] ?? 0) === 1 ? '' : 's' }} ({{ $windowLabel }})
+                @php
+                    $hasIncompleteChecks = count($unverifiedConvs) > 0 || !empty($anomalies['partialFailure']);
+                @endphp
+                <span class="label {{ (($anomalies['totalSignals'] ?? 0) > 0 || $hasIncompleteChecks) ? 'label-warning' : 'label-success' }}">
+                    {{ $anomalies['totalSignals'] ?? 0 }} anomaly signal{{ ($anomalies['totalSignals'] ?? 0) === 1 ? '' : 's' }} ({{ $windowLabel }}) @if(count($unverifiedConvs) > 0)· {{ count($unverifiedConvs) }} unverified @endif
                 </span>
             </div>
         @endif
@@ -444,16 +447,21 @@
                                 @endforeach
                             </tbody>
                         </table></div>
+                    @elseif(count($unverifiedConvs) > 0)
+                        <p class="text-warning" style="font-size:12px">
+                            <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
+                            Historical verification could not be completed for {{ count($unverifiedConvs) }} candidate conversation pair{{ count($unverifiedConvs) === 1 ? '' : 's' }}; new-conversation status could not be confirmed.
+                        </p>
                     @else
                         <p class="text-muted" style="font-size:12px">No newly observed high-volume conversations detected.</p>
                     @endif
-                    @if(count($outsideConvs) > 0 || count($unverifiedConvs) > 0)
+                    @if(count($outsideConvs) > 0 || (count($newConvs) > 0 && count($unverifiedConvs) > 0))
                         <p class="text-muted" style="font-size:11px;margin:8px 0 0">
                             @if(count($outsideConvs) > 0)
-                                {{ count($outsideConvs) }} conversation{{ count($outsideConvs) === 1 ? '' : 's' }} existed previously outside top-50 ranking (not flagged as new).
+                                {{ count($outsideConvs) }} conversation{{ count($outsideConvs) === 1 ? '' : 's' }} existed previously outside baseline ranking (not flagged as new).
                             @endif
-                            @if(count($unverifiedConvs) > 0)
-                                {{ count($unverifiedConvs) }} candidate{{ count($unverifiedConvs) === 1 ? '' : 's' }} had historical evidence unavailable.
+                            @if(count($newConvs) > 0 && count($unverifiedConvs) > 0)
+                                <span class="text-warning">Historical verification could not be completed for {{ count($unverifiedConvs) }} additional conversation pair{{ count($unverifiedConvs) === 1 ? '' : 's' }}.</span>
                             @endif
                         </p>
                     @endif
