@@ -17,17 +17,61 @@ namespace Illuminate\Support\Facades {
         {
             /** @var array<string,mixed> */
             public static array $store = [];
-            public static function get(string $k, mixed $d = null): mixed { return self::$store[$k] ?? $d; }
-            public static function put(string $k, mixed $v, int $ttl = 60): bool { self::$store[$k] = $v; return true; }
-            public static function remember(string $k, int $ttl, callable $cb): mixed
+            /** @var array<string,int> */
+            public static array $expires = [];
+            /** @var array<string,int> */
+            public static array $ttls = [];
+            public static int $now = 1_700_000_000;
+
+            public static function reset(): void
+            {
+                self::$store = [];
+                self::$expires = [];
+                self::$ttls = [];
+            }
+
+            public static function get(string $k, mixed $d = null): mixed
             {
                 if (! array_key_exists($k, self::$store)) {
-                    self::$store[$k] = $cb();
+                    return $d;
+                }
+                if (isset(self::$expires[$k]) && self::$now >= self::$expires[$k]) {
+                    unset(self::$store[$k], self::$expires[$k]);
+
+                    return $d;
                 }
 
                 return self::$store[$k];
             }
-            public static function forget(string $k): bool { unset(self::$store[$k]); return true; }
+
+            public static function put(string $k, mixed $v, int $ttl = 60): bool
+            {
+                self::$store[$k] = $v;
+                self::$ttls[$k] = $ttl;
+                self::$expires[$k] = self::$now + max(0, $ttl);
+
+                return true;
+            }
+
+            public static function remember(string $k, int $ttl, callable $cb): mixed
+            {
+                $existing = self::get($k, '__akv_cache_miss__');
+                if ($existing === '__akv_cache_miss__') {
+                    $val = $cb();
+                    self::put($k, $val, $ttl);
+
+                    return $val;
+                }
+
+                return $existing;
+            }
+
+            public static function forget(string $k): bool
+            {
+                unset(self::$store[$k], self::$expires[$k]);
+
+                return true;
+            }
         }
     }
 
@@ -1567,6 +1611,185 @@ namespace {
         && ! isset($roleOpts8['server'])
         && ! isset($locOpts8[2]),
         'Item 8: 1 enabled + 1 disabled device produces exact total=1 across every fleet-wide page and scope dropdown ('.$totalsSummary.')'
+    );
+
+    // =========================================================================
+    // ITEM 9: AkvoradoClient::consoleConfiguration() caches failures (in-request + 30s separate key)
+    // =========================================================================
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = '{"1":"192.0.2.10"}';
+    Device::$records = [$sw1];
+    Port::$records = [$p1];
+    $countConfigCalls = static function (): int {
+        $n = 0;
+        foreach (Http::$calls as $c) {
+            if ($c['method'] === 'GET' && str_ends_with($c['url'], '/configuration')) {
+                $n++;
+            }
+        }
+
+        return $n;
+    };
+    $throwConnHandler = static function (string $m, string $url, array $p): Response {
+        throw new \Illuminate\Http\Client\ConnectionException('Simulated connection timeout');
+    };
+
+    $cfgCallCounts = [];
+    foreach (['traffic', 'anomalies', 'ot', 'investigator'] as $svcName) {
+        Cache::reset();
+        Http::$calls = [];
+        Http::$handler = $throwConnHandler;
+        $freshClient = new AkvoradoClient();
+        $freshInv = new ExporterInventory($freshClient, $resolver);
+
+        if ($svcName === 'traffic') {
+            (new TrafficService($resolver, $freshClient))->panel($sw1, null, 60);
+        } elseif ($svcName === 'anomalies') {
+            (new AnomalyDetectionService($freshClient, $resolver))->forDevice($sw1, null, 7, 1.0, 3.5, '1h', time(), true);
+        } elseif ($svcName === 'ot') {
+            (new OtSecurityService($freshClient, $resolver, $freshInv, $enricher))->dashboard($viewer, 60);
+        } else {
+            (new IpInvestigatorService($freshClient, $resolver, $freshInv, $enricher))->investigate(
+                $viewer,
+                ['type' => 'ip', 'value' => '10.65.20.45', 'display' => '10.65.20.45'],
+                60
+            );
+        }
+        $cfgCallCounts[$svcName] = $countConfigCalls();
+    }
+    $check(
+        $cfgCallCounts['traffic'] <= 1
+        && $cfgCallCounts['anomalies'] <= 1
+        && $cfgCallCounts['ot'] <= 1
+        && $cfgCallCounts['investigator'] <= 1,
+        'Item 9 (failure cache): TrafficService, AnomalyDetectionService, OtSecurityService, IpInvestigatorService each make <=1 /configuration call on ConnectionException (counts: '.json_encode($cfgCallCounts).')'
+    );
+
+    // Check separate 30s failure cache key, never overwrites valid cache, and recovers after 30s expiry
+    Cache::reset();
+    Http::$calls = [];
+    Http::$handler = $throwConnHandler;
+    $recoveryClient = new AkvoradoClient();
+    $failRes1 = $recoveryClient->consoleConfiguration();
+    $failRes2 = $recoveryClient->consoleConfiguration();
+    $validKey = 'akvorado-console-config-v1:'.hash('sha256', (string) config('akvorado-flow.url'));
+    $failKeys = array_values(array_filter(array_keys(Cache::$store), static fn (string $k): bool => $k !== $validKey && str_contains($k, 'console-config')));
+    $failTtl = $failKeys !== [] ? (Cache::$ttls[$failKeys[0]] ?? null) : null;
+    $check(
+        $failRes1['ok'] === false && $failRes1['dimensionsLimit'] === 50
+        && $failRes2['ok'] === false && $failRes2['dimensionsLimit'] === 50
+        && $countConfigCalls() === 1
+        && ! array_key_exists($validKey, Cache::$store)
+        && count($failKeys) === 1
+        && $failTtl === 30,
+        'Item 9 (separate key & 30s TTL): failure is cached under a separate 30s key without touching the valid config key'
+    );
+
+    // Advance virtual clock by 31s -> failure cache expires -> working server's real limit (120) is used!
+    Cache::$now += 31;
+    $installLimitEnforcingHandler(120);
+    $recovered = $recoveryClient->consoleConfiguration();
+    $recoveredFresh = (new AkvoradoClient())->consoleConfiguration();
+    $check(
+        $recovered['ok'] === true
+        && $recovered['dimensionsLimit'] === 120
+        && $recoveryClient->boundedLimit(100) === 100
+        && $recoveredFresh['ok'] === true
+        && $recoveredFresh['dimensionsLimit'] === 120
+        && isset(Cache::$store[$validKey]),
+        'Item 9 (recovery after 30s): once 30s failure cache expires, working server dimensions-limit (120) is fetched and used'
+    );
+
+    // Valid cached configuration must NEVER be overwritten by a failure
+    Http::$handler = $throwConnHandler;
+    $stillValid = $recoveryClient->consoleConfiguration();
+    $check(
+        $stillValid['ok'] === true && $stillValid['dimensionsLimit'] === 120,
+        'Item 9 (preserve valid cache): valid cached configuration is never overwritten by a failure'
+    );
+
+    // =========================================================================
+    // ITEM 10: FirewallMigrationService::toCsv() includes page warnings & unavailable status
+    // =========================================================================
+    // 10a. End-to-end generate() -> toCsv() with 3 of 6 failed slices (and truncated slices at limit 10)
+    Cache::reset();
+    Http::$calls = [];
+    $slice10Call = 0;
+    $installLimitEnforcingHandler(10, static function (string $m, string $url, array $p) use (&$slice10Call): ?Response {
+        if ($m === 'POST' && str_ends_with($url, '/graph/sankey')) {
+            $slice10Call++;
+            if ($slice10Call <= 3) {
+                return new Response(500, ['error' => 'timeout']);
+            }
+            // Return 10 rows (= effective sliceLimit) so slice is also flagged as truncated
+            $rows = [];
+            $xps = [];
+            $axis = [];
+            for ($i = 1; $i <= 10; $i++) {
+                $rows[] = ['10.65.20.'.$i, '10.10.1.'.$i, 'TCP', (string) (3200 + $i)];
+                $xps[] = 5_000_000 - ($i * 100_000);
+                $axis[] = 1;
+            }
+
+            return new Response(200, ['rows' => $rows, 'xps' => $xps, 'axis' => $axis]);
+        }
+
+        return null;
+    });
+    $fwReport3of6 = (new FirewallMigrationService($client, $resolver, $enricher))->generate($viewer, 'OT=10.65.0.0/16', '', 6, false, null, null, false);
+    $csvFailedSlices = FirewallMigrationService::toCsv($fwReport3of6);
+    $csvLinesA = preg_split("/\r\n|\n/", trim($csvFailedSlices)) ?: [];
+    $hdrIdxA = array_search('Source,Destination,Resolved Name,Protocol,Port,Service,Days Observed,Last Seen,Infrequent,Avg Bitrate (bps),Migration Status', $csvLinesA, true);
+    $preHeaderA = is_int($hdrIdxA) ? implode("\n", array_slice($csvLinesA, 0, $hdrIdxA)) : '';
+    $check(
+        ! empty($fwReport3of6['ok'])
+        && ($fwReport3of6['failedSlices'] ?? 0) === 3
+        && ($fwReport3of6['requestedSlices'] ?? 0) === 6
+        && is_int($hdrIdxA)
+        && str_contains($preHeaderA, '# Warning:')
+        && str_contains($preHeaderA, '3 of 6')
+        && str_contains($preHeaderA, '3 slices reached the top-10')
+        && str_contains(strtolower($preHeaderA), 'truncat'),
+        'Item 10 (CSV 3 of 6 failed & truncated slices): generate()->toCsv() includes # warning lines above header for 3 of 6 failed slices and truncated slices with effective limit 10'
+    );
+
+    // 10b. End-to-end generate() -> toCsv() with a failed post-migration query
+    Cache::reset();
+    Http::$calls = [];
+    $postCallIdx = 0;
+    $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p) use (&$postCallIdx): ?Response {
+        if ($m === 'POST' && str_ends_with($url, '/graph/sankey')) {
+            $postCallIdx++;
+            // For 4 observation days with compareAfterMigration=true, there are 3 baseline slices + 1 post_mig (4th call)
+            if ($postCallIdx === 4) {
+                return new Response(500, ['error' => 'post-migration query failed']);
+            }
+
+            return new Response(200, [
+                'rows' => [['10.65.20.45', '10.10.1.10', 'TCP', '3200']],
+                'xps' => [12_000_000],
+                'axis' => [1],
+            ]);
+        }
+
+        return null;
+    });
+    $fwReportPostFail = (new FirewallMigrationService($client, $resolver, $enricher))->generate($viewer, 'OT=10.65.0.0/16', '', 4, false, null, null, true);
+    $csvPostFail = FirewallMigrationService::toCsv($fwReportPostFail);
+    $csvLinesB = preg_split("/\r\n|\n/", trim($csvPostFail)) ?: [];
+    $hdrIdxB = array_search('Source,Destination,Resolved Name,Protocol,Port,Service,Days Observed,Last Seen,Infrequent,Avg Bitrate (bps),Migration Status', $csvLinesB, true);
+    $preHeaderB = is_int($hdrIdxB) ? implode("\n", array_slice($csvLinesB, 0, $hdrIdxB)) : '';
+    $dataRowB = is_int($hdrIdxB) ? ($csvLinesB[$hdrIdxB + 1] ?? '') : '';
+    $check(
+        ! empty($fwReportPostFail['ok'])
+        && ! empty($fwReportPostFail['compareAfterMigration'])
+        && ($fwReportPostFail['postMigrationAvailable'] ?? null) === false
+        && is_int($hdrIdxB)
+        && str_contains($preHeaderB, '# Warning:')
+        && str_contains(strtolower($preHeaderB), 'post-migration')
+        && str_contains(strtolower($preHeaderB), 'unavailable')
+        && str_ends_with($dataRowB, ',"unavailable"')
+        && ! str_ends_with($dataRowB, ',"baseline"'),
+        'Item 10 (CSV failed post-migration): generate()->toCsv() includes # warning line above header and writes "unavailable" instead of "baseline" in Migration Status'
     );
 
     echo "\nSummary: {$passes} passed, ".count($failures)." failed.\n";

@@ -324,13 +324,49 @@ final class FirewallMigrationService
             '# Firewall Migration Readiness Report (Evidence for Review — Sampled Flow Telemetry)',
             '# Generated: '.(string) ($report['generatedAt'] ?? gmdate('Y-m-d H:i').' UTC'),
             '# Observation period: '.(int) ($report['observationDays'] ?? 7).' days · Exporters: '.(int) ($report['includedExporters'] ?? 0).'/'.(int) ($report['totalExporters'] ?? 0),
-            'Source,Destination,Resolved Name,Protocol,Port,Service,Days Observed,Last Seen,Infrequent,Avg Bitrate (bps),Migration Status',
         ];
+
+        $failedSlices = (int) ($report['failedSlices'] ?? 0);
+        $requestedSlices = (int) ($report['requestedSlices'] ?? ($report['sliceCount'] ?? 0));
+        $successfulSlices = (int) ($report['successfulSlices'] ?? max(0, $requestedSlices - $failedSlices));
+        if ($failedSlices > 0) {
+            $lines[] = sprintf(
+                '# Warning: Incomplete baseline slices — %d of %d baseline time slices failed to load from Akvorado (window counts reflect only the %d successful slice%s).',
+                $failedSlices,
+                max($failedSlices, $requestedSlices),
+                $successfulSlices,
+                $successfulSlices === 1 ? '' : 's'
+            );
+        }
+
+        $truncatedSlices = (int) ($report['truncatedSlices'] ?? 0);
+        $sliceLimit = (int) ($report['sliceLimit'] ?? 50);
+        if (! empty($report['truncated']) || $truncatedSlices > 0) {
+            $truncCount = max(1, $truncatedSlices);
+            $lines[] = sprintf(
+                '# Warning: Truncated results — %d slice%s reached the top-%d flows/slice query limit (lower-volume flows may be omitted).',
+                $truncCount,
+                $truncCount === 1 ? '' : 's',
+                $sliceLimit
+            );
+        }
+
+        $postComparisonFailed = ! empty($report['compareAfterMigration']) && empty($report['postMigrationAvailable']);
+        if ($postComparisonFailed) {
+            $reason = trim(str_replace(["\r", "\n"], ' ', (string) ($report['postMigrationWarning'] ?? '')));
+            $lines[] = '# Warning: Post-migration comparison unavailable — '
+                .($reason !== '' ? $reason : 'The last-24h Akvorado query failed; before-vs-after migration status could not be computed.');
+        }
+
+        $lines[] = 'Source,Destination,Resolved Name,Protocol,Port,Service,Days Observed,Last Seen,Infrequent,Avg Bitrate (bps),Migration Status';
 
         $ipDevices = $report['ipDevices'] ?? [];
         foreach ((array) ($report['rows'] ?? []) as $r) {
             $dev = $ipDevices[$r['sampleDstIp']] ?? null;
             $resolvedName = is_array($dev) && ! empty($dev['name']) ? (string) $dev['name'] : '';
+            $migrationStatus = $postComparisonFailed
+                ? 'unavailable'
+                : (string) ($r['migrationDelta'] ?? 'baseline');
             $lines[] = implode(',', [
                 $safe((string) $r['sourceLabel']),
                 $safe((string) $r['destination']),
@@ -342,7 +378,7 @@ final class FirewallMigrationService
                 $safe((string) $r['lastSeen']),
                 $safe(! empty($r['infrequent']) ? 'Yes' : 'No'),
                 $safe((string) round((float) $r['avgBps'])),
-                $safe((string) ($r['migrationDelta'] ?? 'baseline')),
+                $safe($migrationStatus),
             ]);
         }
 

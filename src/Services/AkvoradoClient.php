@@ -14,6 +14,11 @@ use RuntimeException;
 final class AkvoradoClient
 {
     private const POST_ENDPOINTS = ['graph/line', 'graph/sankey', 'filter/validate', 'filter/complete'];
+    private const CONFIG_CACHE_TTL = 300;
+    private const CONFIG_FAILURE_TTL = 30;
+
+    /** @var array<string,array{result:array{ok:bool,dimensions:list<string>,dimensionsLimit:int},persisted:bool}> */
+    private array $failedConfigByUrl = [];
 
     /** Fetch allowlisted read-only Console metadata. */
     public function get(string $endpoint): array
@@ -27,15 +32,41 @@ final class AkvoradoClient
 
     /**
      * Fetch cached Console configuration metadata (advertised dimensions & dimensions-limit).
+     * Failures are memoized for the remainder of the request and cached for 30s under a
+     * separate key so a valid cached configuration is never overwritten by a failure.
+     *
      * @return array{ok:bool,dimensions:list<string>,dimensionsLimit:int}
      */
     public function consoleConfiguration(): array
     {
-        $key = 'akvorado-console-config-v1:'.hash('sha256', (string) config('akvorado-flow.url'));
-        $cached = Cache::get($key);
-        if (is_array($cached) && isset($cached['dimensions'], $cached['dimensionsLimit'])) {
-            return $cached;
+        $urlHash = hash('sha256', (string) config('akvorado-flow.url'));
+        $validKey = 'akvorado-console-config-v1:'.$urlHash;
+        $failKey = 'akvorado-console-config-fail-v1:'.$urlHash;
+
+        try {
+            $cached = Cache::get($validKey);
+            if (is_array($cached) && isset($cached['dimensions'], $cached['dimensionsLimit'])) {
+                unset($this->failedConfigByUrl[$urlHash]);
+
+                return $cached;
+            }
+        } catch (\Throwable) {
+            // Fall through when cache backend is unavailable.
         }
+
+        try {
+            $failedCached = Cache::get($failKey);
+            if (is_array($failedCached) && isset($failedCached['dimensions'], $failedCached['dimensionsLimit'])) {
+                return $failedCached;
+            }
+        } catch (\Throwable) {
+            // Fall through to in-request failure memoization.
+        }
+
+        if (isset($this->failedConfigByUrl[$urlHash]) && ! $this->failedConfigByUrl[$urlHash]['persisted']) {
+            return $this->failedConfigByUrl[$urlHash]['result'];
+        }
+
         try {
             $raw = $this->get('configuration');
             $dimensions = $raw['dimensions'] ?? null;
@@ -44,11 +75,29 @@ final class AkvoradoClient
             $rawLimit = $raw['dimensions-limit'] ?? ($raw['dimensionsLimit'] ?? 50);
             $limit = is_numeric($rawLimit) ? max(10, min(250, (int) $rawLimit)) : 50;
             $result = ['ok' => true, 'dimensions' => $dimList, 'dimensionsLimit' => $limit];
-            Cache::put($key, $result, 300);
+            unset($this->failedConfigByUrl[$urlHash]);
+            try {
+                Cache::put($validKey, $result, self::CONFIG_CACHE_TTL);
+                if (method_exists(Cache::class, 'forget')) {
+                    Cache::forget($failKey);
+                }
+            } catch (\Throwable) {
+                // Ignore cache write errors; valid result is still usable.
+            }
 
             return $result;
         } catch (RuntimeException|ConnectionException) {
-            return ['ok' => false, 'dimensions' => [], 'dimensionsLimit' => 50];
+            $failed = ['ok' => false, 'dimensions' => [], 'dimensionsLimit' => 50];
+            $persisted = false;
+            try {
+                Cache::put($failKey, $failed, self::CONFIG_FAILURE_TTL);
+                $persisted = is_array(Cache::get($failKey));
+            } catch (\Throwable) {
+                $persisted = false;
+            }
+            $this->failedConfigByUrl[$urlHash] = ['result' => $failed, 'persisted' => $persisted];
+
+            return $failed;
         }
     }
 
