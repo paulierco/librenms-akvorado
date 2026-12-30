@@ -496,13 +496,46 @@ namespace {
         'Point 10: 60m/points=5 Akvorado 600s grid (7 timestamps = 6+1) returns exact 58.48 Mbps instead of 50.13 Mbps (-14.28%)'
     );
 
-    // 10C. Non-zero traffic in boundary second (total includes the tiny boundary contribution)
-    $boundaryPayload = $buildPayload($start, $end, 12, array_fill(0, 12, 98_000_000.0), true, true, 24_000_000.0);
-    // total = (12 * 98M + 24M) * 300 = 1200M * 300; real duration = 12 * 300 = 3600 => 100 Mbps!
-    $avgBoundary = FlowFormatter::seriesAverage($boundaryPayload, 0, $end, $start);
+    // 10C. The boundary bucket is outside the requested range, so its traffic must not count.
+    // `TimeReceived BETWEEN start AND end` is inclusive: on Akvorado's consolidated 1m/5m/1h tables
+    // this bucket holds up to one full table row (values measured on real ClickHouse, steady 100 Mbps).
+    foreach ([
+        ['12 pts, 5m table, 65 s into the next row', 12, 300, 21_666_666.0],
+        ['12 pts, 5m table, full row (historical range)', 12, 300, 100_000_000.0],
+        ['5 pts, 600 s step on the 5m table, 290 s into the next row', 6, 600, 48_333_333.0],
+        ['60 pts, 1m table, 50 s into the next row', 60, 60, 83_333_333.0],
+    ] as [$label, $n, $step, $boundaryBps]) {
+        $pts = array_merge(array_fill(0, $n, 100_000_000.0), [$boundaryBps]);
+        $steady = [
+            't' => array_map(static fn (int $i): int => $start + $i * $step, range(0, $n)),
+            'rows' => [['192.0.2.10']],
+            'points' => [$pts],
+            'average' => [array_sum($pts) / ($n + 1)],
+            'total' => [array_sum($pts) * $step],
+            'axis' => [1],
+        ];
+        $steadyWithTotal = FlowFormatter::seriesAverage($steady, 0, $end, $start);
+        unset($steady['total']);
+        $steadyNoTotal = FlowFormatter::seriesAverage($steady, 0, $end, $start);
+        $check(
+            $steadyWithTotal !== null && abs($steadyWithTotal - 100_000_000.0) < 1.0
+            && $steadyNoTotal !== null && abs($steadyNoTotal - 100_000_000.0) < 1.0,
+            "Point 10: steady 100 Mbps stays 100 Mbps with traffic in the boundary bucket ({$label})"
+        );
+    }
+
+    // 10C-2. Akvorado writes flows a few seconds late, so the newest live bin is still filling.
+    $liveSteps = array_map(static fn (int $i): int => $end - 3600 + $i * 36, range(0, 100));
+    $livePayload = ['t' => $liveSteps, 'points' => [array_merge(array_fill(0, 99, 100_000_000.0), [77_800_000.0, 0.0])]];
+    $live = FlowFormatter::line($livePayload, 'l3bps', 60, false, $end, $end - 3600);
     $check(
-        $avgBoundary !== null && abs($avgBoundary - 100_000_000.0) < 1.0,
-        'Point 10: seriesAverage uses total/realDuration when boundary bucket is non-zero'
+        count($live['plot']) === 99 && $live['last'] === 100_000_000.0 && abs($live['avg'] - 100_000_000.0) < 1.0,
+        'Point 10: live chart hides the newest bin that is still filling (no false drop at the right edge)'
+    );
+    $past = FlowFormatter::line($livePayload, 'l3bps', 60, true, $end, $end - 3600);
+    $check(
+        count($past['plot']) === 100 && $past['last'] === 77_800_000.0,
+        'Point 10: historical chart drops only the boundary bucket and keeps the last real bin'
     );
 
     // 10D. Real zero in the middle MUST stay included in average, min=0, and plot; extra end bucket MUST NOT drop plot to zero

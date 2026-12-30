@@ -68,7 +68,7 @@ $zeroPadded = [
     'axis' => [1],
 ];
 $z = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::line($zeroPadded, 'l3bps', 60);
-checkLag(count($z['plot']) === 4 && end($z['plot']) === 1000000000.0, 'zero padding dropped without discarding completed bin');
+checkLag(count($z['plot']) === 3 && end($z['plot']) === 1000000000.0, 'zero padding dropped before the final bin');
 checkLag($z['last'] === 1000000000.0 && abs($z['avg'] - 1000000000.0) < 1.0, 'padded series keeps the completed value');
 
 echo "All LAG regression tests passed.\n";

@@ -202,11 +202,11 @@ final class FlowFormatter
      * Compute the true average rate of a single series from an Akvorado `graph/line` response.
      *
      * Akvorado returns `points + 1` buckets (the last bucket starts at the range end and is
-     * nearly empty) while its `"average"` field divides by all `N + 1` buckets (`N / (N + 1)`).
+     * outside the requested range) while its `"average"` field divides by all `N + 1` buckets.
      * When the timestamps show an extra boundary bucket:
      * - Real duration = bucket length × (number of buckets - 1).
-     * - If Akvorado's `"total"` exists, returns `total / realDuration`.
-     * - Otherwise returns `sum(points) / (number of buckets - 1)`.
+     * - If Akvorado's `"total"` exists, returns `(total - boundary bucket) / realDuration`.
+     * - Otherwise returns the mean of the points without the boundary bucket.
      * When there is no extra bucket, divides by the real number of buckets.
      * Handles single-bucket, missing-timestamp, and empty series without error.
      *
@@ -236,16 +236,27 @@ final class FlowFormatter
         $rawTotal = is_array($payload['total'] ?? null) ? ($payload['total'][$seriesIndex] ?? null) : null;
         $hasTotal = is_numeric($rawTotal) && is_finite((float) $rawTotal) && (float) $rawTotal >= 0.0;
 
+        $rawPoints = is_array($payload['points'] ?? null) && is_array($payload['points'][$seriesIndex] ?? null)
+            ? array_values($payload['points'][$seriesIndex])
+            : null;
+
+        // The boundary bucket is not always empty: `TimeReceived BETWEEN start AND end` is inclusive,
+        // so on Akvorado's consolidated 1-minute / 5-minute / 1-hour tables it holds up to one full
+        // table row of traffic received after the range end. Leave that traffic out as well as its time.
+        $boundaryRate = 0.0;
+        if ($hasExtra && $rawPoints !== null && count($rawPoints) === $nTimes) {
+            $last = $rawPoints[$nTimes - 1];
+            $boundaryRate = is_numeric($last) && is_finite((float) $last) ? max(0.0, (float) $last) : 0.0;
+            unset($rawPoints[$nTimes - 1]);
+        }
+
         if ($hasTotal && $step !== null && $step > 0 && $nTimes >= 2) {
             $realBuckets = $hasExtra ? ($nTimes - 1) : $nTimes;
             $realDuration = (float) $step * (float) max(1, $realBuckets);
 
-            return (float) $rawTotal / $realDuration;
+            return max(0.0, (float) $rawTotal - $boundaryRate * (float) $step) / $realDuration;
         }
 
-        $rawPoints = is_array($payload['points'] ?? null) && is_array($payload['points'][$seriesIndex] ?? null)
-            ? $payload['points'][$seriesIndex]
-            : null;
         if ($rawPoints !== null) {
             $sum = 0.0;
             $validCount = 0;
@@ -256,9 +267,7 @@ final class FlowFormatter
                 }
             }
             if ($validCount > 0) {
-                $divisor = ($hasExtra && $validCount > 1) ? ($validCount - 1) : $validCount;
-
-                return $sum / (float) $divisor;
+                return $sum / (float) $validCount;
             }
         }
 
@@ -304,9 +313,8 @@ final class FlowFormatter
      * When Akvorado's extra boundary bucket (`t[last] >= end`) is present, drops that single
      * boundary bucket on both historical and live windows so it is excluded from summary stats
      * and never drawn as a drop to zero. For historical windows without an extra bucket, all
-     * buckets are retained. For rolling live windows without a detected extra bucket, drops at
-     * most one trailing incomplete/zero-padding bin, never scanning backwards over legitimate
-     * multi-bucket zero-traffic outages. Never returns less than one bin.
+     * buckets are retained. For rolling live windows, also drops the newest bin that is still
+     * filling, never scanning backwards over legitimate multi-bucket zero-traffic outages. Never returns less than one bin.
      * @param list<float> $samples
      */
     private static function completedEnd(array $samples, bool $isHistorical = false, bool $hasExtraEndBucket = false): int
@@ -315,17 +323,22 @@ final class FlowFormatter
         if ($count <= 1) {
             return $count;
         }
-        if ($hasExtraEndBucket) {
-            return $count - 1;
-        }
         if ($isHistorical) {
-            return $count;
+            return $hasExtraEndBucket ? $count - 1 : $count;
         }
-        if ((float) $samples[$count - 1] <= 0.0 || $count >= self::PARTIAL_TAIL_MIN_BINS) {
-            return $count - 1;
+        $end = $count;
+        $emptyTail = (float) $samples[$count - 1] <= 0.0;
+        // Drop the boundary bucket, or at most one trailing zero padding bin.
+        if ($hasExtraEndBucket || $emptyTail) {
+            $end--;
+        }
+        // Akvorado writes flows with a delay of several seconds. While the boundary bucket is still
+        // empty (or absent), the newest non-zero bin is not complete yet: drop it too (4+ bins).
+        if (($emptyTail || ! $hasExtraEndBucket) && $count >= self::PARTIAL_TAIL_MIN_BINS && (float) $samples[$end - 1] > 0.0) {
+            $end--;
         }
 
-        return $count;
+        return max(1, $end);
     }
 
     /**
