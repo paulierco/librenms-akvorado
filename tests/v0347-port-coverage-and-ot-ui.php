@@ -702,30 +702,32 @@ namespace {
 
     // Check that 4-dim byPair is preserved for busy pairs, and both targeted queries ran in ONE pool,
     // restricted to displayed IPs, excluding unknown interfaces, and bounded by dimensions-limit.
-    $targetedPool = null;
+    $targetedPools = [];
     foreach (Http::$poolBatches as $batch) {
         $batchDims = array_map(static fn (array $r): array => $r['dimensions'], $batch);
         if (in_array(['SrcAddr', 'InIfName'], $batchDims, true) || in_array(['DstAddr', 'OutIfName'], $batchDims, true)) {
-            $targetedPool = $batch;
+            $targetedPools[] = $batch;
         }
     }
-    $targetedHasBothInOnePool = is_array($targetedPool) && count($targetedPool) === 2;
-    $srcReq = null;
-    $dstReq = null;
-    foreach ($targetedPool ?? [] as $req) {
-        if ($req['dimensions'] === ['SrcAddr', 'InIfName']) { $srcReq = $req; }
-        if ($req['dimensions'] === ['DstAddr', 'OutIfName']) { $dstReq = $req; }
-    }
+    $targetedPool = $targetedPools[0] ?? [];
+    $srcReqs = array_values(array_filter($targetedPool, static fn (array $r): bool => $r['dimensions'] === ['SrcAddr', 'InIfName']));
+    $dstReqs = array_values(array_filter($targetedPool, static fn (array $r): bool => $r['dimensions'] === ['DstAddr', 'OutIfName']));
+    $allSrcFilters = implode(' || ', array_column($srcReqs, 'filter'));
+    $allDstFilters = implode(' || ', array_column($dstReqs, 'filter'));
+    $allSrcExclUnknown = $srcReqs !== [] && array_reduce($srcReqs, static fn (bool $ok, array $r): bool => $ok && str_contains($r['filter'], 'InIfName != ""'), true);
+    $allDstExclUnknown = $dstReqs !== [] && array_reduce($dstReqs, static fn (bool $ok, array $r): bool => $ok && str_contains($r['filter'], 'OutIfName != ""'), true);
     $check(
-        $targetedHasBothInOnePool
-        && $srcReq !== null && $dstReq !== null
-        && str_contains($srcReq['filter'], 'SrcAddr = '.$smallSrc)
-        && ! str_contains($srcReq['filter'], '10.88.88.88')
-        && str_contains($srcReq['filter'], 'InIfName != ""')
-        && str_contains($dstReq['filter'], 'DstAddr = '.$smallDst)
-        && str_contains($dstReq['filter'], 'OutIfName != ""')
+        count($targetedPools) === 1
+        && count($srcReqs) >= 1 && count($srcReqs) <= 4
+        && count($dstReqs) >= 1 && count($dstReqs) <= 4
+        && str_contains($allSrcFilters, 'SrcAddr = '.$smallSrc)
+        && ! str_contains($allSrcFilters, '10.88.88.88')
+        && $allSrcExclUnknown
+        && str_contains($allDstFilters, 'DstAddr = '.$smallDst)
+        && ! str_contains($allDstFilters, '10.88.88.88')
+        && $allDstExclUnknown
         && ($panel1['conversationInterfaces']['byPair']['10.10.0.1'."\0".'10.20.0.1'][0]['in'] ?? null) === '1/1/1',
-        'Item 1b: both targeted queries run in one pool, filter to displayed IPs, exclude unknown interfaces, and preserve 4-dim byPair'
+        'Item 1b: targeted per-IP queries run in one pool, filter to displayed IPs, exclude unknown interfaces, and preserve 4-dim byPair'
     );
 
     // 1c. Caching: second panel() call makes 0 extra HTTP requests; switching sankeyView reuses cached per-IP ports
@@ -842,6 +844,145 @@ namespace {
         && ($egressFallback['ports'][0]['ifName'] ?? null) === '2/1/1'
         && ($egressFallback['ports'][0]['dir'] ?? null) === 'out',
         'Item 1g: priority preserved (primary -> FDB -> opposite direction from targeted DstAddr/OutIfName -> out: fallback)'
+    );
+
+    // 1h (Item 13): 24 hosts with 4 equally busy ports each and dimensions-limit=50 ->
+    //     split into batches in the same pool (~4 rows/IP, max 4 batches/direction) so EVERY host gets a port!
+    Cache::reset();
+    Http::$calls = [];
+    Http::$poolBatches = [];
+    $hosts24 = [];
+    $conv24Rows = [];
+    $conv24Xps = [];
+    $src24IfRows = [];
+    $src24IfXps = [];
+    $dst24IfRows = [];
+    $dst24IfXps = [];
+    for ($h = 1; $h <= 24; $h++) {
+        $hostIp = '10.30.0.'.$h;
+        $peerIp = '10.40.0.'.$h;
+        $hosts24[] = $hostIp;
+        $conv24Rows[] = [$hostIp, $peerIp];
+        $conv24Xps[] = 20_000_000; // all 24 equally busy
+        for ($pIdx = 1; $pIdx <= 4; $pIdx++) {
+            $src24IfRows[] = [$hostIp, sprintf('1/%d/%d', $h, $pIdx)];
+            $src24IfXps[] = 5_000_000; // 4 equally busy ports per host (96 rows total!)
+            $dst24IfRows[] = [$peerIp, sprintf('2/%d/%d', $h, $pIdx)];
+            $dst24IfXps[] = 5_000_000;
+        }
+    }
+    Http::$handler = static function (string $m, string $url, array $p) use ($conv24Rows, $conv24Xps, $src24IfRows, $src24IfXps, $dst24IfRows, $dst24IfXps): Response {
+        if ($m === 'GET' && str_ends_with($url, '/configuration')) {
+            return new Response(200, ['dimensions' => ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+        }
+        $lim = (int) ($p['limit'] ?? 1);
+        if ($lim > 50) {
+            return new Response(400, ['error' => "limit {$lim} exceeds 50"]);
+        }
+        $dims = $p['dimensions'] ?? [];
+        $filter = (string) ($p['filter'] ?? '');
+        if (str_ends_with($url, '/graph/line')) {
+            $t = ['2026-12-30T09:00:00Z', '2026-12-30T09:15:00Z', '2026-12-30T09:30:00Z', '2026-12-30T09:45:00Z', '2026-12-30T10:00:00Z'];
+            if ($dims === ['SrcAddr']) {
+                $n = min($lim, 12);
+                return new Response(200, [
+                    't' => $t,
+                    'rows' => array_map(static fn (int $i): array => ['10.30.0.'.$i], range(1, $n)),
+                    'points' => array_fill(0, $n, [20_000_000, 20_000_000, 20_000_000, 20_000_000, 20_000_000]),
+                    'average' => array_fill(0, $n, 20_000_000),
+                    'total' => array_fill(0, $n, 100_000_000),
+                    'axis' => array_fill(0, $n, 1),
+                ]);
+            }
+            return new Response(200, ['t' => $t, 'rows' => [['443']], 'points' => [[480_000_000, 480_000_000, 480_000_000, 480_000_000, 480_000_000]], 'average' => [480_000_000], 'total' => [2_400_000_000], 'axis' => [1]]);
+        }
+        if ($dims === ['SrcAddr', 'DstAddr']) {
+            $n = min($lim, count($conv24Rows));
+            return new Response(200, ['rows' => array_slice($conv24Rows, 0, $n), 'xps' => array_slice($conv24Xps, 0, $n), 'axis' => array_fill(0, $n, 1)]);
+        }
+        if ($dims === ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName']) {
+            // 4-dim query returns at most 30 rows (only first ~7 hosts)
+            $r4 = [];
+            for ($i = 0; $i < min($lim, count($src24IfRows)); $i++) {
+                $r4[] = [$src24IfRows[$i][0], $dst24IfRows[$i][0], $src24IfRows[$i][1], $dst24IfRows[$i][1]];
+            }
+            return new Response(200, ['rows' => $r4, 'xps' => array_fill(0, count($r4), 5_000_000), 'axis' => array_fill(0, count($r4), 1)]);
+        }
+        if ($dims === ['SrcAddr', 'InIfName'] || $dims === ['DstAddr', 'OutIfName']) {
+            $isSrc = $dims === ['SrcAddr', 'InIfName'];
+            $ipField = $isSrc ? 'SrcAddr' : 'DstAddr';
+            $allRows = $isSrc ? $src24IfRows : $dst24IfRows;
+            $allXps = $isSrc ? $src24IfXps : $dst24IfXps;
+            preg_match_all('/\b'.preg_quote($ipField, '/').'\s*=\s*([0-9a-fA-F:.]+)/', $filter, $mIps);
+            $allowed = $mIps[1] ?? [];
+            $rows = [];
+            $xps = [];
+            foreach ($allRows as $idx => $row) {
+                if (in_array($row[0], $allowed, true)) {
+                    $rows[] = $row;
+                    $xps[] = $allXps[$idx];
+                }
+            }
+            $rows = array_slice($rows, 0, $lim);
+            $xps = array_slice($xps, 0, $lim);
+            return new Response(200, ['rows' => $rows, 'xps' => $xps, 'axis' => array_fill(0, count($rows), 1)]);
+        }
+        return new Response(200, ['rows' => [], 'xps' => [], 'axis' => []]);
+    };
+    $panel24 = (new TrafficService($resolver, new AkvoradoClient()))->panel($sw1, null, 60);
+    $missingSrc24 = [];
+    $missingDst24 = [];
+    for ($h = 1; $h <= 24; $h++) {
+        $sIp = '10.30.0.'.$h;
+        $dIp = '10.40.0.'.$h;
+        $sp = FlowFormatter::resolveTalkerSwitchPorts($sIp, 'source', $panel24['conversationInterfaces'] ?? []);
+        $dp = FlowFormatter::resolveTalkerSwitchPorts($dIp, 'destination', $panel24['conversationInterfaces'] ?? []);
+        if (empty($sp['ports']) || ! str_starts_with((string) ($sp['ports'][0]['ifName'] ?? ''), '1/'.$h.'/')) {
+            $missingSrc24[] = $sIp;
+        }
+        if (empty($dp['ports']) || ! str_starts_with((string) ($dp['ports'][0]['ifName'] ?? ''), '2/'.$h.'/')) {
+            $missingDst24[] = $dIp;
+        }
+    }
+    $ipIfPools24 = [];
+    foreach (Http::$poolBatches as $batch) {
+        $hasIpIf = false;
+        foreach ($batch as $req) {
+            if ($req['dimensions'] === ['SrcAddr', 'InIfName'] || $req['dimensions'] === ['DstAddr', 'OutIfName']) {
+                $hasIpIf = true;
+            }
+        }
+        if ($hasIpIf) {
+            $ipIfPools24[] = $batch;
+        }
+    }
+    $srcBatchCount24 = 0;
+    $dstBatchCount24 = 0;
+    foreach ($ipIfPools24[0] ?? [] as $req) {
+        if ($req['dimensions'] === ['SrcAddr', 'InIfName']) { $srcBatchCount24++; }
+        if ($req['dimensions'] === ['DstAddr', 'OutIfName']) { $dstBatchCount24++; }
+    }
+    $check(
+        ! empty($panel24['ok'])
+        && $missingSrc24 === []
+        && $missingDst24 === []
+        && count($ipIfPools24) === 1
+        && $srcBatchCount24 >= 2 && $srcBatchCount24 <= 4
+        && $dstBatchCount24 >= 2 && $dstBatchCount24 <= 4,
+        'Item 13 (24 hosts x 4 ports @ limit=50): batched in ONE pool ('.$srcBatchCount24.' src / '.$dstBatchCount24.' dst batches <= 4) and every host gets its port (missing src='.count($missingSrc24).', dst='.count($missingDst24).')'
+    );
+
+    // Also verify max-4-batches cap holds even for 50 IPs at dimensions-limit=10 without dropping any IP,
+    // and single batch is kept when dimensions-limit is large enough (e.g. 24 IPs at limit=250).
+    $ips50 = array_map(static fn (int $n): string => '10.50.0.'.$n, range(1, 50));
+    $batches50At10 = TrafficService::partitionIpInterfaceBatches($ips50, 10);
+    $batches24At250 = TrafficService::partitionIpInterfaceBatches($hosts24, 250);
+    $flat50 = array_merge(...$batches50At10);
+    $check(
+        count($batches50At10) === 4
+        && $flat50 === $ips50
+        && count($batches24At250) === 1,
+        'Item 13 (batch cap): 50 IPs @ limit=10 caps at 4 batches preserving all 50 IPs; 24 IPs @ limit=250 uses 1 batch'
     );
 
     // =========================================================================

@@ -9,6 +9,9 @@ use Illuminate\Support\Facades\Log;
 
 final class TrafficService
 {
+    private const IP_IF_ROWS_PER_IP = 4;
+    private const IP_IF_MAX_BATCHES_PER_DIR = 4;
+
     public function __construct(
         private readonly ExporterResolver $resolver,
         private readonly AkvoradoClient $client,
@@ -387,14 +390,17 @@ final class TrafficService
             // Targeted per-IP switch interface resolution (['SrcAddr','InIfName'] and
             // ['DstAddr','OutIfName'] in a single pool) restricted to IPs shown in the
             // rankings and conversations, so lower-volume hosts are not crowded out by
-            // multi-interface busy pairs in the 30-row 4-dimension query.
+            // multi-interface busy pairs in the 30-row 4-dimension query. When
+            // dimensions-limit is too low for ~4 rows per displayed IP, split into
+            // batches (up to 4 per direction) inside the same pool and merge results.
             if ($csvReport === null && ! empty($data['ok'])) {
                 $displayedIps = self::extractDisplayedIps($data, $dimension);
                 if ($displayedIps !== []) {
-                    $ipIfLimit = $this->boundedLimit(max(FlowQuery::IP_IF_LIMIT, min(100, count($displayedIps) * 2)));
+                    $dimLimit = $this->boundedLimit(250);
+                    $batches = self::partitionIpInterfaceBatches($displayedIps, $dimLimit);
                     $ipIfKey = 'akvorado-ip-if-v0347:'.hash('sha256', json_encode([
                         $url, $exporter['ip'], $interfaceScope, $minutes, $limitType, $focus,
-                        $now->getTimestamp(), $windowStart, $displayedIps, $ipIfLimit,
+                        $now->getTimestamp(), $windowStart, $displayedIps, $dimLimit, count($batches),
                     ], JSON_THROW_ON_ERROR));
                     $cachedIpIf = $this->cacheGet($ipIfKey);
                     if (is_array($cachedIpIf) && isset($cachedIpIf['bySource'], $cachedIpIf['byDestination'])
@@ -405,43 +411,56 @@ final class TrafficService
                         $targetedBySource = [];
                         $targetedByDestination = [];
                         try {
-                            $ipIfResponses = $this->postMany([
-                                'source' => [
-                                    'endpoint' => 'graph/sankey',
-                                    'payload' => FlowQuery::ipInterfaces(
-                                        $exporter['ip'], $interfaceScope, $minutes, $now, 'source',
-                                        $displayedIps, $ipIfLimit, $focus, $start, $limitType
-                                    ),
-                                ],
-                                'destination' => [
-                                    'endpoint' => 'graph/sankey',
-                                    'payload' => FlowQuery::ipInterfaces(
-                                        $exporter['ip'], $interfaceScope, $minutes, $now, 'destination',
-                                        $displayedIps, $ipIfLimit, $focus, $start, $limitType
-                                    ),
-                                ],
-                            ]);
-                            $srcOk = ! empty($ipIfResponses['source']['ok']) && is_array($ipIfResponses['source']['data'] ?? null);
-                            $dstOk = ! empty($ipIfResponses['destination']['ok']) && is_array($ipIfResponses['destination']['data'] ?? null);
-                            if ($srcOk) {
-                                $targetedBySource = FlowFormatter::ipInterfaces($ipIfResponses['source']['data'], $ipIfLimit);
-                            } elseif (isset($ipIfResponses['source']['error'])) {
-                                $e = $ipIfResponses['source']['error'];
-                                Log::warning('Akvorado plugin: per-IP ingress interface query failed', [
-                                    'failure' => self::queryFailureCode($e),
-                                    'exception_type' => get_class($e),
-                                ]);
+                            $ipIfRequests = [];
+                            $ipIfLimits = [];
+                            foreach ($batches as $batchIdx => $batchIps) {
+                                $batchLimit = $this->boundedLimit(max(
+                                    FlowQuery::IP_IF_LIMIT,
+                                    min(250, count($batchIps) * self::IP_IF_ROWS_PER_IP)
+                                ));
+                                foreach (['source', 'destination'] as $dir) {
+                                    $reqKey = $dir.'_'.$batchIdx;
+                                    $ipIfLimits[$reqKey] = $batchLimit;
+                                    $ipIfRequests[$reqKey] = [
+                                        'endpoint' => 'graph/sankey',
+                                        'payload' => FlowQuery::ipInterfaces(
+                                            $exporter['ip'], $interfaceScope, $minutes, $now, $dir,
+                                            $batchIps, $batchLimit, $focus, $start, $limitType
+                                        ),
+                                    ];
+                                }
                             }
-                            if ($dstOk) {
-                                $targetedByDestination = FlowFormatter::ipInterfaces($ipIfResponses['destination']['data'], $ipIfLimit);
-                            } elseif (isset($ipIfResponses['destination']['error'])) {
-                                $e = $ipIfResponses['destination']['error'];
-                                Log::warning('Akvorado plugin: per-IP egress interface query failed', [
-                                    'failure' => self::queryFailureCode($e),
-                                    'exception_type' => get_class($e),
-                                ]);
+                            $ipIfResponses = $this->postMany($ipIfRequests);
+                            $allOk = true;
+                            $loggedDirFail = [];
+                            foreach ($ipIfRequests as $reqKey => $_) {
+                                $dir = str_starts_with($reqKey, 'source_') ? 'source' : 'destination';
+                                $res = $ipIfResponses[$reqKey] ?? null;
+                                if (is_array($res) && ! empty($res['ok']) && is_array($res['data'] ?? null)) {
+                                    $parsed = FlowFormatter::ipInterfaces($res['data'], $ipIfLimits[$reqKey]);
+                                    if ($dir === 'source') {
+                                        self::mergeIpInterfaceBuckets($targetedBySource, $parsed);
+                                    } else {
+                                        self::mergeIpInterfaceBuckets($targetedByDestination, $parsed);
+                                    }
+                                } else {
+                                    $allOk = false;
+                                    if (empty($loggedDirFail[$dir]) && is_array($res) && isset($res['error'])) {
+                                        $loggedDirFail[$dir] = true;
+                                        $e = $res['error'];
+                                        Log::warning(
+                                            $dir === 'source'
+                                                ? 'Akvorado plugin: per-IP ingress interface query failed'
+                                                : 'Akvorado plugin: per-IP egress interface query failed',
+                                            [
+                                                'failure' => self::queryFailureCode($e),
+                                                'exception_type' => get_class($e),
+                                            ]
+                                        );
+                                    }
+                                }
                             }
-                            if ($srcOk && $dstOk) {
+                            if ($allOk) {
                                 $this->cachePut($ipIfKey, [
                                     'bySource' => $targetedBySource,
                                     'byDestination' => $targetedByDestination,
@@ -744,6 +763,63 @@ final class TrafficService
     {
         if ($ttl > 0 && method_exists(Cache::class, 'put')) {
             Cache::put($key, $value, $ttl);
+        }
+    }
+
+    /**
+     * Partition displayed IPs into batches sized for ~4 rows per IP within Akvorado's
+     * effective dimensions-limit, using at most 4 batches per direction.
+     *
+     * @param list<string> $ips
+     * @return list<list<string>>
+     */
+    public static function partitionIpInterfaceBatches(array $ips, int $dimensionsLimit): array
+    {
+        $count = count($ips);
+        if ($count === 0) {
+            return [];
+        }
+        $effLimit = max(1, $dimensionsLimit);
+        if ($count * self::IP_IF_ROWS_PER_IP <= $effLimit) {
+            return [$ips];
+        }
+        $ipsPerBatch = max(1, intdiv($effLimit, self::IP_IF_ROWS_PER_IP));
+        $minBatchSizeForCap = (int) ceil($count / self::IP_IF_MAX_BATCHES_PER_DIR);
+        $batchSize = max($ipsPerBatch, $minBatchSizeForCap);
+
+        return array_chunk($ips, $batchSize);
+    }
+
+    /**
+     * Merge per-IP interface lists from one batch into the accumulated direction map.
+     *
+     * @param array<string, list<array{ifName:string,bps:float}>> $target
+     * @param array<string, list<array{ifName:string,bps:float}>> $incoming
+     */
+    private static function mergeIpInterfaceBuckets(array &$target, array $incoming): void
+    {
+        foreach ($incoming as $addr => $entries) {
+            if ($entries === []) {
+                continue;
+            }
+            if (! isset($target[$addr])) {
+                $target[$addr] = $entries;
+                continue;
+            }
+            $byIf = [];
+            foreach (array_merge($target[$addr], $entries) as $entry) {
+                $ifName = $entry['ifName'];
+                if ($ifName === '') {
+                    continue;
+                }
+                $byIf[$ifName] = ($byIf[$ifName] ?? 0.0) + $entry['bps'];
+            }
+            arsort($byIf, SORT_NUMERIC);
+            $list = [];
+            foreach (array_slice($byIf, 0, 4, true) as $ifName => $bps) {
+                $list[] = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
+            }
+            $target[$addr] = $list;
         }
     }
 
