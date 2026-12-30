@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
+use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoAnalyticsApiService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\CapacityForecastService;
@@ -36,6 +37,10 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
  * All endpoints require LibreNMS Sanctum API authentication (`api` middleware)
  * and enforce strict per-device `view` authorization on every response.
  */
+if (! class_exists(AkvoradoAnalyticsApiService::class, false) && is_file(__DIR__.'/../../Services/AkvoradoAnalyticsApiService.php')) {
+    require_once __DIR__.'/../../Services/AkvoradoAnalyticsApiService.php';
+}
+
 final class AkvoradoApiV1Controller
 {
     public const API_VERSION = 'v1';
@@ -48,7 +53,7 @@ final class AkvoradoApiV1Controller
         $silentMinutes = max(1, min(60, (int) $request->query('silent_minutes', 15)));
         $unknownPct = max(1.0, min(100.0, (float) $request->query('unknown_pct', 20.0)));
 
-        $data = $service->evaluate(
+        $data = (new AkvoradoAnalyticsApiService(exporterHealthService: $service))->exporterHealth(
             $request->user(),
             $scope['location_id'],
             $scope['group_id'],
@@ -84,7 +89,7 @@ final class AkvoradoApiV1Controller
             return $this->error($rawCheck['error'] ?? 'Invalid Akvorado filter expression.', 422);
         }
 
-        $panel = $service->panel(
+        $panel = (new AkvoradoAnalyticsApiService(trafficService: $service))->trafficPanel(
             $device,
             $port,
             $minutes,
@@ -92,10 +97,8 @@ final class AkvoradoApiV1Controller
             $dimension,
             $focus,
             $bounds,
-            null,
             $port !== null && $request->query('lag_members') === '1',
             $request->query('compare') === 'previous',
-            null,
             $limitType
         );
 
@@ -144,7 +147,7 @@ final class AkvoradoApiV1Controller
             return $this->error($rawCheck['error'] ?? 'Invalid Akvorado filter expression.', 422);
         }
 
-        $summary = $service->summary(
+        $summary = (new AkvoradoAnalyticsApiService(globalTrafficService: $service))->topTalkers(
             $request->user(),
             $minutes,
             $metric,
@@ -180,7 +183,13 @@ final class AkvoradoApiV1Controller
             return $this->error($rawCheck['error'] ?? 'Invalid Akvorado filter expression.', 422);
         }
 
-        $panel = $service->panel($device, $port, $minutes, 'l3bps', 'SrcAddr', $focus, $bounds);
+        $panel = (new AkvoradoAnalyticsApiService(trafficService: $service))->conversationsPanel(
+            $device,
+            $port,
+            $minutes,
+            $focus,
+            $bounds
+        );
 
         return $this->ok([
             'device_id' => (int) $device->device_id,
@@ -198,27 +207,25 @@ final class AkvoradoApiV1Controller
     {
         $this->guardEnabled();
         $rawTarget = is_string($request->query('target')) ? trim($request->query('target')) : '';
-        try {
-            $target = IpInvestigatorService::parseTarget($rawTarget);
-        } catch (InvalidArgumentException $e) {
-            return $this->error($e->getMessage(), 422);
-        }
-
         $scope = $this->parseScope($request);
         $minutes = FlowQuery::window(is_scalar($request->query('period')) ? (int) $request->query('period') : 60);
         $rawMetric = is_string($request->query('metric')) ? $request->query('metric') : 'l3bps';
         $metric = in_array($rawMetric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $rawMetric : 'l3bps';
 
-        $data = $service->investigate(
-            $request->user(),
-            $target,
-            $minutes,
-            $metric,
-            $scope['location_id'],
-            $scope['group_id'],
-            $scope['os'],
-            $scope['role']
-        );
+        try {
+            $data = (new AkvoradoAnalyticsApiService(ipInvestigatorService: $service))->investigateIp(
+                $request->user(),
+                $rawTarget,
+                $minutes,
+                $metric,
+                $scope['location_id'],
+                $scope['group_id'],
+                $scope['os'],
+                $scope['role']
+            );
+        } catch (InvalidArgumentException $e) {
+            return $this->error($e->getMessage(), 422);
+        }
 
         return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
     }
@@ -238,7 +245,17 @@ final class AkvoradoApiV1Controller
             && Gate::allows('plugin.admin');
         $showHighPorts = in_array((string) $request->query('show_high_ports', ''), ['1', 'true', 'yes'], true);
 
-        $data = $service->forDevice($device, $port, $days, $minMbps, $z, $resolution, $refEnd, $forceRefresh, $showHighPorts);
+        $data = (new AkvoradoAnalyticsApiService(anomalyDetectionService: $service))->trafficAnomalies(
+            $device,
+            $port,
+            $days,
+            $minMbps,
+            $z,
+            $resolution,
+            $refEnd,
+            $forceRefresh,
+            $showHighPorts
+        );
 
         return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
     }
@@ -326,7 +343,13 @@ final class AkvoradoApiV1Controller
             return $this->error($e->getMessage(), 422);
         }
 
-        $data = $service->investigate($device, $port, $minutes, $bounds, $request->user());
+        $data = (new AkvoradoAnalyticsApiService(spikeInvestigationService: $service))->analyzeSpike(
+            $request->user(),
+            $device,
+            $port,
+            $minutes,
+            $bounds
+        );
 
         return $this->ok($data, ! empty($data['ok']) ? 200 : 502);
     }

@@ -33,7 +33,7 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 - **Advanced LAG Load Distribution (`section=lag-analysis`):** Per-member load bars with saturation highlighting, imbalance score, N−1 failover capacity simulation, logical vs. physical correlation, and concentrated elephant-flow detection.
 - **Network Traffic Path Investigator (`/plugin/akvorado/path-investigator`):** Reconstructs observed Akvorado exporter hops ordered by LibreNMS LLDP/CDP neighbors and FDB/ARP hints, explicitly labeling non-exporting hops as **Inferred** and flagging asymmetric forward/reverse routing.
 - **Investigation Presets, Retention & Hardening:** One-click schema-aware presets (High bandwidth, Elephant flows, Mice/scan bursts, DNS, Backup, Multicast, QoS, TCP flags, IPv4 vs IPv6, Internet egress, LAG imbalance), average packet-size profile, application category pills, full-screen Sankey, recent investigations history, configurable retention (`1–365` days), encrypted 3-state bearer token (`inherit`/`stored`/`disabled`), bounded non-blocking UDP PTR lookups, duplicate-IP site disambiguation / **Ambiguous** badges, and explicit expired fixed-window protection.
-- **Read-Only REST API v1 & MCP Integration (`/api/v1/akvorado/*`):** Stable Sanctum-authenticated, per-device-authorized JSON endpoints (`/exporters`, `/traffic`, `/top-talkers`, `/conversations`, `/ip-investigation`, `/anomalies`, `/port-coverage`, `/lag-analysis`, `/incident`, `/ot-security`, `/path`) documented in [docs/openapi-v1.yaml](docs/openapi-v1.yaml) with a ready-to-load MCP tool manifest in [docs/mcp-tools.json](docs/mcp-tools.json).
+- **Read-Only REST API v1 & Built-in MCP Server (`/api/v1/akvorado/*`, `/api/v1/akvorado/mcp`):** Stable Sanctum-authenticated, per-device-authorized JSON endpoints (`/exporters`, `/traffic`, `/top-talkers`, `/conversations`, `/ip-investigation`, `/anomalies`, `/port-coverage`, `/lag-analysis`, `/incident`, `/ot-security`, `/path`) documented in [docs/openapi-v1.yaml](docs/openapi-v1.yaml), plus an opt-in built-in read-only MCP server powered by `laravel/mcp` (`POST /api/v1/akvorado/mcp`, off by default) for Antigravity, Claude Code, and other MCP clients.
 - **Native Plugin Settings UI:** Configure every `.env` option directly in **Overview → Plugins → Akvorado — Settings** (or **Plugin Admin → Settings**) with immediate effect, `.env` fallback, encrypted bearer token storage, live **Test saved connection**, and one-click **Reset to `.env` defaults**.
 
 ## Screenshots
@@ -63,13 +63,13 @@ A LibreNMS plugin for investigating flow telemetry collected by Akvorado. Its te
 
 ## Install
 
-Use LibreNMS 26.11 or a compatible release with Composer plugins and the device tab registry. The plugin package requires PHP 8.2 or later. The LibreNMS web server must be able to reach the Akvorado Console API.
+Use LibreNMS 26.11 or a compatible release with Composer plugins and the device tab registry. As of **v0.38.0**, the plugin requires **PHP 8.2 or later** and **Laravel 12.41.1+ or 13.x** (support for Laravel 11 was dropped to support the official `laravel/mcp ^1.4` package). The LibreNMS web server must be able to reach the Akvorado Console API.
 
 From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.37.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-akvorado 0.38.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 The global Composer repository entry lets LibreNMS resolve the package again when it synchronizes plugins. LibreNMS records the package and version constraint in its Composer plugin list. [LibreNMS Composer plugin configuration](https://docs.librenms.org/Support/Environment-Variables/#composer-packages)
@@ -83,7 +83,7 @@ If upgrading fails with `found community/librenms-akvorado[dev-main] but it does
 ~~~sh
 composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.37.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-akvorado 0.38.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 Enable **akvorado-flow** in the LibreNMS plugin settings (**Overview → Plugins → Plugin Admin**). You can configure all plugin options directly in the web UI under **Overview → Plugins → Akvorado — Settings** (admin-only, takes effect immediately and overrides `.env`), or via LibreNMS `.env`:
@@ -115,6 +115,7 @@ AKVORADO_FLOW_EXPORTER_MAP='{"123":"192.0.2.10","switch.example.net":"192.0.2.20
 | AKVORADO_FLOW_CUSTOM_PORT_NAMES | Empty | Custom display-only port service names (`UDP/51835=WireGuard`, `8443=UniFi`, one per line; blank lines and `#` comments preserved) |
 | AKVORADO_FLOW_COMMUNITY_PORT_NAMES | false | Opt-in bundled Wikipedia community port names (CC BY-SA 4.0, loaded offline with zero external requests) |
 | AKVORADO_FLOW_EXPORTER_RECORD_MODES | `{}` | Per-exporter JSON map (`{"device_id":"leaving"|"entering"}`) choosing which sFlow/NetFlow records to count instead of scaling double-counted totals |
+| AKVORADO_FLOW_MCP_ENABLED | false | Opt-in built-in read-only MCP server at `POST /api/v1/akvorado/mcp` (requires `laravel/mcp ^1.4`; returns HTTP 404 when off) |
 | AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
 | AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
 
@@ -173,6 +174,48 @@ Use false for a plain-text template. The link uses the configured LibreNMS base 
 Enter an IPv4 or IPv6 CIDR in **Source IP or CIDR**, **Destination IP or CIDR**, or **Host IP or CIDR**. The host field matches either endpoint. Choose a **Top by** option and open **Top talkers** to see the ranking.
 
 Reported prefix grouping uses the prefixes recorded by Akvorado. Click a specific prefix to filter source or destination addresses within that CIDR. VLAN and MAC filters and rankings appear when the running Console advertises the corresponding fields. Those rankings require flow records with the fields populated. See [Akvorado schema configuration](https://github.com/akvorado/akvorado/blob/main/console/data/docs/50-configuration.md#schema).
+
+## Use with AI apps (MCP)
+
+The plugin includes an optional, read-only Model Context Protocol (MCP) server at `POST /api/v1/akvorado/mcp` powered by `laravel/mcp` (`^1.4`). It supports both the stateless `2026-07-28` protocol and legacy `initialize`-based clients (`2025-11-25`, `2025-06-18`). It uses the same shared analytics service, record modes, LAG names, custom port names, and LibreNMS device/port permissions as the web UI and REST API v1.
+
+### Setup
+
+1. Open **Overview → Plugins → Akvorado — Settings**, scroll to **AI access (MCP)**, enable **Enable built-in read-only MCP server** (or set `AKVORADO_FLOW_MCP_ENABLED=true` in `.env`), and save.
+2. Create a dedicated LibreNMS user with only the device and port permissions the AI needs, and generate a LibreNMS API token for that user (remember that the same token also grants access to the LibreNMS API).
+3. Configure your MCP client using the endpoint URL and `Authorization: Bearer YOUR_TOKEN` header (tokens in URL query strings are rejected with HTTP 401; rate limit is 30 requests/minute per user):
+
+- **Antigravity:**
+  ~~~sh
+  agy mcp add --type http -H "Authorization: Bearer YOUR_TOKEN" librenms-akvorado https://librenms.example.net/api/v1/akvorado/mcp
+  ~~~
+- **Claude Code:**
+  ~~~sh
+  claude mcp add --transport http librenms-akvorado https://librenms.example.net/api/v1/akvorado/mcp --header "Authorization: Bearer YOUR_TOKEN"
+  ~~~
+
+### Available read-only tools
+
+| Tool | Purpose |
+| --- | --- |
+| `find_devices_and_ports` | Search authorized devices and ports (with `device_id`, `port_id`, `ifName`, `ifAlias`, LAG status, and known LAG members). No Akvorado query. |
+| `get_exporter_health` | Check Akvorado collector health and which switches are sending flows, degraded, silent, idle, or down. |
+| `get_traffic` | Device or port average, peak, and P95 traffic (In and Out), top service ports, and optional previous-period comparison. |
+| `get_top_talkers` | Network-wide or location/group-scoped top talkers, exporters, destination ports, and conversations. |
+| `get_conversations` | Who talks to whom on a device or port with LibreNMS names, switch ports / LAG labels, and resolved service names. |
+| `investigate_ip` | Investigate an IPv4, IPv6, CIDR prefix, or MAC across authorized switches with LibreNMS ARP/FDB context. |
+| `analyze_traffic_spike` | 7-point spike investigation dossier for a specific port (contributors, change attribution, protocol shifts, SNMP errors/discards). |
+| `get_traffic_anomalies` | Hour-of-day Median/MAD/P95 volume anomalies plus newly observed conversations, unexpected ports, countries, and ASNs. |
+
+### Example questions
+
+- *"Find the uplink ports on `sw-core-01.example.net` and check whether `eth1/1` spiked in the last hour compared to the hour before."*
+- *"Which switches are currently degraded or missing flows in Akvorado, and do any of them have high unknown-ingress traffic?"*
+- *"Investigate `198.51.100.42` over the last 6 hours — which switches saw it, what services did it use, and did any new peers appear?"*
+
+### Switching off
+
+Uncheck **Enable built-in read-only MCP server** in **Overview → Plugins → Akvorado — Settings** and click **Save settings** (or set `AKVORADO_FLOW_MCP_ENABLED=false`). The setting is checked fresh on every request, so `GET`, `POST`, and `DELETE` on `/api/v1/akvorado/mcp` return HTTP `404` immediately — even with cached routes.
 
 ## Understand the results
 

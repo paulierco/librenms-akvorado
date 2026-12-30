@@ -67,6 +67,8 @@ return [
     // Per-exporter "Traffic records to count" overrides keyed by LibreNMS device ID:
     // {"42":"leaving","43":"entering"} (unset or "all" counts all records).
     'exporter_record_modes' => (string) env('AKVORADO_FLOW_EXPORTER_RECORD_MODES', '{}'),
+    // Built-in, read-only MCP server (POST /api/v1/akvorado/mcp). Off by default.
+    'mcp_enabled' => (bool) env('AKVORADO_FLOW_MCP_ENABLED', false),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection
     // exists in this plugin: a mapping written by an ad-hoc CLI run must never be presented
     // as current fact, so there is no persisted discovery file to expire or trust.

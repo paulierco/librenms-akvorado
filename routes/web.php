@@ -101,3 +101,24 @@ Route::middleware(['api', 'throttle:60,1'])->prefix('/api/v1/akvorado')->name('a
     Route::get('/ot-security', [$ctrl, 'otSecurity'])->name('ot-security');
     Route::get('/path', [$ctrl, 'path'])->name('path');
 });
+
+// Built-in, read-only MCP server (opt-in via mcp_enabled, default OFF).
+// EnsureMcpEnabled runs first across GET, POST, and DELETE so disabled/unconfigured
+// instances always return HTTP 404 (covering laravel/mcp's own GET/DELETE 405 routes).
+if (\LibreNMS\Plugins\AkvoradoFlow\Mcp\McpAvailability::isInstalled()) {
+    Route::middleware([
+        \LibreNMS\Plugins\AkvoradoFlow\Http\Middleware\EnsureMcpEnabled::class,
+        \Laravel\Mcp\Server\Middleware\ValidateOrigin::class,
+        'api',
+        'throttle:30,1',
+    ])->group(function (): void {
+        \Laravel\Mcp\Facades\Mcp::web(
+            '/api/v1/akvorado/mcp',
+            \LibreNMS\Plugins\AkvoradoFlow\Mcp\AkvoradoMcpServer::class
+        )->name('akvorado.v1.mcp');
+    });
+} else {
+    Route::middleware([\LibreNMS\Plugins\AkvoradoFlow\Http\Middleware\EnsureMcpEnabled::class])
+        ->match(['GET', 'POST', 'DELETE'], '/api/v1/akvorado/mcp', static fn () => response()->json(['message' => 'Not Found'], 404))
+        ->name('akvorado.v1.mcp');
+}
