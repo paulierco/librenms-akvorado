@@ -1110,6 +1110,58 @@ namespace {
     $check($san['auto_exporter_record_modes'] === '{"30":"leaving"}', 'sanitizeInput preserves auto_exporter_record_modes');
     $check($san['auto_detect_double_counting'] === true && $san['auto_detect_limit_per_run'] === 80, 'sanitizeInput validates auto-detect toggle and limit');
 
+    // Unaligned live & historical FlowFormatter::seriesAverage() edge cases:
+    //  - Live 60m query on 5m table (step=300s) & Exporters (step=600s) across all clock positions
+    //  - Must stay within ±0.5% under continuous steady traffic AND must NOT drop a recent burst in t[last]
+    $liveBase600 = (int) (floor(time() / 600) * 600);
+    foreach ([5, 245, 305, 545] as $offsetSec) {
+        $lEnd = $liveBase600 + $offsetSec;
+        $lStart = $lEnd - 3600;
+        // 5-pt Exporters grid (step=600s on flows_5m0s, 7 timestamps: [lBase-3600 .. lBase])
+        $t600 = array_map(static fn (int $k): int => ($liveBase600 - 3600) + $k * 600, range(0, 6));
+        $firstRows = $offsetSec < 300 ? 2 : 1; // 18:10+18:15 vs only 18:15
+        $lastMins = intdiv($offsetSec, 60);    // minutes elapsed inside live 600s bucket
+        $p0 = ($firstRows * 5.0 / 10.0) * 60_000_000.0;
+        $pLast = ($lastMins / 10.0) * 60_000_000.0;
+        $ptsSteady = array_merge([$p0], array_fill(0, 5, 60_000_000.0), [$pLast]);
+        $steadyPayload600 = [
+            't' => $t600, 'rows' => [['192.0.2.14']], 'axis' => [1],
+            'points' => [$ptsSteady], 'total' => [array_sum($ptsSteady) * 600.0],
+        ];
+        $avgWithTot = FlowFormatter::seriesAverage($steadyPayload600, 0, $lEnd, $lStart);
+        unset($steadyPayload600['total']);
+        $avgNoTot = FlowFormatter::seriesAverage($steadyPayload600, 0, $lEnd, $lStart);
+        $check(
+            $avgWithTot !== null && abs(($avgWithTot - 60_000_000.0) / 60_000_000.0) < 0.01
+            && $avgNoTot !== null && abs(($avgNoTot - 60_000_000.0) / 60_000_000.0) < 0.01,
+            "unaligned live steady Exporters (step=600s, offset={$offsetSec}s) stays within 1% with and without total"
+        );
+
+        // Recent burst sitting entirely in live t[last] MUST NOT be wiped out to 0!
+        $ptsBurst = array_merge(array_fill(0, 6, 0.0), [6.0 * 58_480_000.0]);
+        $burstPayload600 = [
+            't' => $t600, 'rows' => [['192.0.2.11']], 'axis' => [1],
+            'points' => [$ptsBurst], 'total' => [array_sum($ptsBurst) * 600.0],
+        ];
+        $burstAvg = FlowFormatter::seriesAverage($burstPayload600, 0, $lEnd, $lStart);
+        $check(
+            $burstAvg !== null && abs($burstAvg - 58_480_000.0) < 1.0,
+            "recent live burst in t[last] (step=600s, offset={$offsetSec}s) keeps exact 58.48 Mbps instead of 0"
+        );
+    }
+
+    // Historical unaligned steady window (2 hours ago) trims BOTH head and tail out-of-range fractions cleanly
+    $histBase600 = $liveBase600 - 7200;
+    $hEnd = $histBase600 + 545;
+    $hStart = $hEnd - 3600;
+    $tHist600 = array_map(static fn (int $k): int => ($histBase600 - 3600) + $k * 600, range(0, 6));
+    $ptsHist = array_merge([30_000_000.0], array_fill(0, 5, 60_000_000.0), [60_000_000.0]);
+    $histAvg = FlowFormatter::seriesAverage([
+        't' => $tHist600, 'rows' => [['192.0.2.14']], 'axis' => [1],
+        'points' => [$ptsHist], 'total' => [array_sum($ptsHist) * 600.0],
+    ], 0, $hEnd, $hStart);
+    $check($histAvg !== null && abs($histAvg - 60_000_000.0) < 1.0, 'historical unaligned steady window (step=600s) returns exact 60.00 Mbps');
+
     // =========================================================================
     // 2. QUIET SWITCHES (24h FALLBACK >= 1,000 FLOWS) & SAME-MODEL CONSENSUS
     // =========================================================================

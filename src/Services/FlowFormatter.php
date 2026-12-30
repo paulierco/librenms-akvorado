@@ -240,21 +240,52 @@ final class FlowFormatter
             ? array_values($payload['points'][$seriesIndex])
             : null;
 
-        // The boundary bucket is not always empty: `TimeReceived BETWEEN start AND end` is inclusive,
-        // so on Akvorado's consolidated 1-minute / 5-minute / 1-hour tables it holds up to one full
-        // table row of traffic received after the range end. Leave that traffic out as well as its time.
-        $boundaryRate = 0.0;
+        // Leave out traffic that falls outside the requested [rangeStart, rangeEnd] window
+        // because Akvorado's inclusive `TimeReceived BETWEEN start AND end` on consolidated
+        // 1m / 5m / 1h ClickHouse tables can include out-of-range rows at the edges:
+        //  1. Grid-aligned / trailing boundary bucket (t[last] >= rangeEnd): the entire last
+        //     bucket starts at or after rangeEnd, so exclude 100% of its traffic and time.
+        //  2. Unaligned range straddling consolidated rows (t[0] < rangeStart and t[last] < rangeEnd):
+        //     t[last] is the live/final bucket INSIDE the requested range (must NOT be dropped
+        //     whole, or recent traffic in the last 0..step seconds reads 0), while t[0] carries
+        //     out-of-range prefix traffic before rangeStart (and, on completed historical windows,
+        //     t[last] also carries out-of-range suffix traffic after rangeEnd).
+        $excludedBucketRate = 0.0;
         if ($hasExtra && $rawPoints !== null && count($rawPoints) === $nTimes) {
-            $last = $rawPoints[$nTimes - 1];
-            $boundaryRate = is_numeric($last) && is_finite((float) $last) ? max(0.0, (float) $last) : 0.0;
-            unset($rawPoints[$nTimes - 1]);
+            $firstRate = is_numeric($rawPoints[0]) && is_finite((float) $rawPoints[0]) ? max(0.0, (float) $rawPoints[0]) : 0.0;
+            $lastRate = is_numeric($rawPoints[$nTimes - 1]) && is_finite((float) $rawPoints[$nTimes - 1]) ? max(0.0, (float) $rawPoints[$nTimes - 1]) : 0.0;
+            $firstTs = $stamps[0];
+            $lastTs = $stamps[$nTimes - 1];
+
+            if ($rangeEnd !== null && $rangeStart !== null && $step !== null && $step > 0 && $firstTs < $rangeStart && $lastTs < $rangeEnd) {
+                $gran = self::akvoradoTableGranularity($step);
+                $firstRowStart = (int) (floor($rangeStart / $gran) * $gran);
+                $headSpan = max($gran, ($firstTs + $step) - $firstRowStart);
+                $headExcess = max(0, min($headSpan, $rangeStart - $firstRowStart));
+                $headFrac = (float) $headExcess / (float) $headSpan;
+                $excludedBucketRate = $firstRate * $headFrac;
+
+                // Only trim the trailing bucket's post-rangeEnd tail when that bucket is already
+                // completed in the past; on live queries (now inside [t[last], t[last]+step)),
+                // no future traffic exists after rangeEnd.
+                $isCompletedHistoricalTail = ($lastTs + $step) <= (time() - 5);
+                if ($isCompletedHistoricalTail) {
+                    $lastRowEnd = (int) (floor($rangeEnd / $gran) * $gran) + $gran;
+                    $tailSpan = max($gran, $lastRowEnd - $lastTs);
+                    $tailExcess = max(0, min($tailSpan, $lastRowEnd - $rangeEnd));
+                    $tailFrac = (float) $tailExcess / (float) $tailSpan;
+                    $excludedBucketRate += $lastRate * $tailFrac;
+                }
+            } else {
+                $excludedBucketRate = $lastRate;
+            }
         }
 
         if ($hasTotal && $step !== null && $step > 0 && $nTimes >= 2) {
             $realBuckets = $hasExtra ? ($nTimes - 1) : $nTimes;
             $realDuration = (float) $step * (float) max(1, $realBuckets);
 
-            return max(0.0, (float) $rawTotal - $boundaryRate * (float) $step) / $realDuration;
+            return max(0.0, (float) $rawTotal - $excludedBucketRate * (float) $step) / $realDuration;
         }
 
         if ($rawPoints !== null) {
@@ -267,7 +298,9 @@ final class FlowFormatter
                 }
             }
             if ($validCount > 0) {
-                return $sum / (float) $validCount;
+                $realCount = ($hasExtra && $validCount > 1) ? ($validCount - 1) : $validCount;
+
+                return max(0.0, $sum - $excludedBucketRate) / (float) $realCount;
             }
         }
 
@@ -282,6 +315,22 @@ final class FlowFormatter
         }
 
         return null;
+    }
+
+    /** Akvorado ClickHouse consolidated table granularity (seconds) matching a graph/line bucket step. */
+    private static function akvoradoTableGranularity(int $step): int
+    {
+        if ($step >= 3600) {
+            return 3600;
+        }
+        if ($step >= 300) {
+            return 300;
+        }
+        if ($step >= 60) {
+            return 60;
+        }
+
+        return 1;
     }
 
     /** Nearest-rank percentile (e.g. 95th percentile ISP capacity metric) over completed samples. */
