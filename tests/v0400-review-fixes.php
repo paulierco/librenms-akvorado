@@ -771,6 +771,132 @@ $check(empty($recs5Post[3]['force_recheck']) && ($recs5Post[3]['status'] ?? '') 
 $check(empty($recs5Post[4]['force_recheck']) && ($recs5Post[4]['status'] ?? '') === 'fine', 'Point 5: never-scanned device clears force_recheck once scanned entering_only');
 $check(! empty($recs5Post[7]['force_recheck']) && ($recs5Post[7]['scan_class'] ?? '') === 'unknown', 'Point 5: unknown scan KEEPS force_recheck=true');
 
+// =============================================================================
+// POINT 6: QUIET SWITCHES SAFETY RETURN
+//   - Immediate return ONLY when hour has >= 20 flow records of the remaining kind
+//   - < 20 records OR unknown fps (Akvorado 2.0.0 HTTP 400) -> 3 valid scans in a row
+//   - "no_data" neither counts nor resets the streak; "both" resets the streak
+// =============================================================================
+v0400_reset_env();
+$backing6 = new SharedSettingsBacking();
+$backing6->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{"1":"leaving","2":"leaving","3":"leaving"}',
+];
+Plugin::$backing = $backing6;
+$pm6 = new RealisticPluginManager($backing6);
+$devs6 = [
+    new Device(['device_id' => 1, 'hostname' => 'p6-busy', 'ip' => '198.51.100.1']),
+    new Device(['device_id' => 2, 'hostname' => 'p6-quiet-nodata', 'ip' => '198.51.100.2']),
+    new Device(['device_id' => 3, 'hostname' => 'p6-quiet-reset', 'ip' => '198.51.100.3']),
+];
+$store6 = AutoDetectionStore::inMemory();
+$store6->saveDevices([
+    1 => ['scan_class' => 'both', 'status' => 'measured', 'auto_mode' => 'leaving', 'source' => 'measured', 'last_check_at' => $T0 - 7200],
+    2 => ['scan_class' => 'both', 'status' => 'measured', 'auto_mode' => 'leaving', 'source' => 'measured', 'last_check_at' => $T0 - 7200],
+    3 => ['scan_class' => 'both', 'status' => 'measured', 'auto_mode' => 'leaving', 'source' => 'measured', 'last_check_at' => $T0 - 7200],
+]);
+
+// Scan step definitions: [entMap, lvMap, fpsMap]
+$step6 = 0;
+$steps6 = [
+    // Step 0: #1 entering_only w/ 25 flows (>=20 -> immediate!); #2 entering_only w/ 3 flows (1/3); #3 entering_only w/ 3 flows (1/3)
+    [['198.51.100.1' => 10_000_000.0, '198.51.100.2' => 50_000.0, '198.51.100.3' => 50_000.0], [], ['198.51.100.1' => 25.0 / 3600.0, '198.51.100.2' => 3.0 / 3600.0, '198.51.100.3' => 3.0 / 3600.0]],
+    // Step 1: #2 no_data (does NOT count & does NOT reset -> stays 1/3); #3 both (RESETS to 0!)
+    [['198.51.100.3' => 50_000.0], ['198.51.100.3' => 50_000.0], ['198.51.100.3' => 6.0 / 3600.0]],
+    // Step 2: #2 entering_only w/ 4 flows (2/3); #3 entering_only w/ 3 flows (1/3)
+    [['198.51.100.2' => 50_000.0, '198.51.100.3' => 50_000.0], [], ['198.51.100.2' => 4.0 / 3600.0, '198.51.100.3' => 3.0 / 3600.0]],
+    // Step 3: #2 no_data (stays 2/3); #3 entering_only w/ 3 flows (2/3)
+    [['198.51.100.3' => 50_000.0], [], ['198.51.100.3' => 3.0 / 3600.0]],
+    // Step 4: #2 entering_only w/ 5 flows (3/3 -> REVERTS now!); #3 both (resets to 0 -> stays leaving!)
+    [['198.51.100.2' => 50_000.0, '198.51.100.3' => 50_000.0], ['198.51.100.3' => 50_000.0], ['198.51.100.2' => 5.0 / 3600.0, '198.51.100.3' => 6.0 / 3600.0]],
+];
+Http::$handler = static function (string $m, string $url, array $payload) use (&$step6, $steps6): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $pts = (int) ($payload['points'] ?? 12);
+    [$ent, $lv, $fps] = $steps6[$step6];
+    if (($payload['units'] ?? '') === 'fps') {
+        return new Response(200, v0400_make_line_payload($fps, $sTs, $eTs, $pts));
+    }
+    if (str_contains($filter, 'InIfName != ""')) {
+        return new Response(200, v0400_make_line_payload($ent, $sTs, $eTs, $pts));
+    }
+
+    return new Response(200, v0400_make_line_payload($lv, $sTs, $eTs, $pts));
+};
+
+$svc6 = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store6, $pm6);
+$step6 = 0;
+$svc6->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => $devs6]);
+$a6_0 = RecordMode::parseAutoMap($backing6->dbRow['auto_exporter_record_modes']);
+$check(! isset($a6_0[1]), 'Point 6 Step 0: busy switch (>= 20 flows/hr) reverts immediately on 1st scan');
+$check(($a6_0[2] ?? null) === 'leaving' && ($a6_0[3] ?? null) === 'leaving', 'Point 6 Step 0: quiet switches (3 flows/hr) do NOT revert on 1st scan');
+
+$step6 = 1;
+$svc6->run(['nowTs' => $T0 + 3600, 'pauseMs' => 0, 'devices' => $devs6]);
+$step6 = 2;
+$svc6->run(['nowTs' => $T0 + 7200, 'pauseMs' => 0, 'devices' => $devs6]);
+$a6_2 = RecordMode::parseAutoMap($backing6->dbRow['auto_exporter_record_modes']);
+$check(($a6_2[2] ?? null) === 'leaving', 'Point 6 Step 2: after 1 valid + 1 no_data + 1 valid (2/3), quiet switch still on Leaving');
+
+$step6 = 3;
+$svc6->run(['nowTs' => $T0 + 10800, 'pauseMs' => 0, 'devices' => $devs6]);
+$a6_3 = RecordMode::parseAutoMap($backing6->dbRow['auto_exporter_record_modes']);
+$check(($a6_3[2] ?? null) === 'leaving', 'Point 6 Step 3: second no_data does NOT trigger revert (still 2/3)');
+
+$step6 = 4;
+$svc6->run(['nowTs' => $T0 + 14400, 'pauseMs' => 0, 'devices' => $devs6]);
+$a6_4 = RecordMode::parseAutoMap($backing6->dbRow['auto_exporter_record_modes']);
+$check(! isset($a6_4[2]), 'Point 6 Step 4: 3rd valid entering_only scan (despite intervening no_data) reverts quiet switch #2');
+$check(($a6_4[3] ?? null) === 'leaving', 'Point 6 Step 4: switch #3 whose streak was reset by "both" stays on Leaving');
+
+// Akvorado 2.0.0 (units="fps" -> HTTP 400 -> unknown flow count) must ALSO wait 3 consecutive valid scans!
+v0400_reset_env();
+$backing6v2 = new SharedSettingsBacking();
+$backing6v2->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{"4":"leaving"}',
+];
+Plugin::$backing = $backing6v2;
+$pm6v2 = new RealisticPluginManager($backing6v2);
+$devs6v2 = [new Device(['device_id' => 4, 'hostname' => 'p6-v2-nofps', 'ip' => '198.51.100.4'])];
+$store6v2 = AutoDetectionStore::inMemory();
+$store6v2->saveDevices([4 => ['scan_class' => 'both', 'status' => 'measured', 'auto_mode' => 'leaving', 'source' => 'measured', 'last_check_at' => $T0 - 7200]]);
+Http::$handler = static function (string $m, string $url, array $payload): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+    }
+    if (($payload['units'] ?? '') === 'fps') {
+        return new Response(400, ['error' => 'Key: LineRequest.Units Error: oneof']);
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $pts = (int) ($payload['points'] ?? 12);
+
+    return new Response(200, v0400_make_line_payload(str_contains($filter, 'InIfName != ""') ? ['198.51.100.4' => 50_000_000.0] : [], $sTs, $eTs, $pts));
+};
+$svc6v2 = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store6v2, $pm6v2);
+$svc6v2->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => $devs6v2]);
+$check((RecordMode::parseAutoMap($backing6v2->dbRow['auto_exporter_record_modes'])[4] ?? null) === 'leaving', 'Point 6 (Akvorado 2.0.0 unknown fps): scan 1/3 does NOT revert');
+$svc6v2->run(['nowTs' => $T0 + 3600, 'pauseMs' => 0, 'devices' => $devs6v2]);
+$check((RecordMode::parseAutoMap($backing6v2->dbRow['auto_exporter_record_modes'])[4] ?? null) === 'leaving', 'Point 6 (Akvorado 2.0.0 unknown fps): scan 2/3 does NOT revert');
+$svc6v2->run(['nowTs' => $T0 + 7200, 'pauseMs' => 0, 'devices' => $devs6v2]);
+$check(! isset(RecordMode::parseAutoMap($backing6v2->dbRow['auto_exporter_record_modes'])[4]), 'Point 6 (Akvorado 2.0.0 unknown fps): scan 3/3 REVERTS to All records');
+
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
     exit(1);

@@ -73,6 +73,8 @@ final class AutoDoubleCountingService
     public const CONFIRM_GAP_SECONDS = 3600;       // 1 hour between two confirming checks
     public const RECHECK_INTERVAL_SECONDS = 604800; // 7 days
     public const COOLDOWN_SECONDS = 86400;          // 24 hours after safety revert
+    public const MIN_IMMEDIATE_SAFETY_REVERT_RECORDS = 20.0; // >= 20 flow records in hour for immediate revert
+    public const QUIET_SAFETY_REVERT_SCANS = 3;              // consecutive valid scans when < 20 records or unknown fps
     /** Per-device backoff schedule after consecutive failed detailed checks: 1h, 6h, 24h. */
     public const FAIL_BACKOFF_SECONDS = [3600, 21600, 86400];
     public const MIN_SAME_MODEL_PEERS = 20;
@@ -293,13 +295,55 @@ final class AutoDoubleCountingService
             $currentAuto = $isManual ? RecordMode::ALL : RecordMode::normalize($newAutoModes[$did] ?? RecordMode::ALL);
 
             if (! $isManual && $scanClass !== self::SCAN_UNKNOWN) {
-                // SAFETY REVERT: automatic Leaving only + entering_only (no leaving records) -> revert to All.
-                //                automatic Entering only + leaving_only (no entering records) -> revert to All.
+                // SAFETY REVERT:
+                //  - Automatic Leaving only + entering_only (no leaving records)
+                //  - Automatic Entering only + leaving_only (no entering records)
+                // Immediate return ONLY if the hour has >= 20 flow records of the kind that is still there.
+                // With fewer records or unknown fps (e.g. Akvorado 2.0.0), require 3 valid scans in a row.
+                // "no_data" neither counts toward the 3 scans nor resets the streak.
                 $revertReason = null;
-                if ($currentAuto === RecordMode::LEAVING && $scanClass === self::SCAN_ENTERING_ONLY) {
-                    $revertReason = 'Safety revert: hourly scan observed entering records but no leaving records; reverted to All records (24h cooldown).';
-                } elseif ($currentAuto === RecordMode::ENTERING && $scanClass === self::SCAN_LEAVING_ONLY) {
-                    $revertReason = 'Safety revert: hourly scan observed leaving records but no entering records; reverted to All records (24h cooldown).';
+                $mismatchClass = match ($currentAuto) {
+                    RecordMode::LEAVING => self::SCAN_ENTERING_ONLY,
+                    RecordMode::ENTERING => self::SCAN_LEAVING_ONLY,
+                    default => null,
+                };
+                if ($mismatchClass !== null) {
+                    if ($scanClass === $mismatchClass) {
+                        $hourRecords = ($scan['fps'] !== null) ? ((float) $scan['fps'] * 3600.0) : null;
+                        $kindLabel = $mismatchClass === self::SCAN_ENTERING_ONLY ? 'entering' : 'leaving';
+                        $missingLabel = $mismatchClass === self::SCAN_ENTERING_ONLY ? 'leaving' : 'entering';
+                        if ($hourRecords !== null && $hourRecords >= self::MIN_IMMEDIATE_SAFETY_REVERT_RECORDS) {
+                            $rec['safety_revert_streak'] = 0;
+                            $rec['safety_revert_class'] = null;
+                            $revertReason = sprintf(
+                                'Safety revert: hourly scan observed %s records (%d flow records in 1h) with no %s records; reverted to All records (24h cooldown).',
+                                $kindLabel,
+                                (int) round($hourRecords),
+                                $missingLabel
+                            );
+                        } else {
+                            $streak = (($rec['safety_revert_class'] ?? null) === $mismatchClass ? (int) ($rec['safety_revert_streak'] ?? 0) : 0) + 1;
+                            $rec['safety_revert_class'] = $mismatchClass;
+                            $rec['safety_revert_streak'] = $streak;
+                            if ($streak >= self::QUIET_SAFETY_REVERT_SCANS) {
+                                $rec['safety_revert_streak'] = 0;
+                                $rec['safety_revert_class'] = null;
+                                $revertReason = sprintf(
+                                    'Safety revert: %d consecutive valid hourly scans observed %s records with no %s records; reverted to All records (24h cooldown).',
+                                    self::QUIET_SAFETY_REVERT_SCANS,
+                                    $kindLabel,
+                                    $missingLabel
+                                );
+                            }
+                        }
+                    } elseif ($scanClass !== self::SCAN_NO_DATA) {
+                        // Valid scan showing the active record kind (both or active-only) resets any quiet streak.
+                        $rec['safety_revert_streak'] = 0;
+                        $rec['safety_revert_class'] = null;
+                    }
+                } else {
+                    $rec['safety_revert_streak'] = 0;
+                    $rec['safety_revert_class'] = null;
                 }
 
                 if ($revertReason !== null) {
@@ -1958,6 +2002,8 @@ final class AutoDoubleCountingService
             'force_recheck' => false,
             'changed_at' => null,
             'was_manual' => false,
+            'safety_revert_streak' => 0,
+            'safety_revert_class' => null,
             'failed_attempts' => 0,
             'last_failed_at' => null,
             'next_retry_at' => null,
