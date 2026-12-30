@@ -88,6 +88,7 @@ final class DeviceScope
         }
         try {
             $values = Device::query()
+                ->where('disabled', 0)
                 ->hasAccess($viewer)
                 ->whereNotNull('os')
                 ->where('os', '!=', '')
@@ -121,6 +122,7 @@ final class DeviceScope
         }
         try {
             $values = Device::query()
+                ->where('disabled', 0)
                 ->hasAccess($viewer)
                 ->whereNotNull('type')
                 ->where('type', '!=', '')
@@ -154,6 +156,7 @@ final class DeviceScope
         }
         try {
             $ids = Device::query()
+                ->where('disabled', 0)
                 ->hasAccess($viewer)
                 ->whereNotNull('location_id')
                 ->where('location_id', '>', 0)
@@ -194,7 +197,7 @@ final class DeviceScope
         }
         try {
             $rows = DeviceGroup::query()
-                ->whereHas('devices', static fn ($q) => $q->hasAccess($viewer))
+                ->whereHas('devices', static fn ($q) => $q->where('disabled', 0)->hasAccess($viewer))
                 ->orderBy('name')
                 ->get(['id', 'name']);
             $out = [];

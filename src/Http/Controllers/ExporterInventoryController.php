@@ -53,7 +53,7 @@ final class ExporterInventoryController
             $role = null;
         }
 
-        $query = Device::query()->hasAccess($request->user());
+        $query = Device::query()->where('disabled', 0)->hasAccess($request->user());
         DeviceScope::applyToDeviceQuery($query, $locationId, $groupId, $os, $role);
         if ($search !== '') {
             // Literal substring matching across hostname, display, and sysName (never user LIKE wildcards).

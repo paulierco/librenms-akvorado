@@ -339,7 +339,7 @@ final class IpInvestigatorService
 
         // 2. Determine authorized exporters in scope.
         $mapped = [];
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
         $devices = $deviceQuery
             ->orderBy('hostname')

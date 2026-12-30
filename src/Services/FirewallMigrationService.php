@@ -373,7 +373,7 @@ final class FirewallMigrationService
         $retentionDays = max(1, min(365, (int) config('akvorado-flow.retention_days', 8)));
         $observationDays = max(1, min($retentionDays, $observationDays));
 
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, null, null);
         $devices = $deviceQuery->limit(500)->get(['device_id', 'hostname', 'ip', 'sysName']);
 

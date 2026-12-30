@@ -19,6 +19,11 @@
 - **Site Overview & Exporter Health Verification and Count/Link Alignment:**
   - Checked `$known['ok']` in both `ExporterHealthService` and `SiteRegionalOverviewService`: when Akvorado's `widget/exporters` list is unavailable, unconfirmed inactive devices are classified as `unknown` (`Status unverified`) with a visible warning rather than `not_configured` (preventing false `"All expected exporters sending"` banners).
   - Aligned Site Overview's `"N require investigation →"` count (`attentionExporters = no_flows + delayed + unknown`, excluding `device_down` and `idle`) with Exporter Health's `status=attention` filter, and added `unknown` and `not_configured` to `ExporterHealthController`'s allowed status filters.
+- **Targeted History Verification (`points >= 5`) & Failure Reporting:**
+  - Raised targeted historical `graph/line` verification queries in `AnomalyDetectionService` (new conversations) and `OtSecurityService` (new OT relationships) from `points: 4` to `points: 5` to satisfy Akvorado's `min=5,max=2000` validation constraint (verified no other `graph/line` query can drop below 5 points).
+  - Updated `anomalies.blade.php` and `ot/index.blade.php` so failed targeted history checks never report `"No newly observed high-volume conversations detected"` or a clean `0` KPI; instead they explicitly report that verification could not be completed and how many candidate pairs were unverified.
+- **Consistent Exclusion of Disabled Devices Across Fleet Pages:**
+  - Applied `where('disabled', 0)` consistently across `SiteRegionalOverviewService`, `GlobalTrafficService`, `ExporterInventoryController`, `IpInvestigatorService`, `PathInvestigationService`, `OtSecurityService`, `FirewallMigrationService`, `DependencyMapService`, and `DeviceScope` dropdown helpers — matching `ExporterHealthService` so exporter totals stay consistent across all fleet-wide views.
 - **Cleanup:**
   - Removed duplicate `AkvoradoTab::buildSwitchPortMap()` in favor of `IpEnricher::switchPortMap()`.
   - Removed the unused `talker_meta` branch from `resources/views/hooks/port-badges.blade.php` (and unused `.akv-talker-ports` CSS).

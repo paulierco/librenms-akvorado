@@ -1120,7 +1120,7 @@ final class AnomalyDetectionService
                         'limit' => 1,
                         'limitType' => 'avg',
                         'units' => 'l3bps',
-                        'points' => 4,
+                        'points' => 5,
                     ],
                 ];
             }

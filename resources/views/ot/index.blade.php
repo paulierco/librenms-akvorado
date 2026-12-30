@@ -166,6 +166,7 @@
                     $otInetCount = count($matrix['otInternetAlerts']);
                     $raCount = count($matrix['remoteAccessAlerts']);
                     $newOtCount = count($ot['newOtPairs'] ?? []);
+                    $unverifiedOtCount = count($ot['unverifiedOtPairs'] ?? []);
                 @endphp
                 <div class="akv-ot-kpis">
                     <div class="akv-ot-kpi">
@@ -192,9 +193,18 @@
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">New OT relationships</div>
-                        <div class="akv-ot-kpi-val {{ (! $otFlowsAvail || ! $prevOtAvail) ? 'warn' : '' }}">
-                            @if(! $otFlowsAvail || ! $prevOtAvail) Unavailable @else {{ $newOtCount }} @endif
+                        <div class="akv-ot-kpi-val {{ (! $otFlowsAvail || ! $prevOtAvail || $unverifiedOtCount > 0) ? 'warn' : '' }}">
+                            @if(! $otFlowsAvail || ! $prevOtAvail)
+                                Unavailable
+                            @elseif($unverifiedOtCount > 0 && $newOtCount === 0)
+                                Unverified
+                            @else
+                                {{ $newOtCount }}@if($unverifiedOtCount > 0)+@endif
+                            @endif
                         </div>
+                        @if($otFlowsAvail && $prevOtAvail && $unverifiedOtCount > 0)
+                            <div class="text-muted" style="font-size:10px;margin-top:2px">Check failed for {{ $unverifiedOtCount }} pair{{ $unverifiedOtCount === 1 ? '' : 's' }}</div>
+                        @endif
                     </div>
                 </div>
 

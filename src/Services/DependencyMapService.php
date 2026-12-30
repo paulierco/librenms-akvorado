@@ -298,7 +298,7 @@ final class DependencyMapService
         }
 
         // Collect authorized exporter IPs in scope.
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, null, null);
         $devices = $deviceQuery->limit(500)->get(['device_id', 'hostname', 'ip', 'sysName']);
         $exporterIps = [];

@@ -317,7 +317,7 @@ final class PathInvestigationService
         $minutes = FlowQuery::window($minutes);
 
         $mapped = [];
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId);
         $devices = $deviceQuery->orderBy('hostname')->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
 

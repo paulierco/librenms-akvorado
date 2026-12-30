@@ -288,12 +288,14 @@ namespace App\Models {
             public function whereHas(string $rel, callable $cb): self { return $this; }
             public function with(array $rels): self { return $this; }
             public function orderBy(string $col, string $dir = 'asc'): self { return $this; }
+            public function distinct(): self { return $this; }
             public function limit(int $n): self { $this->rows = array_slice($this->rows, 0, $n); return $this; }
             public function select(mixed ...$cols): self { return $this; }
             public function selectRaw(string $expr): self { return $this; }
             public function groupBy(string $col): self { return $this; }
             public function first(array $cols = ['*']): mixed { return $this->rows[0] ?? null; }
             public function get(array $cols = ['*']): TestCollection { return new TestCollection($this->rows); }
+            public function simplePaginate(int $perPage = 40): TestCollection { return new TestCollection(array_slice($this->rows, 0, $perPage)); }
 
             public function pluck(string $col, ?string $keyCol = null): TestCollection
             {
@@ -444,6 +446,15 @@ namespace App\Models {
         }
     }
 
+    if (! class_exists(DeviceGroup::class)) {
+        class DeviceGroup
+        {
+            /** @var list<object> */
+            public static array $records = [];
+            public static function query(): TestQuery { return new TestQuery(self::$records); }
+        }
+    }
+
     if (! class_exists(Ipv4Mac::class)) {
         class Ipv4Mac
         {
@@ -477,6 +488,31 @@ namespace App\Models {
     }
 }
 
+namespace Illuminate\Http {
+    if (! class_exists(Request::class)) {
+        class Request
+        {
+            /** @param array<string,mixed> $q */
+            public function __construct(private readonly array $q = [], private readonly mixed $u = null) {}
+            public function query(?string $key = null, mixed $default = null): mixed
+            {
+                return $key === null ? $this->q : ($this->q[$key] ?? $default);
+            }
+            public function user(): mixed { return $this->u; }
+            public function url(): string { return 'https://librenms.example.test/plugin/akvorado/exporters'; }
+        }
+    }
+}
+
+namespace Illuminate\Pagination {
+    if (! class_exists(Paginator::class)) {
+        class Paginator
+        {
+            public function __construct(public array $items = [], public int $perPage = 40, public int $currentPage = 1, public array $options = []) {}
+        }
+    }
+}
+
 namespace {
     $GLOBALS['akv_test_cfg'] = [
         'akvorado-flow.url' => 'https://akvorado.example.test',
@@ -501,6 +537,22 @@ namespace {
             return $GLOBALS['akv_test_cfg'][$key] ?? $default;
         }
     }
+    if (! function_exists('abort_unless')) {
+        function abort_unless(bool $cond, int $code = 404, string $msg = ''): void
+        {
+            if (! $cond) {
+                throw new \RuntimeException('HTTP '.$code.' '.$msg, $code);
+            }
+        }
+    }
+    if (! function_exists('view')) {
+        function view(string $name, array $data = []): array
+        {
+            return ['view' => $name, 'data' => $data];
+        }
+    }
+
+    require_once __DIR__.'/../src/Http/Controllers/ExporterInventoryController.php';
 
     foreach ([
         'FlowQuery', 'FlowFormatter', 'ExporterResolver', 'AkvoradoClient',
@@ -526,7 +578,9 @@ namespace {
     use Illuminate\Support\Facades\Cache;
     use Illuminate\Support\Facades\Gate;
     use Illuminate\Support\Facades\Http;
+    use LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterInventoryController;
     use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
+    use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
     use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
     use LibreNMS\Plugins\AkvoradoFlow\Services\BroadcastMulticastService;
     use LibreNMS\Plugins\AkvoradoFlow\Services\DependencyMapService;
@@ -614,6 +668,12 @@ namespace {
                 $limit = (int) ($payload['limit'] ?? 1);
                 if ($limit > $dimLimit) {
                     return new Response(400, ['error' => 'limit exceeds console.dimensions-limit ('.$dimLimit.')']);
+                }
+                if (str_ends_with($url, '/graph/line')) {
+                    $pts = (int) ($payload['points'] ?? 0);
+                    if ($pts < 5 || $pts > 2000) {
+                        return new Response(400, ['error' => 'points must be between 5 and 2000 (got '.$pts.')']);
+                    }
                 }
                 $dims = $payload['dimensions'] ?? [];
                 if (str_ends_with($url, '/graph/line')) {
@@ -1272,6 +1332,241 @@ namespace {
     $check(
         $convIfSent === 30 && ! str_contains($trafficSrc, "['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'], 50"),
         'Item 6: TrafficService conversationInterfaces requests 30 (matching FlowQuery::sankey cap and formatter limit)'
+    );
+
+    // =========================================================================
+    // ITEM 7: Targeted history checks must send points >= 5 (and UI must not say
+    //         "No newly observed..." when verification checks fail)
+    // =========================================================================
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = '{"1":"192.0.2.10"}';
+    Device::$records = [$sw1];
+    Port::$records = [$p1];
+    $nowTs = time();
+    $histT = [$nowTs - 18000, $nowTs - 14400, $nowTs - 10800, $nowTs - 7200, $nowTs - 3600];
+
+    // 7a. AnomalyDetectionService: pair absent from history -> confirmed new; pair present in history -> NOT new
+    Cache::$store = [];
+    Http::$calls = [];
+    $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p) use ($histT): ?Response {
+        if ($m !== 'POST') {
+            return null;
+        }
+        if (str_ends_with($url, '/graph/line')) {
+            $pts = (int) ($p['points'] ?? 0);
+            if ($pts < 5 || $pts > 2000) {
+                return new Response(400, ['error' => 'points must be >= 5 (got '.$pts.')']);
+            }
+            $filter = (string) ($p['filter'] ?? '');
+            if (($p['dimensions'] ?? []) === [] && str_contains($filter, 'SrcAddr = 10.65.20.45 AND DstAddr = 10.65.1.10')) {
+                // Absent from history
+                return new Response(200, ['t' => $histT, 'points' => [[0, 0, 0, 0, 0]], 'axis' => [1]]);
+            }
+            if (($p['dimensions'] ?? []) === [] && str_contains($filter, 'SrcAddr = 10.65.20.46 AND DstAddr = 10.65.1.11')) {
+                // Present in history!
+                return new Response(200, ['t' => $histT, 'points' => [[0, 5_000_000, 0, 0, 0]], 'axis' => [1]]);
+            }
+            return null;
+        }
+        if (str_ends_with($url, '/graph/sankey') && ($p['dimensions'] ?? []) === ['SrcAddr', 'DstAddr']) {
+            $span = strtotime((string) ($p['end'] ?? '')) - strtotime((string) ($p['start'] ?? ''));
+            if ($span <= 90000) {
+                // Observation window: 1 baseline pair + 1 truly new pair + 1 historically present outside-ranking pair
+                return new Response(200, [
+                    'rows' => [
+                        ['10.0.0.1', '10.0.0.2'],
+                        ['10.65.20.45', '10.65.1.10'],
+                        ['10.65.20.46', '10.65.1.11'],
+                    ],
+                    'xps' => [20_000_000, 4_200_000, 3_500_000],
+                    'axis' => [1, 1, 1],
+                ]);
+            }
+            return new Response(200, [
+                'rows' => [['10.0.0.1', '10.0.0.2']],
+                'xps' => [20_000_000],
+                'axis' => [1],
+            ]);
+        }
+        return null;
+    });
+    $anomHist = (new AnomalyDetectionService($client, $resolver))->forDevice($sw1, null, 7, 1.0, 3.5, '1h', $nowTs, true);
+    $newConvKeys = array_column($anomHist['newConversations'] ?? [], 'key');
+    $outsideKeys = array_column($anomHist['outsideRankingConversations'] ?? [], 'key');
+    $anomMinPts = PHP_INT_MAX;
+    foreach (Http::$calls as $c) {
+        if ($c['method'] === 'POST' && str_ends_with($c['url'], '/graph/line')) {
+            $anomMinPts = min($anomMinPts, (int) ($c['payload']['points'] ?? 0));
+        }
+    }
+    $check(
+        ! empty($anomHist['ok'])
+        && $anomMinPts >= 5
+        && $newConvKeys === ['10.65.20.45->10.65.1.10']
+        && $outsideKeys === ['10.65.20.46->10.65.1.11']
+        && ($anomHist['unverifiedConversations'] ?? null) === [],
+        "Item 7 (Anomalies): points>=5 (min={$anomMinPts}); absent pair is confirmed new, historically present pair is excluded"
+    );
+
+    // 7b. OtSecurityService: OT pair absent from history -> confirmed new; OT pair present in history -> NOT new
+    Cache::$store = [];
+    Http::$calls = [];
+    $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p) use ($histT): ?Response {
+        if ($m !== 'POST') {
+            return null;
+        }
+        if (str_ends_with($url, '/graph/line')) {
+            $pts = (int) ($p['points'] ?? 0);
+            if ($pts < 5 || $pts > 2000) {
+                return new Response(400, ['error' => 'points must be >= 5 (got '.$pts.')']);
+            }
+            $filter = (string) ($p['filter'] ?? '');
+            if (($p['dimensions'] ?? []) === [] && str_contains($filter, 'SrcAddr = 10.10.1.9 AND DstAddr = 10.65.20.99')) {
+                return new Response(200, ['t' => $histT, 'points' => [[0, 0, 0, 0, 0]], 'axis' => [1]]);
+            }
+            if (($p['dimensions'] ?? []) === [] && str_contains($filter, 'SrcAddr = 10.10.1.8 AND DstAddr = 10.65.20.88')) {
+                return new Response(200, ['t' => $histT, 'points' => [[2_000_000, 0, 0, 0, 0]], 'axis' => [1]]);
+            }
+            return null;
+        }
+        if (str_ends_with($url, '/graph/sankey')) {
+            $dims = $p['dimensions'] ?? [];
+            $filter = (string) ($p['filter'] ?? '');
+            if ($dims === ['SrcAddr', 'DstAddr'] && str_contains($filter, 'DstPort IN')) {
+                // prev_ot_flows
+                return new Response(200, ['rows' => [['10.10.1.5', '10.65.20.1']], 'xps' => [3_000_000], 'axis' => [1]]);
+            }
+            if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'] && str_contains($filter, 'DstPort IN')) {
+                // ot_flows
+                return new Response(200, [
+                    'rows' => [
+                        ['10.10.1.5', '10.65.20.1', 'TCP', '502'],
+                        ['10.10.1.9', '10.65.20.99', 'TCP', '502'],
+                        ['10.10.1.8', '10.65.20.88', 'TCP', '502'],
+                    ],
+                    'xps' => [3_000_000, 1_500_000, 1_200_000],
+                    'axis' => [1, 1, 1],
+                ]);
+            }
+        }
+        return null;
+    });
+    $otHist = (new OtSecurityService($client, $resolver, $inventory, $enricher))->dashboard($viewer, 60);
+    $newOtKeys = array_column($otHist['newOtPairs'] ?? [], 'key');
+    $outsideOtKeys = array_column($otHist['outsideRankingOtPairs'] ?? [], 'key');
+    $otMinPts = PHP_INT_MAX;
+    foreach (Http::$calls as $c) {
+        if ($c['method'] === 'POST' && str_ends_with($c['url'], '/graph/line')) {
+            $otMinPts = min($otMinPts, (int) ($c['payload']['points'] ?? 0));
+        }
+    }
+    $check(
+        ! empty($otHist['ok'])
+        && $otMinPts >= 5
+        && $newOtKeys === ['10.10.1.9->10.65.20.99']
+        && $outsideOtKeys === ['10.10.1.8->10.65.20.88']
+        && ($otHist['unverifiedOtPairs'] ?? null) === [],
+        "Item 7 (OT): points>=5 (min={$otMinPts}); absent OT pair is confirmed new, historically present OT pair is excluded"
+    );
+
+    // 7c. When targeted history checks fail, OT Security surfaces partial warning and Anomaly/OT views do not claim "No newly observed..."
+    Cache::$store = [];
+    $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p): ?Response {
+        if ($m === 'POST' && str_ends_with($url, '/graph/line') && ($p['dimensions'] ?? []) === [] && str_contains((string) ($p['filter'] ?? ''), 'SrcAddr =')) {
+            return new Response(500, ['error' => 'targeted history check failed']);
+        }
+        if ($m === 'POST' && str_ends_with($url, '/graph/sankey') && ($p['dimensions'] ?? []) === ['SrcAddr', 'DstAddr'] && str_contains((string) ($p['filter'] ?? ''), 'DstPort IN')) {
+            return new Response(200, ['rows' => [], 'xps' => [], 'axis' => []]);
+        }
+        return null;
+    });
+    $otVerifyFail = (new OtSecurityService($client, $resolver, $inventory, $enricher))->dashboard($viewer, 60);
+    $anomBladeSrc = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/anomalies.blade.php');
+    $otBladeSrc = (string) file_get_contents(__DIR__.'/../resources/views/ot/index.blade.php');
+    $check(
+        ! empty($otVerifyFail['ok'])
+        && count($otVerifyFail['unverifiedOtPairs'] ?? []) > 0
+        && count($otVerifyFail['partial'] ?? []) > 0
+        && str_contains($anomBladeSrc, '@elseif(count($unverifiedConvs) > 0)')
+        && str_contains($otBladeSrc, 'unverifiedOtPairs'),
+        'Item 7 (UI failure state): failed targeted history checks populate partial warnings and views do not claim "No newly observed..."'
+    );
+
+    // =========================================================================
+    // ITEM 8: Disabled devices must be excluded consistently across ALL fleet pages
+    // =========================================================================
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = '{"81":"192.0.2.81","82":"192.0.2.82"}';
+    $dEnabled = $makeDevice(81, 'enabled-sw-01', '192.0.2.81', 1, 1);
+    $dEnabled->disabled = 0;
+    $dEnabled->os = 'aos7';
+    $dEnabled->type = 'network';
+    $dDisabled = $makeDevice(82, 'disabled-sw-02', '192.0.2.82', 1, 2);
+    $dDisabled->disabled = 1;
+    $dDisabled->os = 'legacy_os';
+    $dDisabled->type = 'server';
+    Device::$records = [$dEnabled, $dDisabled];
+    Port::$records = [
+        $makePort(810, 81, 'Gi1/0/1', '', 500_000, 500_000),
+        $makePort(820, 82, 'Gi1/0/1', '', 500_000, 500_000),
+    ];
+    Location::$records = [
+        (object) ['id' => 1, 'location' => 'Active Site'],
+        (object) ['id' => 2, 'location' => 'Decommissioned Site'],
+    ];
+
+    Cache::$store = [];
+    Http::$calls = [];
+    $installLimitEnforcingHandler(50);
+
+    $h8 = (new ExporterHealthService($client, $resolver, $inventory))->evaluate($viewer);
+    $ov8 = (new SiteRegionalOverviewService($client, $resolver, $inventory))->overview($viewer, 60, 'location', 'all');
+    $gt8 = (new GlobalTrafficService($client, $resolver, $inventory, $enricher))->summary($viewer, 60, 'l3bps', 'SrcAddr', []);
+    $ip8 = (new IpInvestigatorService($client, $resolver, $inventory, $enricher))->investigate($viewer, ['type' => 'ip', 'value' => '10.65.20.45', 'display' => '10.65.20.45'], 60);
+    $path8 = (new PathInvestigationService($client, $resolver, $inventory, $enricher))->investigate($viewer, '10.65.20.45', '10.10.1.10', 60);
+    $ot8 = (new OtSecurityService($client, $resolver, $inventory, $enricher))->dashboard($viewer, 60);
+    $fw8 = (new FirewallMigrationService($client, $resolver, $enricher))->generate($viewer, 'OT=10.65.0.0/16', '', 3);
+
+    Http::$calls = [];
+    Cache::$store = [];
+    $dep8 = (new DependencyMapService($client, $resolver, $enricher))->profile($viewer, '10.65.20.45', 60, 7);
+    $depIncludedDisabled = false;
+    foreach (Http::$calls as $c) {
+        if ($c['method'] === 'POST' && str_contains((string) ($c['payload']['filter'] ?? ''), '192.0.2.82')) {
+            $depIncludedDisabled = true;
+        }
+    }
+
+    $invCtrlRes = (new ExporterInventoryController())(new \Illuminate\Http\Request([], $viewer), $inventory);
+    $invRowCount = count($invCtrlRes['data']['rows'] ?? []);
+    $osOpts8 = DeviceScope::osForUser($viewer);
+    $roleOpts8 = DeviceScope::rolesForUser($viewer);
+    $locOpts8 = DeviceScope::locationsForUser($viewer);
+
+    $totalsSummary = sprintf(
+        'health=%d overview=%d global=%d investigator=%d path=%d ot=%d firewall=%d inventory=%d depHasDisabled=%s',
+        (int) ($h8['totalEvaluated'] ?? -1),
+        (int) ($ov8['totalMapped'] ?? -1),
+        (int) ($gt8['totalMapped'] ?? -1),
+        (int) ($ip8['totalMapped'] ?? -1),
+        (int) ($path8['totalMapped'] ?? -1),
+        (int) ($ot8['totalMapped'] ?? -1),
+        (int) ($fw8['totalExporters'] ?? -1),
+        $invRowCount,
+        $depIncludedDisabled ? 'yes' : 'no'
+    );
+    $check(
+        (int) ($h8['totalEvaluated'] ?? -1) === 1
+        && (int) ($ov8['totalMapped'] ?? -1) === 1
+        && (int) ($gt8['totalMapped'] ?? -1) === 1
+        && (int) ($ip8['totalMapped'] ?? -1) === 1
+        && (int) ($path8['totalMapped'] ?? -1) === 1
+        && (int) ($ot8['totalMapped'] ?? -1) === 1
+        && (int) ($fw8['totalExporters'] ?? -1) === 1
+        && $invRowCount === 1
+        && ! $depIncludedDisabled
+        && ! isset($osOpts8['legacy_os'])
+        && ! isset($roleOpts8['server'])
+        && ! isset($locOpts8[2]),
+        'Item 8: 1 enabled + 1 disabled device produces exact total=1 across every fleet-wide page and scope dropdown ('.$totalsSummary.')'
     );
 
     echo "\nSummary: {$passes} passed, ".count($failures)." failed.\n";

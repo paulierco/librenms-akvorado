@@ -369,7 +369,7 @@ final class OtSecurityService
         $approvedMatrix = self::parseJsonMap((string) config('akvorado-flow.ot_approved_matrix', '{}'));
 
         $mapped = [];
-        $deviceQuery = Device::query()->hasAccess($viewer);
+        $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
         $devices = $deviceQuery->orderBy('hostname')->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
 
@@ -605,7 +605,7 @@ final class OtSecurityService
                         'limit' => 1,
                         'limitType' => 'avg',
                         'units' => 'l3bps',
-                        'points' => 4,
+                        'points' => 5,
                     ],
                 ];
             }
@@ -637,6 +637,14 @@ final class OtSecurityService
 
         $otNovelty = AnomalyDetectionService::classifyConversationNovelty($currentOtList, $prevOtBaseline, $otTargeted, 0.0, 15);
         $newOtPairs = $otNovelty['confirmedNew'];
+        $unverifiedOtCount = count($otNovelty['unverified']);
+        if ($unverifiedOtCount > 0) {
+            $partial[] = sprintf(
+                'Historical verification could not be completed for %d candidate OT communication pair%s; new OT relationship count is incomplete.',
+                $unverifiedOtCount,
+                $unverifiedOtCount === 1 ? '' : 's'
+            );
+        }
 
         $ipsToEnrich = array_slice(array_keys($otAssets), 0, 40);
         foreach ($matrix['violations'] as $v) {
