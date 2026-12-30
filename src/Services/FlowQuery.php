@@ -130,7 +130,7 @@ final class FlowQuery
         } else {
             if ($direction !== 'both') { throw new InvalidArgumentException('Direction requires port'); }
             if ($mode === RecordMode::LEAVING) {
-                // PROOF 1 (temporary): omit InIfName = "" filter for Leaving only to verify E2E catches it
+                $filter .= ' AND InIfName = ""';
             } elseif ($mode === RecordMode::ENTERING) {
                 $filter .= ' AND InIfName != ""';
             }

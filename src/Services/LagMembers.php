@@ -108,19 +108,18 @@ final class LagMembers
         $ifName = trim((string) ($port->ifName ?? ''));
 
         try {
-            // LibreNMS keeps the aggregate on the low side and its members on the high side.
-            // Some devices do not expose ifStack entries for LACP: return null rather than guessing.
+            // PROOF 2 (temporary): reversed ports_stack direction (high_port_id <-> low_port_id) to prove E2E catches it
             $relationships = \App\Models\PortStack::query()
                 ->where('device_id', $deviceId)
-                ->where('low_port_id', $portId)
+                ->where('high_port_id', $portId)
                 ->whereIn('ifStackStatus', ['active', '1'])
                 ->limit(self::MAX_MEMBERS + 1)
-                ->get(['high_port_id']);
+                ->get(['low_port_id']);
 
             if ($relationships->count() > self::MAX_MEMBERS) {
                 return null; // Cannot safely construct an incomplete LAG filter.
             }
-            $ids = $relationships->pluck('high_port_id')
+            $ids = $relationships->pluck('low_port_id')
                 ->filter(static fn ($id) => (int) $id > 0 && (int) $id !== $portId)
                 ->unique()->values()->all();
 
@@ -501,8 +500,9 @@ final class LagMembers
             if ($status !== null && ! in_array((string) $status, ['active', '1'], true)) {
                 continue;
             }
-            $parentId = (int) ($r['low_port_id'] ?? 0);
-            $childId = (int) ($r['high_port_id'] ?? 0);
+            // PROOF 2 (temporary): reversed ports_stack direction
+            $parentId = (int) ($r['high_port_id'] ?? 0);
+            $childId = (int) ($r['low_port_id'] ?? 0);
             if ($parentId <= 0 || $childId <= 0 || $parentId === $childId) {
                 continue;
             }
