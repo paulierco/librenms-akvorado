@@ -113,6 +113,56 @@
         $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($ip);
         return $norm !== null ? ($ipDevices[$norm] ?? null) : null;
     };
+    $switchPortMap = is_array($panel['switchPortMap'] ?? null) ? $panel['switchPortMap'] : [];
+    $localSwitchPorts = is_array($panel['localSwitchPorts'] ?? null) ? $panel['localSwitchPorts'] : [];
+    $convInterfaces = is_array($panel['conversationInterfaces'] ?? null) ? $panel['conversationInterfaces'] : ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+    $servicePorts = is_array($panel['servicePorts'] ?? null) ? $panel['servicePorts'] : ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+    $localPortForIp = static function (mixed $ip) use ($localSwitchPorts, $ipDevices, $panel): ?array {
+        $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($ip);
+        if ($norm === null) {
+            return null;
+        }
+        if (isset($localSwitchPorts[$norm])) {
+            return $localSwitchPorts[$norm];
+        }
+        $dev = $ipDevices[$norm] ?? null;
+        $devId = (int) ($panel['deviceId'] ?? 0);
+        if (is_array($dev) && $devId > 0 && (int) ($dev['device_id'] ?? 0) === $devId && !empty($dev['ifName'])) {
+            return [
+                'port_id' => (int) ($dev['port_id'] ?? 0),
+                'ifName' => (string) $dev['ifName'],
+                'ifAlias' => null,
+                'vlan' => null,
+                'source' => 'device',
+            ];
+        }
+        return null;
+    };
+    $switchPortsForIp = static function (string $ip, string $side) use ($convInterfaces, $localPortForIp): array {
+        $primaryMap = $side === 'destination' ? ($convInterfaces['byDestination'] ?? []) : ($convInterfaces['bySource'] ?? []);
+        $fallbackMap = $side === 'destination' ? ($convInterfaces['bySource'] ?? []) : ($convInterfaces['byDestination'] ?? []);
+        $rows = $primaryMap[$ip] ?? ($fallbackMap[$ip] ?? []);
+        $out = [];
+        $seen = [];
+        foreach (array_slice($rows, 0, 2) as $r) {
+            $name = (string) ($r['ifName'] ?? '');
+            if ($name === '' || isset($seen[$name])) {
+                continue;
+            }
+            $seen[$name] = true;
+            $out[] = ['ifName' => $name, 'source' => 'flow'];
+        }
+        $fdb = $localPortForIp($ip);
+        if ($fdb !== null && !empty($fdb['ifName']) && !isset($seen[$fdb['ifName']])) {
+            $out[] = $fdb;
+        }
+        return array_slice($out, 0, 2);
+    };
+    $servicePortsForIp = static function (string $ip, string $side) use ($servicePorts): array {
+        $primaryMap = $side === 'destination' ? ($servicePorts['byDestination'] ?? []) : ($servicePorts['bySource'] ?? []);
+        $fallbackMap = $side === 'destination' ? ($servicePorts['bySource'] ?? []) : ($servicePorts['byDestination'] ?? []);
+        return $primaryMap[$ip] ?? ($fallbackMap[$ip] ?? ['ports' => [], 'more' => 0]);
+    };
     $csvParams = $canDrill && config('akvorado-flow.device_tab', true) && isset($panel['windowStart'], $panel['windowEnd'])
         ? ['device' => $panel['deviceId'], 'start' => $panel['windowStart'], 'end' => $panel['windowEnd']] + $baseParams
         : null;
@@ -177,6 +227,20 @@
         .akv-viz .akv-exclude-btn { display:inline-block;margin-left:4px;padding:0 5px;border-radius:3px;border:1px solid var(--akv-border);color:var(--akv-muted);font-size:10px;font-weight:700;text-decoration:none!important;line-height:15px;vertical-align:middle }
         .akv-viz .akv-exclude-btn:hover { color:#c9302c;border-color:#c9302c }
         .akv-viz .akv-svc-tag { color:var(--akv-muted);font-size:11px;margin-left:3px }
+        .akv-viz .akv-port-cell { display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px }
+        .akv-viz .akv-port-badge { display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:4px;border:1px solid var(--akv-border);background:var(--akv-surface);color:var(--akv-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:10px;font-weight:600;line-height:1.45;text-decoration:none!important;white-space:nowrap }
+        .akv-viz a.akv-port-badge { color:var(--akv-link-ink) }
+        .akv-viz a.akv-port-badge:hover { background:var(--akv-chip-bg);border-color:var(--akv-link-ink);text-decoration:none!important }
+        .akv-viz .akv-port-badge.akv-port-fdb { border-style:dashed }
+        .akv-viz .akv-port-arrow, .akv-viz .akv-port-dir { color:var(--akv-muted);font-size:10px;font-weight:600 }
+        .akv-viz .akv-svc-badge { display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:4px;border:1px solid var(--akv-border);background:var(--akv-chip-bg);color:var(--akv-chip-ink);font-size:10px;font-weight:600;line-height:1.45;text-decoration:none!important;white-space:nowrap }
+        .akv-viz a.akv-svc-badge:hover { opacity:.85;text-decoration:underline!important }
+        .akv-viz .akv-svc-name { opacity:.78;font-weight:500 }
+        .akv-viz .akv-port-more { display:inline-block;padding:0 4px;border-radius:3px;background:var(--akv-meter-bg);color:var(--akv-muted);font-size:10px;font-weight:600;cursor:help }
+        .akv-viz .akv-rank-main, .akv-viz .akv-peer-main { display:flex;flex-direction:column;gap:3px;min-width:0 }
+        .akv-viz .akv-peer-main { max-width:78% }
+        .akv-viz .akv-peer-row .akv-peer-main .akv-row-label { max-width:100% }
+        .akv-viz .akv-talker-ports { display:flex;flex-wrap:wrap;align-items:center;gap:4px }
         .akv-viz .akv-donut-link { color:var(--akv-link-ink);text-decoration:none }
         .akv-viz .akv-donut-link:hover { text-decoration:underline }
         .akv-viz .akv-peak-link { display:inline-block;margin-top:4px;font-size:11px;color:var(--akv-link-ink);text-decoration:underline }
@@ -666,12 +730,16 @@
                             @php
                                 $maxRank = max(1.0, (float)($panel['rankings'][0]['value'] ?? 1));
                                 $rankFilter = $queryBuilder::rankingFilter($rankDimension, $entry['label']);
-                                $rankDev = in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($entry['label']) : null;
+                                $isIpRank = in_array($rankDimension, ['SrcAddr', 'DstAddr'], true);
+                                $rankSide = $rankDimension === 'DstAddr' ? 'destination' : 'source';
+                                $rankDev = $isIpRank ? $deviceForIp($entry['label']) : null;
+                                $rankSwitchPorts = ($isIpRank && $validIp($entry['label'])) ? $switchPortsForIp($entry['label'], $rankSide) : [];
+                                $rankServicePorts = ($isIpRank && $validIp($entry['label'])) ? $servicePortsForIp($entry['label'], $rankSide) : ['ports' => [], 'more' => 0];
                                 $rankExclude = null;
                                 if ($canDrill) {
                                     if ($entry['label'] === '::') {
                                         $rankExclude = ['hide_non_ip' => '1'];
-                                    } elseif (in_array($rankDimension, ['SrcAddr', 'DstAddr'], true) && $validIp($entry['label'])) {
+                                    } elseif ($isIpRank && $validIp($entry['label'])) {
                                         $rankExclude = ['exclude_host' => $entry['label']];
                                     } elseif ($rankDimension === 'DstPort' && ($rankPort = $fmt::normalizePort($entry['label'])) !== null) {
                                         $rankExclude = ['exclude_port' => $rankPort];
@@ -679,19 +747,24 @@
                                 }
                             @endphp
                             <div class="akv-rank-row">
-                                <span class="akv-row-label" title="{{ $entry['label'] }}">
-                                    @if($canDrill && $rankFilter !== [])
-                                        <a data-akv-filter-link href="{{ $drillUrl($rankFilter) }}">{{ $entry['label'] }}</a>
-                                    @elseif($optionalRank && !empty($entry['isUnresolved']) && empty($entry['isOther']))
-                                        <span>Unreported</span>
-                                    @else
-                                        <span>{{ $entry['label'] }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }}</span>
+                                <div class="akv-rank-main">
+                                    <span class="akv-row-label" title="{{ $entry['label'] }}">
+                                        @if($canDrill && $rankFilter !== [])
+                                            <a data-akv-filter-link href="{{ $drillUrl($rankFilter) }}">{{ $entry['label'] }}</a>
+                                        @elseif($optionalRank && !empty($entry['isUnresolved']) && empty($entry['isOther']))
+                                            <span>Unreported</span>
+                                        @else
+                                            <span>{{ $entry['label'] }}{{ !empty($entry['isOther']) ? ' (remainder)' : '' }}</span>
+                                        @endif
+                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $rankDev, 'showIfName' => true])
+                                        @if($rankExclude !== null)
+                                            <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl($rankExclude) }}" title="Exclude {{ $entry['label'] }}">−</a>
+                                        @endif
+                                    </span>
+                                    @if($isIpRank)
+                                        @include('akvorado-flow::hooks.port-badges', ['mode' => 'talker_meta', 'switchPorts' => $rankSwitchPorts, 'serviceInfo' => $rankServicePorts])
                                     @endif
-                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $rankDev, 'showIfName' => true])
-                                    @if($rankExclude !== null)
-                                        <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl($rankExclude) }}" title="Exclude {{ $entry['label'] }}">−</a>
-                                    @endif
-                                </span>
+                                </div>
                                 <div class="akv-meter-cell"><div class="akv-meter"><span style="width:{{ min(100, 100 * ((float)$entry['value']) / $maxRank) }}%"></span></div></div>
                                 <strong>{{ $fmt::readable((float)$entry['value'],$metric) }}</strong>
                             </div>
@@ -708,12 +781,17 @@
                         <a class="btn btn-default btn-xs" href="{{ route('device.akvorado.csv', ['report' => 'conversations'] + $csvParams) }}">Download conversations CSV</a>
                     @endif
                     <div class="table-responsive"><table class="akv-table">
-                        <thead><tr><th>Source</th><th>Destination</th><th>Avg L3 bitrate</th></tr></thead>
+                        <thead><tr><th>Source</th><th>Destination</th><th>Switch port</th><th>Service port</th><th>Avg L3 bitrate</th></tr></thead>
                         <tbody>
                             @foreach($panel['conversations'] as $flow)
                                 @php
                                     $srcDev = $deviceForIp($flow['source']);
                                     $dstDev = $deviceForIp($flow['destination']);
+                                    $pairKey = $flow['source']."\0".$flow['destination'];
+                                    $pairIfs = $convInterfaces['byPair'][$pairKey] ?? [];
+                                    $pairSvcs = $servicePorts['byPair'][$pairKey] ?? ['ports' => [], 'more' => 0];
+                                    $fbSrcPort = $localPortForIp($flow['source']);
+                                    $fbDstPort = $localPortForIp($flow['destination']);
                                 @endphp
                                 <tr>
                                     <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['source']]) }}" title="Exclude {{ $flow['source'] }}">−</a>@else <code>{{ $flow['source'] }}</code>@if($canDrill && $flow['source'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif @endif
@@ -722,6 +800,8 @@
                                     <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['destination']]) }}" title="Exclude {{ $flow['destination'] }}">−</a>@else <code>{{ $flow['destination'] }}</code> @endif
                                         @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'showIfName' => true])
                                     </td>
+                                    <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairIfs' => $pairIfs, 'fallbackSrc' => $fbSrcPort, 'fallbackDst' => $fbDstPort])</td>
+                                    <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'services', 'serviceInfo' => $pairSvcs])</td>
                                     <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                                 </tr>
                             @endforeach
@@ -729,26 +809,22 @@
                     </table></div>
                 @else <div class="akv-empty">No conversations returned</div> @endif
             </div>
-            @if(count($chartPayload['rankings']['series'] ?? []) > 0 && count($chartPayload['rankings']['labels'] ?? []) > 1)
-                <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
-                    <h4>Top {{ strtolower($queryBuilder::dimensionOptions([$rankDimension])[$rankDimension] ?? 'group') }} over time</h4>
-                    <div class="akv-card-sub">Stacked {{ $metric === 'pps' ? 'packets/s' : ($metric === 'fps' ? 'flows/s' : strtoupper($metric === 'bytes' ? 'l3bps' : $metric)) }} across completed buckets for the leading ranked entries</div>
-                    <div class="akv-chart-wrap" data-akv-chart="rankings"><canvas aria-label="Stacked top talkers over time" role="img"></canvas><div class="akv-tooltip"></div></div>
-                    <div class="akv-legend" data-akv-legend="rankings"></div>
-                </div>
-            @endif
             <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
                 <h4>Most active peers from top returned conversations</h4>
                 <div class="akv-card-sub">These summaries reflect only the leading conversation rows and may omit lower-volume peers.</div>
                 <div class="akv-peers-grid">
-                    @foreach(['Sources' => ['entries'=>$panel['topSources'] ?? [], 'param'=>'src'], 'Destinations' => ['entries'=>$panel['topDestinations'] ?? [], 'param'=>'dst']] as $group=>$details)
+                    @foreach(['Sources' => ['entries'=>$panel['topSources'] ?? [], 'param'=>'src', 'side'=>'source'], 'Destinations' => ['entries'=>$panel['topDestinations'] ?? [], 'param'=>'dst', 'side'=>'destination']] as $group=>$details)
                         <div class="akv-peers-col">
                             <h5>{{ $group }}</h5>
                             @if(count($details['entries']) > 0)
                                 <div class="akv-zebra-list">
                                     @foreach(array_slice($details['entries'],0,12) as $talker)
-                                        @php $talkerDev = $deviceForIp($talker['address']); @endphp
-                                        <div class="akv-peer-row"><span class="akv-row-label">
+                                        @php
+                                            $talkerDev = $deviceForIp($talker['address']);
+                                            $talkerSwitchPorts = $validIp($talker['address']) ? $switchPortsForIp($talker['address'], $details['side']) : [];
+                                            $talkerServicePorts = $validIp($talker['address']) ? $servicePortsForIp($talker['address'], $details['side']) : ['ports' => [], 'more' => 0];
+                                        @endphp
+                                        <div class="akv-peer-row"><div class="akv-peer-main"><span class="akv-row-label">
                                             @if($canDrill && $validIp($talker['address']))
                                                 <a data-akv-filter-link href="{{ $drillUrl([$details['param']=>$talker['address']]) }}">{{ $talker['address'] }}</a>
                                                 <a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$talker['address']]) }}" title="Exclude {{ $talker['address'] }}">−</a>
@@ -757,7 +833,7 @@
                                                 @if($canDrill && $talker['address'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif
                                             @endif
                                             @include('akvorado-flow::hooks.ip-badge', ['dev' => $talkerDev, 'showIfName' => true])
-                                        </span><strong>{{ $fmt::bitrate((float)$talker['bps']) }}</strong></div>
+                                        </span>@include('akvorado-flow::hooks.port-badges', ['mode' => 'talker_meta', 'switchPorts' => $talkerSwitchPorts, 'serviceInfo' => $talkerServicePorts])</div><strong>{{ $fmt::bitrate((float)$talker['bps']) }}</strong></div>
                                     @endforeach
                                 </div>
                             @else
@@ -780,12 +856,16 @@
                         <a class="btn btn-default btn-xs" href="{{ route('device.akvorado.csv', ['report' => 'detailed-flows'] + $csvParams) }}">Download detailed flows CSV</a>
                     @endif
                     <div class="table-responsive"><table class="akv-table">
-                        <thead><tr><th>Source IP</th><th>Destination IP</th><th>Protocol</th><th>Destination port</th><th>Avg L3 bitrate</th></tr></thead><tbody>
+                        <thead><tr><th>Source IP</th><th>Destination IP</th><th>Switch port</th><th>Protocol</th><th>Destination port</th><th>Avg L3 bitrate</th></tr></thead><tbody>
                         @foreach($panel['detailedFlows'] as $flow)
                             @php
                                 $srcDev = $deviceForIp($flow['source']);
                                 $dstDev = $deviceForIp($flow['destination']);
                                 $svc = $fmt::serviceName((string)$flow['protocol'], (string)$flow['port']);
+                                $pairKey = $flow['source']."\0".$flow['destination'];
+                                $pairIfs = $convInterfaces['byPair'][$pairKey] ?? [];
+                                $fbSrcPort = $localPortForIp($flow['source']);
+                                $fbDstPort = $localPortForIp($flow['destination']);
                             @endphp
                             <tr>
                                 <td>@if($canDrill && $validIp($flow['source']))<a data-akv-filter-link href="{{ $drillUrl(['src'=>$flow['source']]) }}">{{ $flow['source'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['source']]) }}" title="Exclude {{ $flow['source'] }}">−</a>@else {{ $flow['source'] }}@if($canDrill && $flow['source'] === '::')<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['hide_non_ip'=>'1']) }}" title="Hide non-IP (::)">−</a>@endif @endif
@@ -794,6 +874,7 @@
                                 <td>@if($canDrill && $validIp($flow['destination']))<a data-akv-filter-link href="{{ $drillUrl(['dst'=>$flow['destination']]) }}">{{ $flow['destination'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_host'=>$flow['destination']]) }}" title="Exclude {{ $flow['destination'] }}">−</a>@else {{ $flow['destination'] }} @endif
                                     @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'showIfName' => true])
                                 </td>
+                                <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairIfs' => $pairIfs, 'fallbackSrc' => $fbSrcPort, 'fallbackDst' => $fbDstPort])</td>
                                 <td>{{ ['6'=>'TCP','17'=>'UDP','1'=>'ICMP','58'=>'ICMPv6'][$flow['protocol']] ?? $flow['protocol'] }}</td>
                                 <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $flow['port'] }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}">−</a>@else {{ $flow['port'] }} @endif @if($svc)<span class="akv-svc-tag">({{ $svc }})</span>@endif</td>
                                 <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>

@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Hooks;
 use App\Models\Device;
 use Illuminate\Contracts\View\View;
 use LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook;
+use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
 
 final class DeviceOverview implements DeviceOverviewHook
@@ -28,9 +29,25 @@ final class DeviceOverview implements DeviceOverviewHook
             return view('akvorado-flow::hooks.empty');
         }
 
+        $panel = $traffic->panel($device);
+        $user = auth()->user();
+        if (! empty($panel['ok']) && $user !== null) {
+            $ports = $device->ports()->hasAccess($user)->where('deleted', 0)->where('ifIndex', '>', 0)
+                ->limit(1500)->get(['port_id', 'ifName', 'ifAlias']);
+            $panel['switchPortMap'] = IpEnricher::switchPortMap($ports);
+            $ips = IpEnricher::extractFromPanel($panel);
+            $enricher = app(IpEnricher::class);
+            $panel['ipDevices'] = $enricher->resolve(
+                $ips,
+                $user,
+                isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : null
+            );
+            $panel['localSwitchPorts'] = $enricher->resolveLocalSwitchPorts($ips, (int) $device->device_id, $user);
+        }
+
         return view('akvorado-flow::hooks.device-overview', [
             'device' => $device,
-            'panel' => $traffic->panel($device),
+            'panel' => $panel,
         ]);
     }
 }

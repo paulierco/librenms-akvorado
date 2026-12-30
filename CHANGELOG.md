@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.34.0
+
+- **Switch Interface & TCP/UDP Service Port Badges in Top Talkers and Conversations:**
+  - Added clickable **Switch port** (`InIfName → OutIfName` from Akvorado with authorized LibreNMS ARP/FDB fallback on the current switch) and **Service port** (`TCP/443 HTTPS`, `UDP/53 DNS`, etc., derived from already-fetched `detailedFlows`) columns to **Top conversations**, plus the **Switch port** column to **Conversation explorer — protocol and destination port**.
+  - Added inline clickable **Switch port** and **Service port** badges to **Top by Source/Destination IP** and **Most active peers (Sources / Destinations)** on the **Top talkers** tab so engineers can see both which physical switch port carried an endpoint's traffic and which TCP/UDP ports it used without leaving the list.
+  - Clicking a matched switch port narrows the investigation directly to that interface on the same switch; clicking a service port filters by protocol and destination port.
+  - Removed an accidental duplicate `Top ... over time` chart card on the **Top talkers** tab.
+
 ## v0.33.1
 
 - **Fix named ports being ignored:** Akvorado labels known ports with their service name (`443/https`), but the plugin only accepted plain numbers. Port-mix donut links failed with HTTP 422, Sankey clicks, exclude (−) buttons and global "Top Destination Ports" links were missing, and named ports lost their service name.

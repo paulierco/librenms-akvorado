@@ -334,24 +334,43 @@ final class AkvoradoTab implements DeviceTab
             $csvReport, $limitType
         );
         $panel['queryMs'] = (int) round((microtime(true) - $t0) * 1000);
-        if ($showSankey) {
-            // Only authorized, visible ports may be targets of Sankey click-through.
-            // Ignore ambiguous ifNames; never pick a random port from a stack.
-            $names = []; $duplicates = [];
-            foreach ($ports as $candidate) {
-                $name = (string) ($candidate->ifName ?? '');
-                if ($name === '') { continue; }
-                if (isset($names[$name])) { $duplicates[$name] = true; }
-                $names[$name] = (int) $candidate->port_id;
+        // Only authorized, visible ports may be targets of switch-port / Sankey click-through.
+        // Ignore ambiguous ifNames; never pick a random port from a stack.
+        $switchPortMap = [];
+        $duplicates = [];
+        foreach ($ports as $candidate) {
+            $name = trim((string) ($candidate->ifName ?? ''));
+            $portId = (int) ($candidate->port_id ?? 0);
+            if ($name === '' || $portId <= 0) {
+                continue;
             }
-            foreach ($duplicates as $name => $_) { unset($names[$name]); }
-            $panel['sankeyPortMap'] = $names;
+            if (isset($switchPortMap[$name])) {
+                $duplicates[$name] = true;
+            }
+            $switchPortMap[$name] = [
+                'port_id' => $portId,
+                'ifAlias' => trim((string) ($candidate->ifAlias ?? '')),
+            ];
+        }
+        foreach ($duplicates as $name => $_) {
+            unset($switchPortMap[$name]);
+        }
+        $panel['switchPortMap'] = $switchPortMap;
+        if ($showSankey) {
+            $panel['sankeyPortMap'] = array_map(static fn (array $p): int => $p['port_id'], $switchPortMap);
         }
         if ($csvReport === null && ! empty($panel['ok'])) {
-            $panel['ipDevices'] = app(IpEnricher::class)->resolve(
-                IpEnricher::extractFromPanel($panel),
+            $extractedIps = IpEnricher::extractFromPanel($panel);
+            $enricher = app(IpEnricher::class);
+            $panel['ipDevices'] = $enricher->resolve(
+                $extractedIps,
                 $request->user(),
                 isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : null
+            );
+            $panel['localSwitchPorts'] = $enricher->resolveLocalSwitchPorts(
+                $extractedIps,
+                (int) $device->device_id,
+                $request->user()
             );
         }
         return [

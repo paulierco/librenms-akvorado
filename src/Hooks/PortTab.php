@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Hooks;
 use App\Models\Port;
 use Illuminate\Contracts\View\View;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
+use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
 
 final class PortTab implements PortTabHook
@@ -20,9 +21,25 @@ final class PortTab implements PortTabHook
 
     public function handle(string $pluginName, Port $port, TrafficService $traffic): View
     {
+        $panel = $traffic->panel($port->device, $port);
+        $user = auth()->user();
+        if (! empty($panel['ok']) && $user !== null && $port->device !== null) {
+            $ports = $port->device->ports()->hasAccess($user)->where('deleted', 0)->where('ifIndex', '>', 0)
+                ->limit(1500)->get(['port_id', 'ifName', 'ifAlias']);
+            $panel['switchPortMap'] = IpEnricher::switchPortMap($ports);
+            $ips = IpEnricher::extractFromPanel($panel);
+            $enricher = app(IpEnricher::class);
+            $panel['ipDevices'] = $enricher->resolve(
+                $ips,
+                $user,
+                isset($port->device->location_id) && is_numeric($port->device->location_id) ? (int) $port->device->location_id : null
+            );
+            $panel['localSwitchPorts'] = $enricher->resolveLocalSwitchPorts($ips, (int) $port->device->device_id, $user);
+        }
+
         return view('akvorado-flow::hooks.port-tab', [
             'port' => $port,
-            'panel' => $traffic->panel($port->device, $port),
+            'panel' => $panel,
         ]);
     }
 }

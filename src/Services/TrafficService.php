@@ -140,7 +140,7 @@ final class TrafficService
         $scope = $port ? 'port'.(string) ($port->port_id ?? $index) : 'device';
         $url = (string) config('akvorado-flow.url', '');
         // Include the LAG flag, limitType, and CSV subset mode so targeted exports do not pollute full panel caches.
-        $key = 'akvorado-flow-v0100:'.hash('sha256', json_encode([
+        $key = 'akvorado-flow-v0340:'.hash('sha256', json_encode([
             $url, $exporter['ip'], $interfaceScope, $scope, $minutes, $metric, $dimension, $limitType, $focus,
             $now->getTimestamp(), $windowStart, $lagIncluded ? 'lag-members' : 'logical', $csvReport,
         ], JSON_THROW_ON_ERROR));
@@ -153,6 +153,7 @@ final class TrafficService
                 $needPortTimeline = $csvReport === null;
                 $needRankings = $csvReport === null;
                 $needDetailedFlows = $csvReport === null || $csvReport === 'detailed-flows';
+                $needConversationInterfaces = $csvReport === null;
 
                 // Issue primary and optional queries concurrently via Http::pool() (falls back cleanly for test stubs).
                 $batch = [];
@@ -179,6 +180,9 @@ final class TrafficService
                 }
                 if ($needDetailedFlows) {
                     $batch['detailedFlows'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'], FlowQuery::DETAILED_FLOW_LIMIT, $focus, $start, $limitType)];
+                }
+                if ($needConversationInterfaces) {
+                    $batch['conversationInterfaces'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'], 50, $focus, $start, $limitType)];
                 }
 
                 $responses = $this->postMany($batch);
@@ -312,11 +316,23 @@ final class TrafficService
                         $partial[] = 'Detailed conversations unavailable';
                     }
                 }
+                $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+                if ($needConversationInterfaces && ! empty($responses['conversationInterfaces']['ok'])) {
+                    try {
+                        $conversationInterfaces = FlowFormatter::conversationInterfaces($responses['conversationInterfaces']['data'], 50);
+                    } catch (\Throwable) {
+                        $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+                    }
+                }
+                $servicePorts = FlowFormatter::servicePortsFromDetailedFlows($detailedFlows);
+
                 return [
                     'ok' => true, 'exporter' => $ip, 'mapping' => $exporter['method'],
                     'metric' => $metric, 'dimension' => $dimension, 'rankings' => $ranks,
                     'rankingTimeline' => $rankingTimeline,
                     'focus' => $focus, 'detailedFlows' => $detailedFlows,
+                    'conversationInterfaces' => $conversationInterfaces,
+                    'servicePorts' => $servicePorts,
                     'ifIndex' => $index, 'ifName' => $interfaceName, 'minutes' => $minutes,
                     'traffic' => $traffic, 'trafficIn' => $trafficIn, 'trafficOut' => $trafficOut,
                     'portCombinedFallback' => $portCombinedFallback,

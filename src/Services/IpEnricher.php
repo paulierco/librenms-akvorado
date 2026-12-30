@@ -6,7 +6,9 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
 use App\Models\Device;
 use App\Models\Ipv4Address;
+use App\Models\Ipv4Mac;
 use App\Models\Ipv6Address;
+use App\Models\PortsFdb;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
@@ -293,6 +295,194 @@ final class IpEnricher
         }
 
         return $resolved;
+    }
+
+    /**
+     * Build an unambiguous ifName => ['port_id', 'ifAlias'] map from a device's authorized ports.
+     * Duplicate ifNames are excluded so click-through links never pick an arbitrary stack port.
+     *
+     * @param iterable<int,object> $ports
+     * @return array<string,array{port_id:int,ifAlias:string}>
+     */
+    public static function switchPortMap(iterable $ports): array
+    {
+        $map = [];
+        $duplicates = [];
+        foreach ($ports as $candidate) {
+            $name = trim((string) ($candidate->ifName ?? ''));
+            $portId = (int) ($candidate->port_id ?? 0);
+            if ($name === '' || $portId <= 0) {
+                continue;
+            }
+            if (isset($map[$name])) {
+                $duplicates[$name] = true;
+            }
+            $map[$name] = [
+                'port_id' => $portId,
+                'ifAlias' => trim((string) ($candidate->ifAlias ?? '')),
+            ];
+        }
+        foreach ($duplicates as $name => $_) {
+            unset($map[$name]);
+        }
+
+        return $map;
+    }
+
+    /**
+     * Resolve which local switch port on $deviceId each IPv4 address is learned on via
+     * authorized LibreNMS ARP (`ipv4_mac`) + switch FDB (`ports_fdb` scoped to $deviceId).
+     * Prefers the port with the fewest learned MACs (access port over trunk/uplink) when a MAC
+     * appears on multiple ports of the same switch.
+     *
+     * @param list<string> $ips
+     * @return array<string,array{port_id:int,ifName:string,ifAlias:?string,vlan:?int,source:string}>
+     */
+    public function resolveLocalSwitchPorts(array $ips, int $deviceId, ?User $viewer): array
+    {
+        if ($viewer === null || $deviceId <= 0 || $ips === []) {
+            return [];
+        }
+        if (! class_exists(Ipv4Mac::class) || ! class_exists(PortsFdb::class) || ! class_exists(Device::class)) {
+            return [];
+        }
+
+        $v4 = [];
+        foreach (array_slice($ips, 0, self::MAX_IPS) as $raw) {
+            $ip = self::normalizeIp($raw);
+            if ($ip !== null && ! str_contains($ip, ':')) {
+                $v4[$ip] = true;
+            }
+        }
+        $v4List = array_keys($v4);
+        if ($v4List === []) {
+            return [];
+        }
+
+        try {
+            // 1. Authorized ARP lookup (IPv4 -> MAC) strictly scoped to devices the viewer may view.
+            $arpRows = Ipv4Mac::query()
+                ->whereIn('ipv4_address', $v4List)
+                ->whereIn('device_id', Device::query()->hasAccess($viewer)->select('device_id'))
+                ->with([
+                    'port' => static fn ($pq) => $pq->where('deleted', 0)->select(['port_id', 'device_id', 'ifName', 'ifDescr']),
+                    'port.device' => static fn ($dq) => $dq->select(['device_id', 'hostname']),
+                ])
+                ->limit(400)
+                ->get(['port_id', 'device_id', 'mac_address', 'ipv4_address']);
+
+            $ipToMacs = [];
+            $macLookup = [];
+            foreach ($arpRows as $row) {
+                $dev = $row->port?->device ?? null;
+                if ($dev !== null && ! Gate::forUser($viewer)->allows('view', $dev)) {
+                    continue;
+                }
+                $ip = self::normalizeIp($row->ipv4_address ?? null);
+                $hex = strtolower(preg_replace('/[^0-9a-f]/i', '', (string) ($row->mac_address ?? '')) ?? '');
+                if ($ip === null || strlen($hex) !== 12 || ! ctype_xdigit($hex)) {
+                    continue;
+                }
+                $ipToMacs[$ip][$hex] = true;
+                $macLookup[$hex] = true;
+                $macLookup[implode(':', str_split($hex, 2))] = true;
+            }
+
+            if ($macLookup === []) {
+                return [];
+            }
+
+            // 2. FDB lookup specifically on THIS switch ($deviceId).
+            $fdbRows = PortsFdb::query()
+                ->where('device_id', $deviceId)
+                ->whereIn('mac_address', array_slice(array_keys($macLookup), 0, 400))
+                ->with([
+                    'port' => static fn ($pq) => $pq->where('deleted', 0)->select(['port_id', 'device_id', 'ifName', 'ifDescr', 'ifAlias']),
+                    'vlan' => static fn ($vq) => $vq->select(['vlan_id', 'vlan_vlan']),
+                ])
+                ->limit(400)
+                ->get(['ports_fdb_id', 'port_id', 'mac_address', 'vlan_id', 'device_id']);
+
+            $macCandidates = [];
+            $candidatePortIds = [];
+            foreach ($fdbRows as $row) {
+                $port = $row->port ?? null;
+                if ($port === null) {
+                    continue;
+                }
+                $ifName = trim((string) ($port->ifName ?: ($port->ifDescr ?? '')));
+                $portId = (int) ($port->port_id ?? 0);
+                $hex = strtolower(preg_replace('/[^0-9a-f]/i', '', (string) ($row->mac_address ?? '')) ?? '');
+                if ($ifName === '' || $portId <= 0 || strlen($hex) !== 12) {
+                    continue;
+                }
+                $vlanVal = $row->vlan->vlan_vlan ?? null;
+                $macCandidates[$hex][$portId] = [
+                    'port_id' => $portId,
+                    'ifName' => $ifName,
+                    'ifAlias' => trim((string) ($port->ifAlias ?? '')) !== '' ? trim((string) $port->ifAlias) : null,
+                    'vlan' => is_numeric($vlanVal) ? (int) $vlanVal : null,
+                    'source' => 'fdb',
+                ];
+                $candidatePortIds[$portId] = true;
+            }
+
+            if ($macCandidates === []) {
+                return [];
+            }
+
+            // 3. When a MAC appears on multiple ports of this switch, prefer the port with the fewest MACs (access port).
+            $portMacCounts = [];
+            $needsTieBreak = false;
+            foreach ($macCandidates as $portsById) {
+                if (count($portsById) > 1) {
+                    $needsTieBreak = true;
+                    break;
+                }
+            }
+            if ($needsTieBreak && $candidatePortIds !== []) {
+                try {
+                    $counts = PortsFdb::query()
+                        ->where('device_id', $deviceId)
+                        ->whereIn('port_id', array_keys($candidatePortIds))
+                        ->selectRaw('port_id, COUNT(DISTINCT mac_address) as mac_cnt')
+                        ->groupBy('port_id')
+                        ->pluck('mac_cnt', 'port_id');
+                    foreach ($counts as $pid => $cnt) {
+                        $portMacCounts[(int) $pid] = (int) $cnt;
+                    }
+                } catch (\Throwable) {
+                    $portMacCounts = [];
+                }
+            }
+
+            $resolved = [];
+            foreach ($ipToMacs as $ip => $macs) {
+                $choices = [];
+                foreach (array_keys($macs) as $hex) {
+                    foreach (($macCandidates[$hex] ?? []) as $pid => $entry) {
+                        $choices[$pid] = $entry;
+                    }
+                }
+                if ($choices === []) {
+                    continue;
+                }
+                $list = array_values($choices);
+                usort($list, static function (array $a, array $b) use ($portMacCounts): int {
+                    $ca = $portMacCounts[$a['port_id']] ?? PHP_INT_MAX;
+                    $cb = $portMacCounts[$b['port_id']] ?? PHP_INT_MAX;
+
+                    return ($ca <=> $cb) ?: strnatcasecmp($a['ifName'], $b['ifName']);
+                });
+                $resolved[$ip] = $list[0];
+            }
+
+            return $resolved;
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: local switch FDB port lookup unavailable', ['exception_type' => get_class($e)]);
+
+            return [];
+        }
     }
 
     /**

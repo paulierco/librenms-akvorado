@@ -584,6 +584,208 @@ final class FlowFormatter
         return array_slice($result, 0, max(1, min(200, $limit)));
     }
 
+    /** True when an Akvorado interface name is a concrete switch/router port rather than an empty/placeholder bucket. */
+    public static function isUsableInterfaceName(mixed $value): bool
+    {
+        if (! is_string($value)) {
+            return false;
+        }
+        $clean = trim($value);
+        if ($clean === '' || strlen($clean) > 128) {
+            return false;
+        }
+
+        return ! in_array(strtolower($clean), ['', '0', 'other', 'unknown', '(unknown)', '???', 'undefined', 'none', '-', 'n/a'], true);
+    }
+
+    /**
+     * Index Akvorado observed switch interfaces (`InIfName`, `OutIfName`) from a 4-column
+     * `['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName']` Sankey response for both conversations
+     * and per-IP top talkers.
+     *
+     * @return array{
+     *   byPair: array<string, list<array{in:?string,out:?string,bps:float}>>,
+     *   bySource: array<string, list<array{ifName:string,bps:float}>>,
+     *   byDestination: array<string, list<array{ifName:string,bps:float}>>
+     * }
+     */
+    public static function conversationInterfaces(array $payload, int $limit = 60): array
+    {
+        $rows = $payload['rows'] ?? null;
+        $rates = $payload['xps'] ?? null;
+        $empty = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+        if (! is_array($rows) || ! is_array($rates) || count($rows) !== count($rates)) {
+            return $empty;
+        }
+
+        $pairBuckets = [];
+        $srcBuckets = [];
+        $dstBuckets = [];
+        $processed = 0;
+        $cap = max(1, min(250, $limit));
+
+        foreach ($rows as $i => $row) {
+            if ($processed >= $cap) {
+                break;
+            }
+            if (! is_array($row) || count($row) < 4 || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $bps = $rates[$i] ?? null;
+            if (! is_numeric($bps) || (float) $bps <= 0.0 || ! is_finite((float) $bps)) {
+                continue;
+            }
+            $src = trim(substr((string) $row[0], 0, 100));
+            $dst = trim(substr((string) $row[1], 0, 100));
+            $inIf = self::isUsableInterfaceName($row[2] ?? null) ? trim((string) $row[2]) : null;
+            $outIf = self::isUsableInterfaceName($row[3] ?? null) ? trim((string) $row[3]) : null;
+            if ($src === '' || $dst === '' || ($inIf === null && $outIf === null)) {
+                continue;
+            }
+            $processed++;
+            $rate = (float) $bps;
+
+            $pairKey = $src."\0".$dst;
+            $ifKey = ($inIf ?? '')."\0".($outIf ?? '');
+            if (! isset($pairBuckets[$pairKey][$ifKey])) {
+                $pairBuckets[$pairKey][$ifKey] = ['in' => $inIf, 'out' => $outIf, 'bps' => 0.0];
+            }
+            $pairBuckets[$pairKey][$ifKey]['bps'] += $rate;
+
+            if ($inIf !== null && strtolower($src) !== 'other') {
+                $srcBuckets[$src][$inIf] = ($srcBuckets[$src][$inIf] ?? 0.0) + $rate;
+            }
+            if ($outIf !== null && strtolower($dst) !== 'other') {
+                $dstBuckets[$dst][$outIf] = ($dstBuckets[$dst][$outIf] ?? 0.0) + $rate;
+            }
+        }
+
+        $byPair = [];
+        foreach ($pairBuckets as $pairKey => $entries) {
+            $list = array_values($entries);
+            usort($list, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+            $byPair[$pairKey] = array_slice($list, 0, 4);
+        }
+
+        $sortIfMap = static function (array $buckets): array {
+            $out = [];
+            foreach ($buckets as $ip => $ifMap) {
+                arsort($ifMap, SORT_NUMERIC);
+                $list = [];
+                foreach (array_slice($ifMap, 0, 4, true) as $ifName => $bps) {
+                    $list[] = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
+                }
+                $out[$ip] = $list;
+            }
+
+            return $out;
+        };
+
+        return [
+            'byPair' => $byPair,
+            'bySource' => $sortIfMap($srcBuckets),
+            'byDestination' => $sortIfMap($dstBuckets),
+        ];
+    }
+
+    /**
+     * Aggregate top observed TCP/UDP service ports per conversation pair, source IP, and
+     * destination IP directly from already-fetched `detailedFlows` (zero extra API calls).
+     *
+     * @param list<array{source:string,destination:string,protocol:string,port:string,bps:float}> $detailedFlows
+     * @return array{
+     *   byPair: array<string, array{ports:list<array{proto:string,protoNum:?string,port:string,label:string,service:?string,bps:float}>,more:int}>,
+     *   bySource: array<string, array{ports:list<array{proto:string,protoNum:?string,port:string,label:string,service:?string,bps:float}>,more:int}>,
+     *   byDestination: array<string, array{ports:list<array{proto:string,protoNum:?string,port:string,label:string,service:?string,bps:float}>,more:int}>
+     * }
+     */
+    public static function servicePortsFromDetailedFlows(array $detailedFlows): array
+    {
+        $pairBuckets = [];
+        $srcBuckets = [];
+        $dstBuckets = [];
+        $placeholderPorts = ['', '0', 'other'];
+
+        foreach ($detailedFlows as $row) {
+            $bps = (float) ($row['bps'] ?? 0.0);
+            if ($bps <= 0.0 || ! is_finite($bps)) {
+                continue;
+            }
+            $rawPort = trim((string) ($row['port'] ?? ''));
+            if (in_array(strtolower($rawPort), $placeholderPorts, true)) {
+                continue;
+            }
+            $port = self::normalizePort($rawPort);
+            if ($port === null || $port === '0') {
+                continue;
+            }
+            $rawProto = trim((string) ($row['protocol'] ?? ''));
+            $lowerProto = strtolower($rawProto);
+            $proto = match ($lowerProto) {
+                '6', 'tcp' => 'TCP',
+                '17', 'udp' => 'UDP',
+                '1', 'icmp' => 'ICMP',
+                '58', 'icmpv6' => 'ICMPv6',
+                default => $rawProto !== '' ? strtoupper($rawProto) : 'IP',
+            };
+            $protoNum = match ($lowerProto) {
+                '6', 'tcp' => '6',
+                '17', 'udp' => '17',
+                '1', 'icmp' => '1',
+                '58', 'icmpv6' => '58',
+                default => ctype_digit($rawProto) && (int) $rawProto <= 255 ? (string) (int) $rawProto : null,
+            };
+            $src = trim((string) ($row['source'] ?? ''));
+            $dst = trim((string) ($row['destination'] ?? ''));
+            if ($src === '' || $dst === '') {
+                continue;
+            }
+
+            $svcKey = $proto.'/'.$port;
+            $meta = [
+                'proto' => $proto,
+                'protoNum' => $protoNum,
+                'port' => $port,
+                'label' => $svcKey,
+                'service' => self::serviceName($proto, $port),
+            ];
+
+            $addTo = static function (array &$map, string $ownerKey) use ($svcKey, $meta, $bps): void {
+                if (! isset($map[$ownerKey][$svcKey])) {
+                    $map[$ownerKey][$svcKey] = $meta + ['bps' => 0.0];
+                }
+                $map[$ownerKey][$svcKey]['bps'] += $bps;
+            };
+
+            $addTo($pairBuckets, $src."\0".$dst);
+            if (strtolower($src) !== 'other') {
+                $addTo($srcBuckets, $src);
+            }
+            if (strtolower($dst) !== 'other') {
+                $addTo($dstBuckets, $dst);
+            }
+        }
+
+        $finalize = static function (array $buckets): array {
+            $out = [];
+            foreach ($buckets as $key => $entries) {
+                $list = array_values($entries);
+                usort($list, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+                $total = count($list);
+                $top = array_slice($list, 0, 2);
+                $out[$key] = ['ports' => $top, 'more' => max(0, $total - count($top))];
+            }
+
+            return $out;
+        };
+
+        return [
+            'byPair' => $finalize($pairBuckets),
+            'bySource' => $finalize($srcBuckets),
+            'byDestination' => $finalize($dstBuckets),
+        ];
+    }
+
     /**
      * Quantify how much returned traffic has no concrete group label (port/service).
      * Akvorado can emit an explicit 'Other' remainder and a numeric
