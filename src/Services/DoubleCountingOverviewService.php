@@ -202,7 +202,7 @@ final class DoubleCountingOverviewService
             } elseif ($status === AutoDoubleCountingService::STATUS_FINE) {
                 $bucket = 'fine';
                 $source = in_array($recSource, ['measured', 'same_model'], true) ? $recSource : 'none';
-            } elseif (in_array($status, [AutoDoubleCountingService::STATUS_UNCLEAR, AutoDoubleCountingService::STATUS_COOLDOWN, AutoDoubleCountingService::STATUS_UNKNOWN], true)) {
+            } elseif (in_array($status, [AutoDoubleCountingService::STATUS_UNCLEAR, AutoDoubleCountingService::STATUS_COOLDOWN, AutoDoubleCountingService::STATUS_UNKNOWN, AutoDoubleCountingService::STATUS_CHECK_FAILED], true)) {
                 $bucket = 'unclear';
                 $source = in_array($recSource, ['measured', 'same_model'], true) ? $recSource : 'none';
             } elseif ($scanClass === AutoDoubleCountingService::SCAN_BOTH) {
@@ -234,6 +234,16 @@ final class DoubleCountingOverviewService
         $scanAt = (is_array($rec) && isset($rec['scan_at']) && is_numeric($rec['scan_at']))
             ? (int) $rec['scan_at']
             : null;
+        $failedAttempts = is_array($rec) ? max(0, (int) ($rec['failed_attempts'] ?? 0)) : 0;
+        $nextRetryAt = (is_array($rec) && isset($rec['next_retry_at']) && is_numeric($rec['next_retry_at']))
+            ? (int) $rec['next_retry_at']
+            : null;
+        $isCheckFailed = ! $isManual && $status === AutoDoubleCountingService::STATUS_CHECK_FAILED;
+        if ($isCheckFailed && ! str_contains(strtolower($reason), 'check failed')) {
+            $failDetail = is_array($rec) ? trim((string) ($rec['fail_reason'] ?? '')) : '';
+            $nextPart = $nextRetryAt !== null ? ' Next try: '.gmdate('Y-m-d H:i', $nextRetryAt).' UTC.' : '';
+            $reason = 'Check failed'.($failDetail !== '' ? ': '.$failDetail : '.').$nextPart;
+        }
 
         return [
             'device_id' => $did,
@@ -266,6 +276,10 @@ final class DoubleCountingOverviewService
             'reason' => $reason,
             'force_recheck' => $forceRecheck,
             'pending_mode' => is_array($rec) && is_string($rec['pending_mode'] ?? null) ? $rec['pending_mode'] : null,
+            'check_failed' => $isCheckFailed,
+            'failed_attempts' => $failedAttempts,
+            'next_retry_at' => $nextRetryAt,
+            'next_retry_utc' => $nextRetryAt !== null ? gmdate('Y-m-d H:i', $nextRetryAt).' UTC' : null,
         ];
     }
 

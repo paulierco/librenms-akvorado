@@ -310,7 +310,12 @@
                                             <span class="text-muted">—</span>
                                         @endif
                                     </td>
-                                    <td style="max-width:440px">{{ $r['reason'] }}</td>
+                                    <td style="max-width:440px">
+                                        @if(!empty($r['check_failed']))
+                                            <span class="label label-warning" style="margin-right:4px">Check failed</span>
+                                        @endif
+                                        {{ $r['reason'] }}
+                                    </td>
                                 </tr>
                             @empty
                                 <tr>

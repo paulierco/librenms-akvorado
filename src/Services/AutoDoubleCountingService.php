@@ -68,10 +68,13 @@ final class AutoDoubleCountingService
     public const STATUS_NO_DATA = 'no_data';
     public const STATUS_COOLDOWN = 'cooldown';
     public const STATUS_UNKNOWN = 'unknown';
+    public const STATUS_CHECK_FAILED = 'check_failed';
 
     public const CONFIRM_GAP_SECONDS = 3600;       // 1 hour between two confirming checks
     public const RECHECK_INTERVAL_SECONDS = 604800; // 7 days
     public const COOLDOWN_SECONDS = 86400;          // 24 hours after safety revert
+    /** Per-device backoff schedule after consecutive failed detailed checks: 1h, 6h, 24h. */
+    public const FAIL_BACKOFF_SECONDS = [3600, 21600, 86400];
     public const MIN_SAME_MODEL_PEERS = 20;
     public const MAX_CONCURRENT_SCAN_QUERIES = 2;
     public const DEFAULT_PAUSE_MS = 100;
@@ -267,7 +270,7 @@ final class AutoDoubleCountingService
                     } elseif ($scanClass === self::SCAN_NO_DATA) {
                         $rec['status'] = self::STATUS_NO_DATA;
                         $rec['reason'] = 'No flows observed in the last 60 minutes.';
-                    } elseif ($scanClass === self::SCAN_BOTH && empty($rec['last_check_at']) && ($rec['status'] ?? '') !== self::STATUS_COOLDOWN) {
+                    } elseif ($scanClass === self::SCAN_BOTH && empty($rec['last_check_at']) && ! in_array((string) ($rec['status'] ?? ''), [self::STATUS_COOLDOWN, self::STATUS_CHECK_FAILED], true)) {
                         $rec['status'] = self::STATUS_WAITING;
                         $rec['reason'] = 'Both entering and leaving records observed; waiting for detailed check.';
                     }
@@ -322,14 +325,27 @@ final class AutoDoubleCountingService
                     'device_id' => $did,
                     'device' => $dev,
                     'force' => ! empty($rec['force_recheck']),
+                    'failed_attempts' => max(0, (int) ($rec['failed_attempts'] ?? 0)),
                     'last_check_at' => (int) ($rec['last_check_at'] ?? 0),
+                    'last_failed_at' => (int) ($rec['last_failed_at'] ?? 0),
                 ];
             }
 
-            // Oldest result first (never-checked = 0 first, forced rechecks prioritized at equal age).
+            // Priority order:
+            //  1. Explicit forced rechecks first
+            //  2. Healthy due devices (failed_attempts == 0) BEFORE previously-failed retries
+            //  3. Oldest check (or oldest failed attempt for retries) first, tie-broken by device_id
             usort($dueDevices, static function (array $a, array $b): int {
                 if ($a['force'] !== $b['force']) {
                     return $a['force'] ? -1 : 1;
+                }
+                $aFailed = $a['failed_attempts'] > 0;
+                $bFailed = $b['failed_attempts'] > 0;
+                if ($aFailed !== $bFailed) {
+                    return $aFailed ? 1 : -1;
+                }
+                if ($aFailed) {
+                    return ($a['last_failed_at'] <=> $b['last_failed_at']) ?: ($a['device_id'] <=> $b['device_id']);
                 }
 
                 return ($a['last_check_at'] <=> $b['last_check_at']) ?: ($a['device_id'] <=> $b['device_id']);
@@ -340,7 +356,6 @@ final class AutoDoubleCountingService
         // 6. Run detailed checks (reusing DoubleCountingCheckService with 24h quiet-switch fallback).
         $checkedCount = 0;
         $quietCandidates = [];
-        $consecutiveDetailErrors = 0;
         $consecutiveDetailSlow = 0;
 
         foreach ($dueDevices as $item) {
@@ -366,17 +381,47 @@ final class AutoDoubleCountingService
             $checkedCount++;
 
             if (empty($dc['ok'])) {
-                $consecutiveDetailErrors++;
-                if ($consecutiveDetailErrors >= self::MAX_CONSECUTIVE_ERRORS) {
+                // Probe Akvorado with one small switch-independent query to distinguish a
+                // single failing switch from an Akvorado-wide outage.
+                $totalAkvoradoQueries++;
+                if (! $this->probeAkvoradoHealth($nowTs)) {
                     $stoppedEarly = true;
                     $abortedByError = true;
-                    $stopReason = 'Akvorado returned repeated errors during detailed checks; stopped cleanly without changing modes.';
+                    $stopReason = 'Akvorado did not answer the health probe after a failed detailed check; stopped cleanly without applying new modes.';
                     break;
                 }
-                continue; // Failed query changes NOTHING
+
+                $attempts = max(0, (int) ($rec['failed_attempts'] ?? 0)) + 1;
+                $nextRetry = $nowTs + self::failureBackoffSeconds($attempts);
+                $failDetail = trim((string) ($dc['reason'] ?? ($dc['message'] ?? 'Akvorado query failed.')));
+                $rec['failed_attempts'] = $attempts;
+                $rec['last_failed_at'] = $nowTs;
+                $rec['next_retry_at'] = $nextRetry;
+                $rec['fail_reason'] = $failDetail;
+                $rec['force_recheck'] = false;
+                $rec['status'] = self::STATUS_CHECK_FAILED;
+                $rec['reason'] = sprintf(
+                    'Check failed (%d %s): %s Next try: %s.',
+                    $attempts,
+                    $attempts === 1 ? 'attempt' : 'attempts',
+                    $failDetail !== '' ? rtrim($failDetail, '.').'.' : 'Akvorado query failed.',
+                    gmdate('Y-m-d H:i', $nextRetry).' UTC'
+                );
+                $savedRecords[$did] = $rec;
+                $dirtyRecords[$did] = $rec;
+
+                if ($pauseMs > 0) {
+                    usleep($pauseMs * 1000);
+                }
+                continue;
             }
 
-            $consecutiveDetailErrors = 0;
+            // Successful check clears per-device failure backoff state.
+            $rec['failed_attempts'] = 0;
+            $rec['last_failed_at'] = null;
+            $rec['next_retry_at'] = null;
+            $rec['fail_reason'] = '';
+
             if ($checkElapsed >= $slowThreshold) {
                 $consecutiveDetailSlow++;
                 if ($consecutiveDetailSlow >= self::MAX_CONSECUTIVE_SLOW) {
@@ -477,11 +522,6 @@ final class AutoDoubleCountingService
             if ($stoppedEarly) {
                 break;
             }
-        }
-        if ($consecutiveDetailErrors > 0) {
-            $abortedByError = true;
-            $stoppedEarly = true;
-            $stopReason ??= 'Akvorado returned errors during detailed checks; stopped cleanly without changing modes.';
         }
 
         // 7. Same-model fallback pass for switches that were STILL too quiet after 24h check.
@@ -1178,6 +1218,46 @@ final class AutoDoubleCountingService
         return ['mode' => $uniqueModes[0], 'count' => count($peers)];
     }
 
+    /** Return backoff wait in seconds for consecutive failed detailed checks: 1h, 6h, 24h. */
+    public static function failureBackoffSeconds(int $failedAttempts): int
+    {
+        if ($failedAttempts <= 1) {
+            return self::FAIL_BACKOFF_SECONDS[0];
+        }
+        if ($failedAttempts === 2) {
+            return self::FAIL_BACKOFF_SECONDS[1];
+        }
+
+        return self::FAIL_BACKOFF_SECONDS[2];
+    }
+
+    /**
+     * Send one tiny switch-independent query to Akvorado to distinguish a per-switch
+     * failure from an Akvorado-wide outage.
+     */
+    private function probeAkvoradoHealth(int $nowTs): bool
+    {
+        $startIso = gmdate('Y-m-d\TH:i:s\Z', $nowTs - 900);
+        $endIso = gmdate('Y-m-d\TH:i:s\Z', $nowTs);
+        try {
+            $res = $this->client->post('graph/line', [
+                'start' => $startIso,
+                'end' => $endIso,
+                'filter' => '',
+                'dimensions' => [],
+                'limit' => 1,
+                'limitType' => 'avg',
+                'units' => 'l3bps',
+                'points' => 5,
+                'bidirectional' => false,
+            ]);
+
+            return is_array($res);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     /**
      * Decide whether an automatic "both" switch needs a detailed check in this run.
      *
@@ -1187,6 +1267,16 @@ final class AutoDoubleCountingService
     {
         if (! empty($rec['force_recheck'])) {
             return true;
+        }
+        $failedAttempts = max(0, (int) ($rec['failed_attempts'] ?? 0));
+        if ($failedAttempts > 0) {
+            $nextRetry = (int) ($rec['next_retry_at'] ?? 0);
+            if ($nextRetry <= 0) {
+                $lastFail = (int) ($rec['last_failed_at'] ?? 0);
+                $nextRetry = $lastFail > 0 ? $lastFail + self::failureBackoffSeconds($failedAttempts) : 0;
+            }
+
+            return $nextRetry <= 0 || $nowTs >= $nextRetry;
         }
         $lastCheck = (int) ($rec['last_check_at'] ?? 0);
         if ($lastCheck <= 0) {
@@ -1534,6 +1624,10 @@ final class AutoDoubleCountingService
             'cooldown_until' => 0,
             'force_recheck' => false,
             'changed_at' => null,
+            'failed_attempts' => 0,
+            'last_failed_at' => null,
+            'next_retry_at' => null,
+            'fail_reason' => '',
         ];
     }
 
