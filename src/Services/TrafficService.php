@@ -387,6 +387,12 @@ final class TrafficService
                 return $this->panel($device, $port, $requestedMinutes, $requestedMetric,
                     $requestedDimension, $requestedFocus, $requestedBounds, $sankeyView, true, $comparePrevious, $csvReport, $limitType);
             }
+            // Refresh display-only port service names post-cache so changes to custom
+            // port names or the community list take effect immediately without altering
+            // cache keys or issuing extra Akvorado queries.
+            if (! empty($data['ok'])) {
+                self::refreshPortDisplayNames($data);
+            }
             // Targeted per-IP switch interface resolution (['SrcAddr','InIfName'] and
             // ['DstAddr','OutIfName'] in a single pool) restricted to IPs shown in the
             // rankings and conversations, so lower-volume hosts are not crowded out by
@@ -866,6 +872,71 @@ final class TrafficService
         sort($ips, SORT_STRING);
 
         return $ips;
+    }
+
+    /**
+     * Re-resolve display-only port service names on a cached panel payload using current
+     * Settings (custom names + community list toggle) without touching cache keys or Akvorado.
+     *
+     * @param array<string,mixed> $data
+     */
+    private static function refreshPortDisplayNames(array &$data): void
+    {
+        if (is_array($data['portBreakdown'] ?? null)) {
+            foreach ($data['portBreakdown'] as $i => $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $proto = is_string($row['proto'] ?? null) ? $row['proto'] : '';
+                if ($proto === '' && is_string($row['label'] ?? null) && str_contains($row['label'], '/')) {
+                    $proto = explode('/', $row['label'], 2)[0];
+                }
+                $port = (string) ($row['port'] ?? '');
+                $iana = is_string($row['ianaName'] ?? null) ? $row['ianaName'] : null;
+                $resolved = PortNameResolver::resolve($proto !== '' ? $proto : null, $port, $iana);
+                $data['portBreakdown'][$i]['service'] = $resolved['name'];
+                $data['portBreakdown'][$i]['service_name'] = $resolved['name'];
+                $data['portBreakdown'][$i]['service_name_source'] = $resolved['source'];
+                $data['portBreakdown'][$i]['serviceTooltip'] = $resolved['tooltip'];
+                $data['portBreakdown'][$i]['serviceAlternatives'] = $resolved['alternatives'];
+                $data['portBreakdown'][$i]['serviceIsCustom'] = $resolved['isCustom'];
+            }
+        }
+        if (is_array($data['detailedFlows'] ?? null)) {
+            foreach ($data['detailedFlows'] as $i => $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $proto = (string) ($row['protocol'] ?? '');
+                $port = (string) ($row['port'] ?? '');
+                $iana = is_string($row['ianaName'] ?? null) ? $row['ianaName'] : null;
+                $resolved = PortNameResolver::resolve($proto !== '' ? $proto : null, $port, $iana);
+                $data['detailedFlows'][$i]['service_name'] = $resolved['name'];
+                $data['detailedFlows'][$i]['service_name_source'] = $resolved['source'];
+                $data['detailedFlows'][$i]['serviceTooltip'] = $resolved['tooltip'];
+                $data['detailedFlows'][$i]['serviceAlternatives'] = $resolved['alternatives'];
+            }
+            $data['servicePorts'] = FlowFormatter::servicePortsFromDetailedFlows($data['detailedFlows']);
+        }
+        $dim = (string) ($data['dimension'] ?? '');
+        if (in_array($dim, ['DstPort', 'SrcPort'], true) && is_array($data['rankings'] ?? null)) {
+            foreach ($data['rankings'] as $i => $row) {
+                if (! is_array($row) || ! empty($row['isOther']) || ! empty($row['isUnresolved'])) {
+                    continue;
+                }
+                $label = (string) ($row['label'] ?? '');
+                $split = PortNameResolver::splitPortLabel($label);
+                $iana = is_string($row['ianaName'] ?? null) ? $row['ianaName'] : $split['ianaName'];
+                $resolved = PortNameResolver::resolve(null, $split['port'] ?? $label, $iana);
+                $data['rankings'][$i]['port'] = $split['port'] ?? $label;
+                $data['rankings'][$i]['ianaName'] = $iana;
+                $data['rankings'][$i]['service_name'] = $resolved['name'];
+                $data['rankings'][$i]['service_name_source'] = $resolved['source'];
+                $data['rankings'][$i]['serviceTooltip'] = $resolved['tooltip'];
+                $data['rankings'][$i]['serviceAlternatives'] = $resolved['alternatives'];
+                $data['rankings'][$i]['serviceIsCustom'] = $resolved['isCustom'];
+            }
+        }
     }
 
     /** No request payloads, IP addresses, credentials or upstream response bodies are logged. */

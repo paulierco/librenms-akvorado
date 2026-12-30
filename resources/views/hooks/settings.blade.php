@@ -10,7 +10,11 @@
         return (bool) ($effective[$key] ?? $fallback);
     };
 @endphp
-<div class="container-fluid akv-page">
+<div class="container-fluid akv-page akv-settings-page">
+    <style>
+        .akv-settings-page code { overflow-wrap: anywhere; }
+        .akv-settings-page .checkbox label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; max-width: 100%; }
+    </style>
     @include('akvorado-flow::partials.subnav', ['active' => 'settings'])
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
@@ -222,6 +226,41 @@
                         </div>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <div class="panel panel-default">
+            <div class="panel-heading"><strong>Port Service Names</strong></div>
+            <div class="panel-body">
+                <input type="hidden" name="settings_custom_port_names_hash" value="{{ $customPortNamesHash ?? '' }}">
+                @if(session('akv_settings_latest_custom_ports') !== null)
+                    <div class="alert alert-warning" style="margin-bottom:12px">
+                        <strong>Latest saved custom port names (for review):</strong>
+                        <pre style="margin:6px 0 0;max-height:180px;overflow:auto;font-size:12px">{{ session('akv_settings_latest_custom_ports') }}</pre>
+                    </div>
+                @endif
+                <div class="form-group">
+                    <label for="akv-set-custom-ports">Custom Port Names <small class="text-muted"><code>AKVORADO_FLOW_CUSTOM_PORT_NAMES</code></small></label>
+                    <textarea id="akv-set-custom-ports" class="form-control" name="settings[custom_port_names]" rows="5" style="font-family:monospace;font-size:12px"
+                              placeholder="# One entry per line (blank lines and # comments are preserved)&#10;UDP/51835=WireGuard&#10;8443=UniFi">{{ $val('custom_port_names', '') }}</textarea>
+                    <p class="help-block">One entry per line: <code>UDP/51835=WireGuard</code>, <code>TCP/8006=Proxmox</code>, or <code>8443=UniFi</code> (applies to both TCP and UDP). Empty lines and <code>#</code> comments are preserved and can be copied into another installation. Maximum 1,000 entries; names are 1–40 characters and used for display only.</p>
+                </div>
+                <div class="checkbox" style="margin-bottom:4px">
+                    <label>
+                        <input type="hidden" name="settings[community_port_names]" value="0">
+                        <input type="checkbox" id="akv-set-community-ports" name="settings[community_port_names]" value="1" @checked($checked('community_port_names', false))>
+                        Use community port names <small class="text-muted"><code>AKVORADO_FLOW_COMMUNITY_PORT_NAMES</code></small>
+                    </label>
+                </div>
+                <p class="help-block" style="margin-top:2px;margin-bottom:4px">
+                    Community names from Wikipedia, including unofficial ports. More names, but some may be wrong.
+                </p>
+                @php $wikiMeta = is_array($communityPortsMeta ?? null) ? $communityPortsMeta : null; @endphp
+                <p class="help-block" style="margin-top:0;margin-bottom:0">
+                    Bundled offline from Wikipedia’s
+                    <a href="{{ $wikiMeta['source'] ?? 'https://en.wikipedia.org/wiki/List_of_TCP_and_UDP_port_numbers' }}" target="_blank" rel="noopener noreferrer">List of TCP and UDP port numbers</a>@if($wikiMeta && !empty($wikiMeta['revision'])) (revision {{ $wikiMeta['revision'] }}@if(!empty($wikiMeta['revisionDate'])), {{ substr((string) $wikiMeta['revisionDate'], 0, 10) }}@endif, {{ number_format((int) $wikiMeta['entryCount']) }} entries)@endif,
+                    licensed under <a href="{{ $wikiMeta['licenseUrl'] ?? 'https://creativecommons.org/licenses/by-sa/4.0/' }}" target="_blank" rel="noopener noreferrer">{{ $wikiMeta['license'] ?? 'CC BY-SA 4.0' }}</a>. LibreNMS never contacts Wikipedia at runtime.
+                </p>
             </div>
         </div>
 

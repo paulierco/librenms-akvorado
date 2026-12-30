@@ -1,6 +1,8 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
+    $portNames = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::class;
     $hostCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::class;
+    $canNamePort = \Illuminate\Support\Facades\Gate::allows('plugin.admin');
     $isPort = ($panel['ifIndex'] ?? null) !== null;
     $metric = $panel['metric'] ?? 'l3bps';
     $portCombinedFallback = $isPort && !empty($panel['portCombinedFallback']);
@@ -17,6 +19,23 @@
     }
     $periodComparison = $panel['periodComparison'] ?? null;
     $canMirror = $isPort && !$portCombinedFallback && count($mainSeries) >= 2;
+    $formatPortSeries = static function (array $series) use ($fmt, $portNames): array {
+        $rawLbl = (string) ($series['label'] ?? '');
+        $portNum = strcasecmp($rawLbl, 'Other') !== 0 ? $fmt::normalizePort($rawLbl) : null;
+        if ($portNum !== null && $portNum !== '0') {
+            $res = $portNames::resolve(null, $portNum, $rawLbl);
+            return [
+                'label' => $portNames::formatPortLabel(null, $portNum, $res['name']),
+                'title' => $res['tooltip'] ?? '',
+                'values' => array_values($series['plot'] ?? $series['samples'] ?? []),
+            ];
+        }
+        return [
+            'label' => $rawLbl,
+            'values' => array_values($series['plot'] ?? $series['samples'] ?? []),
+        ];
+    };
+    $rankIsPortDim = in_array((string) ($panel['dimension'] ?? ''), ['DstPort', 'SrcPort'], true);
     $chartPayload = [
         'main' => [
             'labels' => array_values($firstCurve['plotLabels'] ?? $firstCurve['labels'] ?? []),
@@ -31,13 +50,18 @@
         ],
         'ports' => [
             'labels' => array_values($panel['portTimeline']['plotLabels'] ?? $panel['portTimeline']['labels'] ?? []),
-            'series' => array_map(static fn ($series) => ['label' => (string) $series['label'], 'values' => array_values($series['plot'] ?? $series['samples'] ?? [])], $panel['portTimeline']['series'] ?? []),
+            'series' => array_map($formatPortSeries, $panel['portTimeline']['series'] ?? []),
             'unit' => 'l3bps',
             'partialTailExcluded' => !empty($panel['portTimeline']['partialTailExcluded']),
         ],
         'rankings' => [
             'labels' => array_values($panel['rankingTimeline']['plotLabels'] ?? $panel['rankingTimeline']['labels'] ?? []),
-            'series' => array_map(static fn ($series) => ['label' => $fmt::displayAddress((string) $series['label']), 'values' => array_values($series['plot'] ?? $series['samples'] ?? [])], $panel['rankingTimeline']['series'] ?? []),
+            'series' => array_map(
+                $rankIsPortDim
+                    ? $formatPortSeries
+                    : static fn ($series) => ['label' => $fmt::displayAddress((string) $series['label']), 'values' => array_values($series['plot'] ?? $series['samples'] ?? [])],
+                $panel['rankingTimeline']['series'] ?? []
+            ),
             'unit' => $metric === 'bytes' ? 'l3bps' : $metric,
             'partialTailExcluded' => !empty($panel['rankingTimeline']['partialTailExcluded']),
         ],
@@ -79,9 +103,26 @@
         return route('device.akvorado', ['device' => $panel['deviceId']] + $query);
     };
     $canDrill = ($panel['deviceId'] ?? 0) > 0;
-    $donutItems = array_map(static function (array $item) use ($canDrill, $drillUrl, $fmt): array {
-        $port = $canDrill ? $fmt::normalizePort($item['port'] ?? null) : null;
-        if ($port !== null && (int) $port > 0) {
+    $donutItems = array_map(static function (array $item) use ($canDrill, $drillUrl, $fmt, $portNames, $canNamePort): array {
+        $port = $fmt::normalizePort($item['port'] ?? null);
+        $rawProto = isset($item['proto']) && is_scalar($item['proto']) ? (string) $item['proto'] : '';
+        if ($rawProto === '' && is_string($item['label'] ?? null) && str_contains($item['label'], '/')) {
+            $rawProto = explode('/', $item['label'], 2)[0];
+        }
+        $normProto = $portNames::normalizeProtocol($rawProto);
+        $resolved = !empty($item['serviceTooltip'])
+            ? ['name' => $item['service'] ?? null, 'tooltip' => $item['serviceTooltip'], 'isCustom' => !empty($item['serviceIsCustom'])]
+            : $portNames::resolve($normProto, $port ?? (string) ($item['port'] ?? ''), is_string($item['ianaName'] ?? null) ? $item['ianaName'] : null);
+        $svcName = $resolved['name'] ?? ($item['service'] ?? null);
+        $item['service'] = $svcName;
+        $item['displayLabel'] = $port !== null
+            ? $portNames::formatPortLabel($normProto, $port, $svcName)
+            : (string) ($item['label'] ?? '');
+        $item['tooltip'] = (string) ($resolved['tooltip'] ?? '');
+        $item['canName'] = $canNamePort && empty($resolved['isCustom']) && $port !== null && (int) $port > 0;
+        $item['nameProto'] = $normProto ?? '';
+        $item['namePort'] = $port ?? '';
+        if ($canDrill && $port !== null && (int) $port > 0) {
             $change = ['dst_port' => $port];
             $proto = isset($item['proto']) && is_scalar($item['proto']) ? (string) $item['proto'] : '';
             if (preg_match('/\A[0-9]{1,3}\z/D', $proto) && (int) $proto <= 255) {
@@ -163,9 +204,29 @@
     $focused = $panel['focus'] ?? [];
     $sankey = $panel['sankey'] ?? null;
     $filteredPaths = $sankey === null ? null : $sankeyClass::filterPaths($sankey, $pathMode);
+    $sankeyPortLabels = [];
+    if ($filteredPaths !== null && is_array($sankey['dimensions'] ?? null)) {
+        foreach ($filteredPaths['rows'] as $sRow) {
+            foreach ($sRow['values'] as $ci => $cVal) {
+                $cDim = $sankey['dimensions'][$ci] ?? '';
+                if (! in_array($cDim, ['DstPort', 'SrcPort'], true) || isset($sankeyPortLabels[$cVal])) {
+                    continue;
+                }
+                if ($cVal === 'Other' || ($pNorm = $fmt::normalizePort($cVal)) === null || $pNorm === '0') {
+                    continue;
+                }
+                $pRes = $portNames::resolve(null, $pNorm, (string) $cVal);
+                $sankeyPortLabels[$cVal] = [
+                    'display' => $portNames::formatPortLabel(null, $pNorm, $pRes['name']),
+                    'tooltip' => (string) ($pRes['tooltip'] ?? ''),
+                ];
+            }
+        }
+    }
     $sankeyPayload = $filteredPaths === null ? null : [
         'diagram' => array_replace($sankey, ['rows' => $filteredPaths['rows']]),
         'ports' => $panel['sankeyPortMap'] ?? [],
+        'portLabels' => $sankeyPortLabels,
     ];
 
 @endphp
@@ -817,8 +878,20 @@
                                         @endphp
                                         @include('akvorado-flow::partials.host-cell', ['host' => $rankHost, 'filterLink' => true, 'otherSuffix' => '(remainder)'])
                                     @else
-                                        @php $rankDisplayLabel = $fmt::displayAddress((string) $entry['label']); @endphp
-                                        <span class="akv-row-label" title="{{ $entry['label'] === '::' ? 'Non-IP (::)' : $entry['label'] }}">
+                                        @php
+                                            $isPortRank = in_array($rankDimension, ['DstPort', 'SrcPort'], true) && empty($entry['isOther']);
+                                            $rankPortNorm = $isPortRank ? $fmt::normalizePort($entry['label']) : null;
+                                            $rankPortRes = ($isPortRank && $rankPortNorm !== null && $rankPortNorm !== '0')
+                                                ? $portNames::resolve(null, $rankPortNorm, (string) $entry['label'])
+                                                : null;
+                                            $rankDisplayLabel = $rankPortRes !== null
+                                                ? $portNames::formatPortLabel(null, $rankPortNorm, $rankPortRes['name'])
+                                                : $fmt::displayAddress((string) $entry['label']);
+                                            $rankTitle = ($rankPortRes !== null && !empty($rankPortRes['tooltip']))
+                                                ? $rankPortRes['tooltip']
+                                                : ($entry['label'] === '::' ? 'Non-IP (::)' : $entry['label']);
+                                        @endphp
+                                        <span class="akv-row-label" title="{{ $rankTitle }}">
                                             @if($canDrill && $rankFilter !== [])
                                                 <a data-akv-filter-link href="{{ $drillUrl($rankFilter) }}">{{ $rankDisplayLabel }}</a>
                                             @elseif($optionalRank && !empty($entry['isUnresolved']) && empty($entry['isOther']))
@@ -862,10 +935,10 @@
                                     $srcDev = $deviceForIp($srcIp);
                                     $dstDev = $deviceForIp($dstIp);
                                     $pairKey = $srcIp."\0".$dstIp;
-                                    $pairIfs = $convInterfaces['byPair'][$pairKey] ?? [];
                                     $pairSvcs = $servicePorts['byPair'][$pairKey] ?? ['ports' => [], 'more' => 0];
                                     $fbSrcPort = $localPortForIp($srcIp);
                                     $fbDstPort = $localPortForIp($dstIp);
+                                    $pairPorts = $fmt::resolvePairSwitchPorts($srcIp, $dstIp, $convInterfaces, $fbSrcPort, $fbDstPort);
                                     $srcHost = $hostCell::fromEnrichment(
                                         $srcIp,
                                         $srcDev,
@@ -882,7 +955,7 @@
                                 <tr>
                                     <td>@include('akvorado-flow::partials.host-cell', ['host' => $srcHost, 'filterLink' => true])</td>
                                     <td>@include('akvorado-flow::partials.host-cell', ['host' => $dstHost, 'filterLink' => true])</td>
-                                    <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairIfs' => $pairIfs, 'fallbackSrc' => $fbSrcPort, 'fallbackDst' => $fbDstPort])</td>
+                                    <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairPorts' => $pairPorts])</td>
                                     <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'services', 'serviceInfo' => $pairSvcs])</td>
                                     <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                                 </tr>
@@ -1057,11 +1130,18 @@
                                 $srcDev = $deviceForIp($srcIp);
                                 $dstDev = $deviceForIp($dstIp);
                                 $isUnclassified = $fmt::isUnclassifiedFlow((string) $flow['protocol'], (string) $flow['port']);
-                                $svc = $isUnclassified ? null : $fmt::serviceName((string)$flow['protocol'], (string)$flow['port']);
-                                $pairKey = $srcIp."\0".$dstIp;
-                                $pairIfs = $convInterfaces['byPair'][$pairKey] ?? [];
+                                $svcRes = $isUnclassified
+                                    ? ['name' => null, 'tooltip' => null]
+                                    : $portNames::resolve(
+                                        (string) $flow['protocol'],
+                                        (string) $flow['port'],
+                                        is_string($flow['ianaName'] ?? null) ? $flow['ianaName'] : null
+                                    );
+                                $svc = $svcRes['name'];
+                                $svcTip = (string) ($svcRes['tooltip'] ?? '');
                                 $fbSrcPort = $localPortForIp($srcIp);
                                 $fbDstPort = $localPortForIp($dstIp);
+                                $pairPorts = $fmt::resolvePairSwitchPorts($srcIp, $dstIp, $convInterfaces, $fbSrcPort, $fbDstPort);
                                 $srcHost = $hostCell::fromEnrichment(
                                     $srcIp,
                                     $srcDev,
@@ -1080,9 +1160,9 @@
                             <tr>
                                 <td>@include('akvorado-flow::partials.host-cell', ['host' => $srcHost, 'filterLink' => true])</td>
                                 <td>@include('akvorado-flow::partials.host-cell', ['host' => $dstHost, 'filterLink' => true])</td>
-                                <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairIfs' => $pairIfs, 'fallbackSrc' => $fbSrcPort, 'fallbackDst' => $fbDstPort])</td>
+                                <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairPorts' => $pairPorts])</td>
                                 <td>{{ $protoDisplay }}</td>
-                                <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $portDisplay }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}" aria-label="Exclude port {{ $flow['port'] }}">−</a>@else {{ $portDisplay }} @endif @if($svc)<span class="akv-svc-tag">({{ $svc }})</span>@endif</td>
+                                <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $portDisplay }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}" aria-label="Exclude port {{ $flow['port'] }}">−</a>@else {{ $portDisplay }} @endif @if($svc)<span class="akv-svc-tag" @if($svcTip !== '') title="{{ $svcTip }}" @endif>{{ $svc }}</span>@endif</td>
                                 <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                             </tr>
                         @endforeach
@@ -1174,8 +1254,11 @@
                                                 && ($field==='dst_port' ? $fmt::normalizePort($value) !== null : $validIp($value));
                                             $linkValue = $field === 'dst_port' ? $fmt::normalizePort($value) : $value;
                                             $colDev = in_array($colDim, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($value) : null;
+                                            $sPortInfo = in_array($colDim, ['DstPort', 'SrcPort'], true) ? ($sankeyPortLabels[$value] ?? null) : null;
+                                            $sCellDisp = $sPortInfo !== null ? $sPortInfo['display'] : $fmt::displayAddress((string) $value);
+                                            $sCellTip = $sPortInfo !== null ? (string) ($sPortInfo['tooltip'] ?? '') : '';
                                         @endphp
-                                        <td>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$linkValue,'section'=>'sankey']) }}">{{ $fmt::displayAddress((string) $value) }}</a>@else {{ $fmt::displayAddress((string) $value) }} @endif
+                                        <td @if($sCellTip !== '') title="{{ $sCellTip }}" @endif>@if($linkable)<a data-akv-filter-link href="{{ $drillUrl([$field=>$linkValue,'section'=>'sankey']) }}">{{ $sCellDisp }}</a>@else {{ $sCellDisp }} @endif
                                             @include('akvorado-flow::hooks.ip-badge', ['dev' => $colDev, 'showIfName' => true])
                                         </td>
                                     @endforeach
@@ -1295,5 +1378,8 @@
         <script type="application/json" class="akv-chart-payload">@json($chartPayload)</script>
         @include('akvorado-flow::hooks.chart-script')
         @include('akvorado-flow::hooks.sankey-script')
+        @if($canNamePort)
+            @include('akvorado-flow::partials.name-port-modal')
+        @endif
     @endif
 </div>

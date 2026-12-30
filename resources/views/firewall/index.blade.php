@@ -159,7 +159,7 @@
                                     <td>{{ $r['protocol'] }}</td>
                                     <td>
                                         <code>{{ $r['port'] }}</code>
-                                        @if(!empty($r['service']))<span class="label label-info" style="margin-left:4px">{{ $r['service'] }}</span>@endif
+                                        @if(!empty($r['service']))<span class="label label-info" style="margin-left:4px" @if(!empty($r['serviceTooltip'])) title="{{ $r['serviceTooltip'] }}" @endif>{{ $r['service'] }}</span>@endif
                                     </td>
                                     <td>
                                         {{ $r['daysLabel'] }}

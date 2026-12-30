@@ -261,22 +261,31 @@
                             $isIpDim = in_array($dimension, ['SrcAddr', 'DstAddr'], true);
                         @endphp
                         @forelse($summary['rankings'] as $row)
-                            @php
-                                $rawLabel = (string) ($row['label'] ?? '');
-                                $rankFilter = $queryBuilder::rankingFilter($dimension, $rawLabel);
-                                $rankDev = $isIpDim ? $deviceForIp($rawLabel) : null;
-                                $excludeChange = null;
-                                if ($isIpDim && $validIp($rawLabel)) {
-                                    $excludeChange = ['exclude_host' => $rawLabel];
-                                } elseif ($dimension === 'DstPort' && ($rankPort = $fmt::normalizePort($rawLabel)) !== null) {
-                                    $excludeChange = ['exclude_port' => $rankPort];
-                                } elseif ($rawLabel === '::') {
-                                    $excludeChange = ['hide_non_ip' => '1'];
-                                }
-                                $displayRankLabel = $fmt::displayAddress($rawLabel);
-                            @endphp
-                            <div class="akv-global-row">
-                                <span class="akv-global-label" title="{{ $rawLabel === '::' ? 'Non-IP (::)' : $rawLabel }}">
+                                @php
+                                    $rawLabel = (string) ($row['label'] ?? '');
+                                    $rankFilter = $queryBuilder::rankingFilter($dimension, $rawLabel);
+                                    $rankDev = $isIpDim ? $deviceForIp($rawLabel) : null;
+                                    $excludeChange = null;
+                                    $rankPort = null;
+                                    if ($isIpDim && $validIp($rawLabel)) {
+                                        $excludeChange = ['exclude_host' => $rawLabel];
+                                    } elseif ($dimension === 'DstPort' && ($rankPort = $fmt::normalizePort($rawLabel)) !== null) {
+                                        $excludeChange = ['exclude_port' => $rankPort];
+                                    } elseif ($rawLabel === '::') {
+                                        $excludeChange = ['hide_non_ip' => '1'];
+                                    }
+                                    $rankPortRes = ($dimension === 'DstPort' && $rankPort !== null && empty($row['isOther']))
+                                        ? \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve(null, $rankPort, $rawLabel)
+                                        : null;
+                                    $displayRankLabel = $rankPortRes !== null
+                                        ? \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::formatPortLabel(null, $rankPort, $rankPortRes['name'])
+                                        : $fmt::displayAddress($rawLabel);
+                                    $rankTitle = $rankPortRes !== null && !empty($rankPortRes['tooltip'])
+                                        ? $rankPortRes['tooltip']
+                                        : ($rawLabel === '::' ? 'Non-IP (::)' : $rawLabel);
+                                @endphp
+                                <div class="akv-global-row">
+                                    <span class="akv-global-label" title="{{ $rankTitle }}">
                                     @if($isIpDim)
                                         @php
                                             $rankHost = $hostCell::fromEnrichment(
@@ -312,6 +321,7 @@
                         <h4>Top Destination Ports</h4>
                         <div class="akv-global-sub">Average L3 bitrate by destination port across all included exporters</div>
                         @php
+                            $canNamePort = \Illuminate\Support\Facades\Gate::allows('plugin.admin');
                             $cleanPorts = [];
                             foreach (($summary['ports'] ?? []) as $pRow) {
                                 $rawLbl = trim((string) ($pRow['label'] ?? ''));
@@ -332,14 +342,20 @@
                                 $portNum = $row['_portNum'];
                                 $isPortNum = $portNum !== null;
                                 $portStr = $portNum ?? (string) ($row['label'] ?? '');
-                                $svc = $isPortNum ? ($fmt::serviceName('TCP', $portStr) ?? $fmt::serviceName('UDP', $portStr)
-                                    ?? (explode('/', (string) $row['label'], 2)[1] ?? null)) : null;
+                                $portRes = $isPortNum
+                                    ? \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve(null, $portStr, (string) ($row['label'] ?? ''))
+                                    : ['name' => null, 'source' => null, 'tooltip' => null, 'isCustom' => false];
+                                $svc = $portRes['name'];
+                                $svcTooltip = (string) ($portRes['tooltip'] ?? '');
                             @endphp
                             <div class="akv-global-row">
-                                <span class="akv-global-label">
+                                <span class="akv-global-label" style="flex-wrap:wrap" @if($svcTooltip !== '') title="{{ $svcTooltip }}" @endif>
                                     @if($isPortNum)
                                         <a href="{{ $globalUrl(['dst_port' => $portStr]) }}">{{ $portStr }}</a>
-                                        @if($svc)<small class="text-muted">({{ $svc }})</small>@endif
+                                        @if($svc)<small class="text-muted" title="{{ $svcTooltip }}">{{ $svc }}</small>@endif
+                                        @if($canNamePort && empty($portRes['isCustom']))
+                                            <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="" data-port="{{ $portStr }}" title="Name this port in Settings">Name this port</button>
+                                        @endif
                                         <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_port' => $portStr]) }}" title="Exclude port {{ $portStr }}" aria-label="Exclude port {{ $portStr }}">−</a>
                                     @else
                                         {{ $portStr }}
@@ -399,4 +415,7 @@
         </div>
     </div>
 </div>
+@if(\Illuminate\Support\Facades\Gate::allows('plugin.admin'))
+    @include('akvorado-flow::partials.name-port-modal')
+@endif
 @endsection

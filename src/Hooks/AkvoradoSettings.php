@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Hooks;
 use App\Models\User;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver;
 
 /**
  * Native LibreNMS Plugin Admin settings page (Overview -> Plugins -> Akvorado Settings).
@@ -41,6 +42,10 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
         unset($effective['bearer_token']);
         $effective['ot_security_enabled'] = PluginSettings::isOtSecurityEnabled($effective);
         $effective['firewall_readiness_enabled'] = PluginSettings::isFirewallReadinessEnabled($effective);
+        $currentCustomPorts = array_key_exists('custom_port_names', $settings)
+            ? (string) $settings['custom_port_names']
+            : (string) ($effective['custom_port_names'] ?? '');
+        $effective['custom_port_names'] = $currentCustomPorts;
 
         return [
             'settings' => $settings,
@@ -51,6 +56,8 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
             'hasEnvToken' => $hasEnvToken,
             'effectiveTokenSource' => $effectiveTokenSource,
             'schemaKeys' => array_keys(PluginSettings::SCHEMA),
+            'customPortNamesHash' => PluginSettings::customPortNamesHash($currentCustomPorts),
+            'communityPortsMeta' => PortNameResolver::communityMetadata(),
         ];
     }
 }

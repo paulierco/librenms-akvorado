@@ -45,17 +45,30 @@ final class IncidentCsv
         if (! isset($panel[$dataset]) || in_array($failure, $panel['partial'] ?? [], true)) {
             return null;
         }
+        if ($detailed) {
+            if (! class_exists(FlowFormatter::class, false) && is_file(__DIR__.'/FlowFormatter.php')) {
+                require_once __DIR__.'/FlowFormatter.php';
+            }
+            if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+                require_once __DIR__.'/PortNameResolver.php';
+            }
+        }
         $limit = $detailed ? FlowQuery::DETAILED_FLOW_LIMIT : FlowQuery::CONVERSATION_RANK_LIMIT;
         $columns = ['rank', 'source_ip', 'destination_ip'];
         if ($detailed) {
-            $columns = [...$columns, 'protocol', 'destination_port'];
+            $columns = [...$columns, 'protocol', 'destination_port', 'service_name', 'service_name_source'];
         }
         $columns[] = 'average_bps';
         $rows = [];
         foreach ($panel[$dataset] as $index => $row) {
             $values = [$index + 1, $row['source'], $row['destination']];
             if ($detailed) {
-                $values = [...$values, $row['protocol'], $row['port']];
+                $resolved = PortNameResolver::resolve(
+                    (string) ($row['protocol'] ?? ''),
+                    (string) ($row['port'] ?? ''),
+                    is_string($row['ianaName'] ?? null) ? $row['ianaName'] : null
+                );
+                $values = [...$values, $row['protocol'], $row['port'], $resolved['name'] ?? '', $resolved['source'] ?? ''];
             }
             $rows[] = [...$values, $row['bps']];
         }

@@ -151,7 +151,7 @@
                                             <span style="margin-left:6px">@include('akvorado-flow::hooks.ip-badge', ['dev' => $dev])</span>
                                         @endif
                                     </td>
-                                    <td><strong>{{ $dep['serviceLabel'] }}</strong></td>
+                                    <td @if(!empty($dep['serviceTooltip'])) title="{{ $dep['serviceTooltip'] }}" @endif><strong>{{ $dep['serviceLabel'] }}</strong></td>
                                     <td style="text-align:right">{{ $fmt::bitrate((float) $dep['typicalBps']) }}</td>
                                     <td style="text-align:right">{{ $dep['recentBps'] > 0 ? $fmt::bitrate((float) $dep['recentBps']) : '—' }}</td>
                                     <td class="text-muted">{{ $dep['lastSeen'] }}</td>

@@ -50,6 +50,8 @@ final class PluginSettings
         'ot_security_enabled' => ['type' => 'bool'],
         'firewall_readiness_enabled' => ['type' => 'bool'],
         'site_schedules' => ['type' => 'json_object'],
+        'custom_port_names' => ['type' => 'text'],
+        'community_port_names' => ['type' => 'bool'],
     ];
 
     /** True when an OT zone JSON string defines at least one zone with one or more IP/CIDR entries. */
@@ -165,6 +167,9 @@ final class PluginSettings
                     if ($val !== '') {
                         $merged[$key] = $val;
                     }
+                    break;
+                case 'text':
+                    $merged[$key] = (string) $raw;
                     break;
             }
         }
@@ -390,8 +395,16 @@ final class PluginSettings
             $out['site_schedules'] = $existing['site_schedules'];
         }
 
+        if (array_key_exists('custom_port_names', $input)) {
+            $rawCustomPorts = str_replace(["\r\n", "\r"], "\n", (string) ($input['custom_port_names'] ?? ''));
+            PortNameResolver::parseCustomNames($rawCustomPorts, true);
+            $out['custom_port_names'] = $rawCustomPorts;
+        } elseif (isset($existing['custom_port_names']) && is_string($existing['custom_port_names'])) {
+            $out['custom_port_names'] = $existing['custom_port_names'];
+        }
+
         foreach (self::SCHEMA as $key => $spec) {
-            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix', 'site_schedules'], true)) {
+            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix', 'site_schedules', 'custom_port_names'], true)) {
                 continue;
             }
             if ($spec['type'] === 'bool') {
@@ -418,6 +431,83 @@ final class PluginSettings
         }
 
         return $out;
+    }
+
+    /** Stable SHA-256 fingerprint of custom port names text (used to detect stale Settings saves). */
+    public static function customPortNamesHash(string $text): string
+    {
+        return hash('sha256', str_replace(["\r\n", "\r"], "\n", $text));
+    }
+
+    /**
+     * Append a single custom port entry to existing custom_port_names text, preserving
+     * blank lines and # comments, and validating the combined list strictly.
+     */
+    public static function appendCustomPortName(string $currentText, ?string $protocol, int $port, string $name): string
+    {
+        if ($port < 1 || $port > 65535) {
+            throw new InvalidArgumentException('Port must be a number between 1 and 65535.');
+        }
+        $protoClean = strtoupper(trim((string) ($protocol ?? '')));
+        if ($protoClean !== '' && $protoClean !== 'TCP' && $protoClean !== 'UDP') {
+            throw new InvalidArgumentException('Protocol must be TCP, UDP, or empty (both TCP & UDP).');
+        }
+        if (preg_match('/[\x00-\x1F\x7F]/', $name) === 1) {
+            throw new InvalidArgumentException('Service name must not contain control characters.');
+        }
+        $nameTrim = trim($name);
+        $len = mb_strlen($nameTrim, 'UTF-8');
+        if ($len < 1 || $len > PortNameResolver::MAX_NAME_LENGTH) {
+            throw new InvalidArgumentException('Service name must be 1–'.PortNameResolver::MAX_NAME_LENGTH.' characters.');
+        }
+
+        $entryLine = ($protoClean !== '' ? $protoClean.'/' : '').$port.'='.$nameTrim;
+        $base = str_replace(["\r\n", "\r"], "\n", $currentText);
+        if ($base === '') {
+            $updated = $entryLine."\n";
+        } elseif (str_ends_with($base, "\n")) {
+            $updated = $base.$entryLine."\n";
+        } else {
+            $updated = $base."\n".$entryLine."\n";
+        }
+
+        PortNameResolver::parseCustomNames($updated, true);
+
+        return $updated;
+    }
+
+    /**
+     * Execute a read-modify-write operation on plugin settings inside an exclusive
+     * advisory file lock so concurrent saves do not clobber each other.
+     *
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    public static function withSettingsLock(callable $callback): mixed
+    {
+        $lockDir = function_exists('storage_path')
+            ? rtrim((string) storage_path('framework/cache'), '/\\')
+            : sys_get_temp_dir();
+        if (! is_dir($lockDir)) {
+            @mkdir($lockDir, 0775, true);
+        }
+        if (! is_dir($lockDir) || ! is_writable($lockDir)) {
+            $lockDir = sys_get_temp_dir();
+        }
+        $lockFile = $lockDir.'/akvorado-flow-settings.lock';
+        $fh = @fopen($lockFile, 'c+');
+        if ($fh === false) {
+            return $callback();
+        }
+        try {
+            @flock($fh, LOCK_EX);
+
+            return $callback();
+        } finally {
+            @flock($fh, LOCK_UN);
+            @fclose($fh);
+        }
     }
 
     /** Encrypt a secret at rest using Laravel's Crypt facade when available. */

@@ -17,6 +17,20 @@ components:
       type: http
       scheme: bearer
       description: LibreNMS Sanctum API token (per-device view authorization is enforced on every endpoint).
+  schemas:
+    PortServiceNameFields:
+      type: object
+      description: >
+        Display-only port service name fields resolved via PortNameResolver
+        (precedence: custom > builtin > community > iana for ports < 49152).
+      properties:
+        service_name:
+          type: [string, 'null']
+          description: Resolved display service name (or null when unnamed/ambiguous).
+        service_name_source:
+          type: [string, 'null']
+          enum: [custom, builtin, community, iana, null]
+          description: Source of service_name.
   parameters:
     DeviceId:
       name: device_id
@@ -100,7 +114,25 @@ paths:
           in: query
           schema: { type: string, description: Unix timestamp (10 digits) }
       responses:
-        '200': { description: Scoped traffic panel summary }
+        '200':
+          description: Scoped traffic panel summary (port_breakdown and port rankings include service_name and service_name_source)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      port_breakdown:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
+                      rankings:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
   /api/v1/akvorado/top-talkers:
     get:
       operationId: get_top_talkers
@@ -118,7 +150,21 @@ paths:
           in: query
           schema: { type: string, enum: [l3bps, l2bps, pps, fps], default: l3bps }
       responses:
-        '200': { description: Network-wide top talkers summary }
+        '200':
+          description: Network-wide top talkers summary (ports and DstPort rankings include service_name and service_name_source)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      ports:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
   /api/v1/akvorado/conversations:
     get:
       operationId: get_conversations
@@ -130,7 +176,21 @@ paths:
         - $ref: '#/components/parameters/IfName'
         - $ref: '#/components/parameters/Period'
       responses:
-        '200': { description: Scoped conversations and top sources/destinations }
+        '200':
+          description: Scoped conversations, detailed_flows (with service_name and service_name_source), and top sources/destinations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      detailed_flows:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
   /api/v1/akvorado/ip-investigation:
     get:
       operationId: investigate_ip
@@ -145,7 +205,25 @@ paths:
         - $ref: '#/components/parameters/LocationId'
         - $ref: '#/components/parameters/GroupId'
       responses:
-        '200': { description: Endpoint context (ARP/FDB/Site/VLAN), observing exporters, peers, new partners, and services }
+        '200':
+          description: Endpoint context (ARP/FDB/Site/VLAN), observing exporters, peers, new partners, and services / detailedFlows (with service_name and service_name_source)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      services:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
+                      detailedFlows:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
   /api/v1/akvorado/anomalies:
     get:
       operationId: get_traffic_anomalies
@@ -165,7 +243,21 @@ paths:
           in: query
           schema: { type: number, default: 3.5 }
       responses:
-        '200': { description: Baseline vs observed series, spike anomalies, off-hours tags, and novel flows/ports/countries/ASNs }
+        '200':
+          description: Baseline vs observed series, spike anomalies, off-hours tags, and novel flows/ports (with service_name and service_name_source)/countries/ASNs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      newPorts:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
   /api/v1/akvorado/port-coverage:
     get:
       operationId: get_port_coverage
@@ -208,7 +300,21 @@ paths:
           in: query
           schema: { type: string }
       responses:
-        '200': { description: Full 7-point incident dossier with deterministic explanation }
+        '200':
+          description: Full 7-point incident dossier with deterministic explanation (protocolChanges includes service_name and service_name_source)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      protocolChanges:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PortServiceNameFields'
   /api/v1/akvorado/ot-security:
     get:
       operationId: get_ot_communications

@@ -323,11 +323,31 @@
                                                 <code>{{ $p['label'] }}</code>
                                             @endif
                                         </td>
+                                        @php
+                                            $canNamePort = \Illuminate\Support\Facades\Gate::allows('plugin.admin');
+                                            $pProtoRaw = (string) ($p['extra']['proto'] ?? '');
+                                            $pPortRaw = (string) ($p['extra']['port'] ?? '');
+                                            if (($pProtoRaw === '' || $pPortRaw === '') && str_contains((string) ($p['label'] ?? ''), '/')) {
+                                                [$lPr, $lPo] = explode('/', (string) $p['label'], 2);
+                                                if ($pProtoRaw === '') { $pProtoRaw = $lPr; }
+                                                if ($pPortRaw === '') { $pPortRaw = $lPo; }
+                                            }
+                                            $pProtoNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::normalizeProtocol($pProtoRaw) ?? '';
+                                            $pPortNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::normalizePort($pPortRaw) ?? '';
+                                            $pResolved = !empty($p['extra']['serviceTooltip'])
+                                                ? ['name' => $p['extra']['service'] ?? null, 'tooltip' => $p['extra']['serviceTooltip'], 'isCustom' => !empty($p['extra']['serviceIsCustom'])]
+                                                : \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve($pProtoRaw !== '' ? $pProtoRaw : null, $pPortNorm !== '' ? $pPortNorm : $pPortRaw, is_string($p['extra']['ianaName'] ?? null) ? $p['extra']['ianaName'] : null);
+                                            $pSvcName = $pResolved['name'] ?? ($p['extra']['service'] ?? null);
+                                            $pSvcTip = (string) ($pResolved['tooltip'] ?? '');
+                                        @endphp
                                         <td>
-                                            @if(!empty($p['extra']['service']))
-                                                <span class="akv-anom-badge svc">{{ $p['extra']['service'] }}</span>
+                                            @if(!empty($pSvcName))
+                                                <span class="akv-anom-badge svc" @if($pSvcTip !== '') title="{{ $pSvcTip }}" @endif>{{ $pSvcName }}</span>
                                             @else
                                                 <span class="text-muted">—</span>
+                                            @endif
+                                            @if($canNamePort && empty($pResolved['isCustom']) && $pPortNorm !== '' && (int) $pPortNorm > 0)
+                                                <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="{{ $pProtoNorm }}" data-port="{{ $pPortNorm }}" title="Name this port in Settings">Name this port</button>
                                             @endif
                                         </td>
                                         @if($showSwitchPorts)
@@ -521,3 +541,6 @@
         @endif
     </div>
 </div>
+@if(\Illuminate\Support\Facades\Gate::allows('plugin.admin'))
+    @include('akvorado-flow::partials.name-port-modal')
+@endif

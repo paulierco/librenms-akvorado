@@ -42,10 +42,13 @@ final class DependencyMapService
      * (`['DstAddr', 'Proto', 'DstPort']`).
      *
      * @param array<string,mixed> $payload
-     * @return list<array{destination:string,protocol:string,port:string,bps:float}>
+     * @return list<array{destination:string,protocol:string,port:string,ianaName:?string,bps:float}>
      */
     public static function extractDependencies(array $payload, int $limit = 60): array
     {
+        if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
         $rows = $payload['rows'] ?? [];
         $rates = $payload['xps'] ?? [];
         if (! is_array($rows) || ! is_array($rates)) {
@@ -59,7 +62,10 @@ final class DependencyMapService
             }
             $dst = trim((string) ($row[0] ?? ''));
             $rawProto = trim((string) ($row[1] ?? ''));
-            $port = FlowFormatter::normalizePort($row[2] ?? null) ?? trim((string) ($row[2] ?? ''));
+            $rawPort = trim((string) ($row[2] ?? ''));
+            $split = PortNameResolver::splitPortLabel($rawPort);
+            $port = $split['port'] ?? $rawPort;
+            $ianaName = $split['ianaName'];
             $bps = is_numeric($rates[$i] ?? null) ? max(0.0, (float) $rates[$i]) : 0.0;
 
             if ($dst === '' || strtolower($dst) === 'other' || $bps <= 0.0) {
@@ -78,7 +84,9 @@ final class DependencyMapService
             };
             $key = $dst.'|'.$proto.'|'.$port;
             if (! isset($agg[$key])) {
-                $agg[$key] = ['destination' => $dst, 'protocol' => $proto, 'port' => $port, 'bps' => 0.0];
+                $agg[$key] = ['destination' => $dst, 'protocol' => $proto, 'port' => $port, 'ianaName' => $ianaName, 'bps' => 0.0];
+            } elseif ($agg[$key]['ianaName'] === null && $ianaName !== null) {
+                $agg[$key]['ianaName'] = $ianaName;
             }
             $agg[$key]['bps'] += $bps;
         }
@@ -178,7 +186,14 @@ final class DependencyMapService
             $dst = (string) $ref['destination'];
             $proto = (string) $ref['protocol'];
             $port = (string) $ref['port'];
-            $service = FlowFormatter::serviceName($proto, $port);
+            $ianaName = is_string($r['ianaName'] ?? null)
+                ? $r['ianaName']
+                : (is_string($b['ianaName'] ?? null) ? $b['ianaName'] : null);
+            if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+                require_once __DIR__.'/PortNameResolver.php';
+            }
+            $resolved = PortNameResolver::resolve($proto, $port, $ianaName);
+            $service = $resolved['name'];
 
             if ($baseline === null) {
                 $class = self::CLASS_EXPECTED;
@@ -207,8 +222,13 @@ final class DependencyMapService
                 'destination' => $dst,
                 'protocol' => $proto,
                 'port' => $port,
+                'ianaName' => $ianaName,
                 'service' => $service,
-                'serviceLabel' => $service !== null ? $service.' ('.$proto.' '.$port.')' : $proto.' '.$port,
+                'service_name' => $service,
+                'service_name_source' => $resolved['source'],
+                'serviceTooltip' => $resolved['tooltip'],
+                'serviceAlternatives' => $resolved['alternatives'],
+                'serviceLabel' => PortNameResolver::formatPortLabel($proto, $port, $service),
                 'typicalBps' => $baseBps > 0.0 ? $baseBps : $recBps,
                 'recentBps' => $recBps,
                 'lastSeen' => $lastSeen,

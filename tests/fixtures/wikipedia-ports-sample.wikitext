@@ -1,0 +1,49 @@
+{| class="wikitable sortable collapsible"
+|+ Well-known ports
+|-
+! scope="col" | Port
+! scope="col" | TCP
+! scope="col" | UDP
+! scope="col" | SCTP
+! scope="col" | DCCP
+! scope="col" class="unsortable" | Description
+|-
+| 443 || colspan=2 {{yes}} || ||
+| [[HTTPS|Hypertext Transfer Protocol Secure]] (HTTPS)<ref name="rfc7230">RFC 7230</ref>
+|-
+| 1024 || colspan=2 {{n/a|Reserved}} || ||
+| Reserved
+|-
+| 1025–1029 || colspan=2 {{unofficial}} || ||
+| Example port range that must be skipped
+|-
+| 3306 || {{yes}} || {{Maybe|Assigned}} || ||
+| [[MySQL]] database system<ref>MySQL Docs</ref>
+|-
+| rowspan=3 | 8000
+<!-- 8000 -->| {{unofficial}} || || ||
+| [[Deno (software)|Deno]]<ref>{{cite web
+|url=https://example.net
+|date=2025-01-01}}</ref>
+|-
+<!-- 8000 -->| {{unofficial}} || || ||
+| [[Icecast]] streaming server
+|-
+<!-- 8000 -->| colspan=2 {{unofficial}} || ||
+| [[Django (web framework)|Django]] Development Webserver with a very long trailing description exceeding forty characters
+|-
+| 8006 || {{unofficial}} || {{no}} || ||
+| [[Proxmox Virtual Environment]] admin web interface
+|-
+| 51820 || {{No}} || {{Unofficial}} || ||
+| [[WireGuard]] protocol
+|-
+| not-a-port || {{yes}} || || ||
+| Broken row that cannot be parsed
+|-
+| 99999 || {{yes}} || || ||
+| Out-of-range port number
+|-
+| 53317 || colspan=2 {{Unofficial}} || ||
+| LocalSend
+|}

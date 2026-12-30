@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
+if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+    require_once __DIR__.'/PortNameResolver.php';
+}
+
 final class FlowFormatter
 {
     /**
@@ -241,8 +245,11 @@ final class FlowFormatter
         return $port <= 65535 ? (string) $port : null;
     }
 
-    /** Well-known network and infrastructure service names by protocol + destination port. */
-    public static function serviceName(string $protocol, string $port): ?string
+    /**
+     * Built-in well-known network and infrastructure service names by protocol + destination port.
+     * Excludes ports commonly shared across unrelated products (such as 8123, 9000, 9090).
+     */
+    public static function builtInServiceName(string $protocol, string $port): ?string
     {
         $proto = strtoupper(trim($protocol));
         $proto = match ($proto) {
@@ -258,11 +265,16 @@ final class FlowFormatter
                 '21' => 'FTP', '22' => 'SSH', '23' => 'Telnet', '25' => 'SMTP', '53' => 'DNS',
                 '80' => 'HTTP', '102' => 'S7comm', '110' => 'POP3', '143' => 'IMAP', '179' => 'BGP',
                 '389' => 'LDAP', '443' => 'HTTPS', '445' => 'SMB', '465' => 'SMTPS', '502' => 'Modbus-TCP',
-                '587' => 'Submission', '636' => 'LDAPS', '853' => 'DoT', '993' => 'IMAPS', '995' => 'POP3S',
-                '1433' => 'MSSQL', '1521' => 'Oracle', '1723' => 'PPTP', '1883' => 'MQTT', '2404' => 'IEC-104',
-                '3200' => 'SAP-Dispatcher', '3300' => 'SAP-Gateway', '3306' => 'MySQL', '3389' => 'RDP', '4840' => 'OPC-UA', '5060' => 'SIP', '5061' => 'SIPS',
-                '5432' => 'PostgreSQL', '5900' => 'VNC', '6379' => 'Redis', '8080' => 'HTTP-Alt',
-                '8443' => 'HTTPS-Alt', '8883' => 'MQTTS', '9100' => 'JetDirect', '20000' => 'DNP3',
+                '587' => 'Submission', '636' => 'LDAPS', '853' => 'DoT', '873' => 'rsync', '993' => 'IMAPS', '995' => 'POP3S',
+                '1433' => 'MSSQL', '1521' => 'Oracle', '1723' => 'PPTP', '1883' => 'MQTT',
+                '2049' => 'NFS', '2404' => 'IEC-104',
+                '3200' => 'SAP-Dispatcher', '3260' => 'iSCSI', '3300' => 'SAP-Gateway', '3306' => 'MySQL', '3389' => 'RDP',
+                '4840' => 'OPC-UA', '5060' => 'SIP', '5061' => 'SIPS', '5201' => 'iPerf3',
+                '5432' => 'PostgreSQL', '5900' => 'VNC', '6379' => 'Redis',
+                '7844' => 'Cloudflare Tunnel', '8006' => 'Proxmox VE', '8080' => 'HTTP-Alt',
+                '8291' => 'WinBox', '8443' => 'HTTPS-Alt', '8728' => 'MikroTik API', '8729' => 'MikroTik API',
+                '8883' => 'MQTTS', '9100' => 'JetDirect', '20000' => 'DNP3',
+                '32400' => 'Plex',
                 '34962' => 'PROFINET-RT', '34963' => 'PROFINET-RT', '34964' => 'PROFINET-CM',
                 '44818' => 'EtherNet/IP', '47808' => 'BACnet',
             ],
@@ -272,8 +284,10 @@ final class FlowFormatter
                 '502' => 'Modbus', '514' => 'Syslog', '520' => 'RIP', '853' => 'DoQ', '1194' => 'OpenVPN',
                 '1812' => 'RADIUS', '1813' => 'RADIUS-Acct', '2055' => 'NetFlow', '2222' => 'EtherNet/IP-IO',
                 '3784' => 'BFD', '4500' => 'IPsec-NAT', '4739' => 'IPFIX', '4789' => 'VXLAN',
-                '5060' => 'SIP', '5353' => 'mDNS', '6343' => 'sFlow', '20000' => 'DNP3',
-                '34964' => 'PROFINET-CM', '44818' => 'EtherNet/IP', '47808' => 'BACnet', '51820' => 'WireGuard',
+                '5060' => 'SIP', '5201' => 'iPerf3', '5353' => 'mDNS', '6343' => 'sFlow',
+                '7844' => 'Cloudflare Tunnel', '9993' => 'ZeroTier', '20000' => 'DNP3',
+                '34964' => 'PROFINET-CM', '41641' => 'Tailscale', '44818' => 'EtherNet/IP', '47808' => 'BACnet',
+                '51820' => 'WireGuard',
             ],
         ];
 
@@ -281,9 +295,41 @@ final class FlowFormatter
     }
 
     /**
+     * Service name lookup for decision logic (ephemeral-port detection, dependency reply
+     * filtering, firewall readiness). Returns ONLY custom names from Settings and the
+     * built-in list — never community (Wikipedia) or Akvorado IANA names.
+     */
+    public static function serviceName(string $protocol, string $port): ?string
+    {
+        if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
+        if (class_exists(PortNameResolver::class, false)) {
+            $custom = PortNameResolver::customName($protocol, $port);
+            if ($custom !== null) {
+                return $custom;
+            }
+        }
+
+        return self::builtInServiceName($protocol, $port);
+    }
+
+    /**
      * Visualization dataset for donut/pie port charts (capped at 12 slices).
      * For analytical comparisons (such as unexpected-port novelty detection), use portAnalytics().
-     * @return list<array{label:string,value:float,service:?string,proto:?string,port:string}>
+     * @return list<array{
+     *   label:string,
+     *   value:float,
+     *   service:?string,
+     *   service_name:?string,
+     *   service_name_source:?string,
+     *   serviceTooltip:?string,
+     *   serviceAlternatives:list<string>,
+     *   serviceIsCustom:bool,
+     *   ianaName:?string,
+     *   proto:?string,
+     *   port:string
+     * }>
      */
     public static function portBreakdown(array $protocolPorts, int $limit = 8): array
     {
@@ -292,16 +338,45 @@ final class FlowFormatter
 
     /**
      * Analytical port aggregation without the 12-slice chart visualization cap.
-     * @return list<array{label:string,value:float,service:?string,proto:?string,port:string}>
+     * @return list<array{
+     *   label:string,
+     *   value:float,
+     *   service:?string,
+     *   service_name:?string,
+     *   service_name_source:?string,
+     *   serviceTooltip:?string,
+     *   serviceAlternatives:list<string>,
+     *   serviceIsCustom:bool,
+     *   ianaName:?string,
+     *   proto:?string,
+     *   port:string
+     * }>
      */
     public static function portAnalytics(array $protocolPorts, int $limit = 50): array
     {
         return self::aggregatePorts($protocolPorts, max(1, min(200, $limit)));
     }
 
-    /** @return list<array{label:string,value:float,service:?string,proto:?string,port:string}> */
+    /**
+     * @return list<array{
+     *   label:string,
+     *   value:float,
+     *   service:?string,
+     *   service_name:?string,
+     *   service_name_source:?string,
+     *   serviceTooltip:?string,
+     *   serviceAlternatives:list<string>,
+     *   serviceIsCustom:bool,
+     *   ianaName:?string,
+     *   proto:?string,
+     *   port:string
+     * }>
+     */
     private static function aggregatePorts(array $protocolPorts, int $limit): array
     {
+        if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
         $sums = [];
         $meta = [];
         // Akvorado's port dimension reports an explicit 'Other' remainder row and,
@@ -311,10 +386,13 @@ final class FlowFormatter
         // phantom ports, so keep them out of the per-service ranking.
         $placeholderPorts = ['', '0', 'other'];
         foreach ($protocolPorts as $row) {
-            $rawPort = trim((string) ($row['port'] ?? ''));
-            if (in_array(strtolower($rawPort), $placeholderPorts, true)) { continue; }
-            $rawPort = self::normalizePort($rawPort);
+            $rawPortOriginal = trim((string) ($row['port'] ?? ''));
+            if (in_array(strtolower($rawPortOriginal), $placeholderPorts, true)) { continue; }
+            $rawPort = self::normalizePort($rawPortOriginal);
             if ($rawPort === null || $rawPort === '0') { continue; }
+            $ianaName = is_string($row['ianaName'] ?? null) && trim($row['ianaName']) !== ''
+                ? PortNameResolver::extractIanaName($row['ianaName'])
+                : PortNameResolver::extractIanaName($rawPortOriginal);
             $rawProto = trim((string) ($row['protocol'] ?? '?'));
             $lowerProto = strtolower($rawProto);
             $protocol = match ($lowerProto) {
@@ -329,20 +407,32 @@ final class FlowFormatter
             $value = (float) ($row['bps'] ?? 0);
             if ($value <= 0 || ! is_finite($value)) { continue; }
             $sums[$name] = ($sums[$name] ?? 0.0) + $value;
-            $meta[$name] ??= [
-                'service' => self::serviceName($protocol, $rawPort),
-                'proto' => $protoNumber,
-                'port' => $rawPort,
-            ];
+            if (! isset($meta[$name])) {
+                $meta[$name] = [
+                    'protocol' => $protocol,
+                    'proto' => $protoNumber,
+                    'port' => $rawPort,
+                    'ianaName' => $ianaName,
+                ];
+            } elseif ($meta[$name]['ianaName'] === null && $ianaName !== null) {
+                $meta[$name]['ianaName'] = $ianaName;
+            }
         }
         arsort($sums, SORT_NUMERIC);
         $result = [];
         foreach (array_slice($sums, 0, $limit, true) as $label => $value) {
-            $info = $meta[$label] ?? ['service' => null, 'proto' => null, 'port' => ''];
+            $info = $meta[$label] ?? ['protocol' => '', 'proto' => null, 'port' => '', 'ianaName' => null];
+            $resolved = PortNameResolver::resolve($info['protocol'], $info['port'], $info['ianaName']);
             $result[] = [
                 'label' => substr($label, 0, 80),
                 'value' => $value,
-                'service' => $info['service'],
+                'service' => $resolved['name'],
+                'service_name' => $resolved['name'],
+                'service_name_source' => $resolved['source'],
+                'serviceTooltip' => $resolved['tooltip'],
+                'serviceAlternatives' => $resolved['alternatives'],
+                'serviceIsCustom' => $resolved['isCustom'],
+                'ianaName' => $info['ianaName'],
                 'proto' => $info['proto'],
                 'port' => $info['port'],
             ];
@@ -427,6 +517,10 @@ final class FlowFormatter
     /** One chosen dimension ranked by the source API, not derived from top conversations. */
     public static function rankings(array $payload, string $metric = 'l3bps', int $limit = 10, ?string $dimension = null): array
     {
+        $isPortDim = in_array($dimension, ['DstPort', 'SrcPort'], true);
+        if ($isPortDim && ! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
         $result = [];
         foreach (($payload['rows'] ?? []) as $i => $row) {
             if (! is_array($row) || ! isset($row[0]) || (int) ($payload['axis'][$i] ?? 1) !== 1) { continue; }
@@ -443,12 +537,24 @@ final class FlowFormatter
                 || ($dimension !== null && FlowQuery::isOptionalDimension($dimension)
                     && FlowQuery::supportsRankingFilter($dimension)
                     && FlowQuery::rankingFilter($dimension, $label) === []);
-            $result[] = [
+            $item = [
                 'label' => $label,
                 'value' => $value,
                 'isOther' => $label === 'Other',
                 'isUnresolved' => $isUnresolved,
             ];
+            if ($isPortDim && ! $item['isOther'] && ! $isUnresolved) {
+                $split = PortNameResolver::splitPortLabel($label);
+                $resolved = PortNameResolver::resolve(null, $split['port'] ?? $label, $split['ianaName']);
+                $item['port'] = $split['port'] ?? $label;
+                $item['ianaName'] = $split['ianaName'];
+                $item['service_name'] = $resolved['name'];
+                $item['service_name_source'] = $resolved['source'];
+                $item['serviceTooltip'] = $resolved['tooltip'];
+                $item['serviceAlternatives'] = $resolved['alternatives'];
+                $item['serviceIsCustom'] = $resolved['isCustom'];
+            }
+            $result[] = $item;
         }
         usort($result, static fn ($a, $b) => (($a['isOther'] <=> $b['isOther']) ?: ($b['value'] <=> $a['value'])));
         return array_slice($result, 0, max(1, min(20, $limit)));
@@ -545,19 +651,27 @@ final class FlowFormatter
     /**
      * Summarize only the TOP RETURNED Sankey rows, not all traffic.
      * Never interpret this as a full application/DPI distribution.
-     * @return list<array{protocol:string,port:string,bps:float}>
+     * @return list<array{protocol:string,port:string,ianaName:?string,bps:float}>
      */
     public static function protocolPorts(array $payload, int $limit = 12): array
     {
+        if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
         $result = [];
         foreach (($payload['rows'] ?? []) as $i => $row) {
             if (! is_array($row) || count($row) < 2 || (int) ($payload['axis'][$i] ?? 1) !== 1) { continue; }
             $bps = $payload['xps'][$i] ?? 0;
             if (! is_numeric($bps) || $bps <= 0) { continue; }
             $proto = substr((string) $row[0], 0, 40);
-            $rawPort = substr((string) $row[1], 0, 40);
-            $port = self::normalizePort($rawPort) ?? $rawPort;
-            $result[] = ['protocol' => $proto, 'port' => $port, 'bps' => (float) $bps];
+            $rawPort = substr((string) $row[1], 0, 64);
+            $split = PortNameResolver::splitPortLabel($rawPort);
+            $result[] = [
+                'protocol' => $proto,
+                'port' => $split['port'] ?? $rawPort,
+                'ianaName' => $split['ianaName'],
+                'bps' => (float) $bps,
+            ];
         }
         usort($result, static fn ($a, $b) => $b['bps'] <=> $a['bps']);
         return array_slice($result, 0, max(1, min(200, $limit)));
@@ -566,17 +680,29 @@ final class FlowFormatter
     /** Optional flow explorer with explicit address, protocol and destination port columns. */
     public static function detailedFlows(array $payload, int $limit = 25): array
     {
+        if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
         $result = [];
         foreach (($payload['rows'] ?? []) as $i => $row) {
             if (! is_array($row) || count($row) < 4 || (int) ($payload['axis'][$i] ?? 1) !== 1) { continue; }
             $bps = $payload['xps'][$i] ?? null;
             if (! is_numeric($bps) || (float) $bps <= 0 || ! is_finite((float)$bps)) { continue; }
-            $rawPort = substr((string)$row[3], 0, 24);
+            $rawPort = substr((string)$row[3], 0, 64);
+            $split = PortNameResolver::splitPortLabel($rawPort);
+            $proto = substr((string)$row[2], 0, 24);
+            $port = $split['port'] ?? $rawPort;
+            $resolved = PortNameResolver::resolve($proto, $port, $split['ianaName']);
             $result[] = [
                 'source' => substr((string)$row[0], 0, 100),
                 'destination' => substr((string)$row[1], 0, 100),
-                'protocol' => substr((string)$row[2], 0, 24),
-                'port' => self::normalizePort($rawPort) ?? $rawPort,
+                'protocol' => $proto,
+                'port' => $port,
+                'ianaName' => $split['ianaName'],
+                'service_name' => $resolved['name'],
+                'service_name_source' => $resolved['source'],
+                'serviceTooltip' => $resolved['tooltip'],
+                'serviceAlternatives' => $resolved['alternatives'],
                 'bps' => (float)$bps,
             ];
         }
@@ -962,6 +1088,9 @@ final class FlowFormatter
      */
     public static function servicePortsFromDetailedFlows(array $detailedFlows): array
     {
+        if (! class_exists(PortNameResolver::class, false) && is_file(__DIR__.'/PortNameResolver.php')) {
+            require_once __DIR__.'/PortNameResolver.php';
+        }
         $pairBuckets = [];
         $srcBuckets = [];
         $dstBuckets = [];
@@ -980,6 +1109,9 @@ final class FlowFormatter
             if ($port === null || $port === '0') {
                 continue;
             }
+            $ianaName = is_string($row['ianaName'] ?? null) && trim($row['ianaName']) !== ''
+                ? PortNameResolver::extractIanaName($row['ianaName'])
+                : PortNameResolver::extractIanaName($rawPort);
             $rawProto = trim((string) ($row['protocol'] ?? ''));
             $lowerProto = strtolower($rawProto);
             $proto = match ($lowerProto) {
@@ -1003,17 +1135,26 @@ final class FlowFormatter
             }
 
             $svcKey = $proto.'/'.$port;
+            $resolved = PortNameResolver::resolve($proto, $port, $ianaName);
             $meta = [
                 'proto' => $proto,
                 'protoNum' => $protoNum,
                 'port' => $port,
+                'ianaName' => $ianaName,
                 'label' => $svcKey,
-                'service' => self::serviceName($proto, $port),
+                'service' => $resolved['name'],
+                'service_name' => $resolved['name'],
+                'service_name_source' => $resolved['source'],
+                'serviceTooltip' => $resolved['tooltip'],
+                'serviceAlternatives' => $resolved['alternatives'],
+                'serviceIsCustom' => $resolved['isCustom'],
             ];
 
             $addTo = static function (array &$map, string $ownerKey) use ($svcKey, $meta, $bps): void {
                 if (! isset($map[$ownerKey][$svcKey])) {
                     $map[$ownerKey][$svcKey] = $meta + ['bps' => 0.0];
+                } elseif ($map[$ownerKey][$svcKey]['ianaName'] === null && $meta['ianaName'] !== null) {
+                    $map[$ownerKey][$svcKey] = $meta + ['bps' => $map[$ownerKey][$svcKey]['bps']];
                 }
                 $map[$ownerKey][$svcKey]['bps'] += $bps;
             };
@@ -1115,6 +1256,171 @@ final class FlowFormatter
     }
 
     /**
+     * Resolve switch interface port(s) for one direction (`in` or `out`) of an address.
+     * Shared across Conversations, Conversation explorer, and "Who talks to whom".
+     *
+     * Priority:
+     *   1. Pair's own observed interface records in the exact requested direction (`in` or `out`)
+     *   2. Exact same-direction per-IP observations (`bySource` for `in`, `byDestination` for `out`)
+     *   3. Optional local switch FDB / device port fallback
+     *
+     * Never uses the opposite direction or directional fallbacks, and NEVER returns a
+     * switch port for Akvorado's aggregate "Other" bucket.
+     *
+     * @param list<array{in?:?string,out?:?string,bps?:float}> $pairRecords
+     * @param array<string,mixed> $convInterfaces
+     * @param ?array<string,mixed> $fdbFallback
+     * @return array{primary:?string,more:int,all:list<string>,dir:string,source:string,fdb:?array<string,mixed>}
+     */
+    public static function resolveDirectionPorts(
+        string $address,
+        string $dir,
+        array $pairRecords = [],
+        array $convInterfaces = [],
+        ?array $fdbFallback = null
+    ): array {
+        $dir = $dir === 'out' ? 'out' : 'in';
+        $trimmed = trim($address);
+        if ($trimmed === '' || strcasecmp($trimmed, 'Other') === 0) {
+            return ['primary' => null, 'more' => 0, 'all' => [], 'dir' => $dir, 'source' => 'none', 'fdb' => null];
+        }
+
+        $bucket = [];
+        foreach ($pairRecords as $rec) {
+            if (! is_array($rec)) {
+                continue;
+            }
+            $ifName = $rec[$dir] ?? null;
+            if (is_string($ifName) && self::isUsableInterfaceName($ifName)) {
+                $weight = is_numeric($rec['bps'] ?? null) ? max(0.0, (float) $rec['bps']) : 0.0;
+                $bucket[$ifName] = ($bucket[$ifName] ?? 0.0) + $weight;
+            }
+        }
+
+        // Exact same-direction per-IP fallback only (bySource for ingress, byDestination for egress).
+        if ($bucket === []) {
+            $exactKey = $dir === 'in' ? 'bySource' : 'byDestination';
+            $exactMap = is_array($convInterfaces[$exactKey] ?? null) ? $convInterfaces[$exactKey] : [];
+            foreach ($exactMap[$trimmed] ?? [] as $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+                $ifName = (string) ($entry['ifName'] ?? '');
+                if (self::isUsableInterfaceName($ifName)) {
+                    $weight = is_numeric($entry['bps'] ?? null) ? max(0.0, (float) $entry['bps']) : 0.0;
+                    $bucket[$ifName] = ($bucket[$ifName] ?? 0.0) + $weight;
+                }
+            }
+        }
+
+        if ($bucket !== []) {
+            arsort($bucket, SORT_NUMERIC);
+            $all = array_values(array_map('strval', array_keys($bucket)));
+
+            return [
+                'primary' => $all[0],
+                'more' => max(0, count($all) - 1),
+                'all' => $all,
+                'dir' => $dir,
+                'source' => 'flow',
+                'fdb' => null,
+            ];
+        }
+
+        // Existing FDB / local device port fallback when no flow interface was observed in this direction.
+        if (is_array($fdbFallback) && self::isUsableInterfaceName($fdbFallback['ifName'] ?? null)) {
+            $fdbName = (string) $fdbFallback['ifName'];
+
+            return [
+                'primary' => $fdbName,
+                'more' => 0,
+                'all' => [$fdbName],
+                'dir' => $dir,
+                'source' => 'fdb',
+                'fdb' => $fdbFallback,
+            ];
+        }
+
+        return ['primary' => null, 'more' => 0, 'all' => [], 'dir' => $dir, 'source' => 'none', 'fdb' => null];
+    }
+
+    /**
+     * Resolve unified directional switch ports (`busiest ingress → busiest egress`) for a
+     * conversation pair across Top conversations and Conversation explorer.
+     *
+     * Combines separate ingress-only and egress-only `byPair` records by direction, counts
+     * only additional distinct ports in `moreCount`, lists all ports by direction in
+     * `moreTooltip`, and never shows switch ports for "Other" on either side.
+     *
+     * @param array<string,mixed> $convInterfaces
+     * @param ?array<string,mixed> $fallbackSrc
+     * @param ?array<string,mixed> $fallbackDst
+     * @return array{
+     *   in:array{primary:?string,more:int,all:list<string>,dir:string,source:string,fdb:?array<string,mixed>},
+     *   out:array{primary:?string,more:int,all:list<string>,dir:string,source:string,fdb:?array<string,mixed>},
+     *   srcIsOther:bool,
+     *   dstIsOther:bool,
+     *   moreCount:int,
+     *   moreTooltip:string
+     * }
+     */
+    public static function resolvePairSwitchPorts(
+        string $source,
+        string $destination,
+        array $convInterfaces = [],
+        ?array $fallbackSrc = null,
+        ?array $fallbackDst = null
+    ): array {
+        $srcTrim = trim($source);
+        $dstTrim = trim($destination);
+        $srcIsOther = strcasecmp($srcTrim, 'Other') === 0;
+        $dstIsOther = strcasecmp($dstTrim, 'Other') === 0;
+
+        $byPair = is_array($convInterfaces['byPair'] ?? null) ? $convInterfaces['byPair'] : [];
+        $pairRecords = is_array($byPair[$srcTrim."\0".$dstTrim] ?? null) ? $byPair[$srcTrim."\0".$dstTrim] : [];
+
+        $in = self::resolveDirectionPorts($srcTrim, 'in', $pairRecords, $convInterfaces, $srcIsOther ? null : $fallbackSrc);
+        $out = self::resolveDirectionPorts($dstTrim, 'out', $pairRecords, $convInterfaces, $dstIsOther ? null : $fallbackDst);
+
+        $shownPrimary = [];
+        if ($in['primary'] !== null) {
+            $shownPrimary[$in['primary']] = true;
+        }
+        if ($out['primary'] !== null) {
+            $shownPrimary[$out['primary']] = true;
+        }
+
+        $extraDistinct = [];
+        foreach (array_slice($in['all'], 1) as $p) {
+            if (! isset($shownPrimary[$p])) {
+                $extraDistinct[$p] = true;
+            }
+        }
+        foreach (array_slice($out['all'], 1) as $p) {
+            if (! isset($shownPrimary[$p])) {
+                $extraDistinct[$p] = true;
+            }
+        }
+
+        $tooltipParts = [];
+        if ($in['all'] !== []) {
+            $tooltipParts[] = 'Ingress: '.implode(', ', $in['all']);
+        }
+        if ($out['all'] !== []) {
+            $tooltipParts[] = 'Egress: '.implode(', ', $out['all']);
+        }
+
+        return [
+            'in' => $in,
+            'out' => $out,
+            'srcIsOther' => $srcIsOther,
+            'dstIsOther' => $dstIsOther,
+            'moreCount' => count($extraDistinct),
+            'moreTooltip' => implode(' · ', $tooltipParts),
+        ];
+    }
+
+    /**
      * Build the grouped "Who talks to whom" table directly from `$panel['conversations']`
      * (zero extra Akvorado queries).
      *
@@ -1169,8 +1475,6 @@ final class FlowFormatter
         $childPortDir = $groupBy === 'destination' ? 'in' : 'out';
 
         $byPair = is_array($convInterfaces['byPair'] ?? null) ? $convInterfaces['byPair'] : [];
-        $bySource = is_array($convInterfaces['bySource'] ?? null) ? $convInterfaces['bySource'] : [];
-        $byDestination = is_array($convInterfaces['byDestination'] ?? null) ? $convInterfaces['byDestination'] : [];
         $svcByPair = is_array($servicePorts['byPair'] ?? null) ? $servicePorts['byPair'] : [];
 
         // Deduplicate identical (source, destination) rows if present, preserving exact totals.
@@ -1189,21 +1493,6 @@ final class FlowFormatter
             $pairTotals[$pairKey]['bps'] += $bps;
         }
 
-        $formatPortBucket = static function (array $bucket, string $dir): array {
-            if ($bucket === []) {
-                return ['primary' => null, 'more' => 0, 'all' => [], 'dir' => $dir];
-            }
-            arsort($bucket, SORT_NUMERIC);
-            $all = array_values(array_map('strval', array_keys($bucket)));
-
-            return [
-                'primary' => $all[0],
-                'more' => max(0, count($all) - 1),
-                'all' => $all,
-                'dir' => $dir,
-            ];
-        };
-
         $grouped = [];
         foreach ($pairTotals as $pair) {
             $parent = $pair[$parentField];
@@ -1214,7 +1503,7 @@ final class FlowFormatter
         foreach ($grouped as $parentAddr => $rows) {
             $parentIsOther = strcasecmp((string) $parentAddr, 'Other') === 0;
             $groupTotal = 0.0;
-            $parentPortBucket = [];
+            $groupPairRecords = [];
             $allPeers = [];
 
             foreach ($rows as $row) {
@@ -1224,32 +1513,17 @@ final class FlowFormatter
                 $pairKey = $src."\0".$dst;
                 $peerAddr = $row[$childField];
                 $peerIsOther = strcasecmp($peerAddr, 'Other') === 0;
-
-                // Collect pair's own ports for both parent direction and peer direction.
-                $peerPortBucket = [];
-                foreach ($byPair[$pairKey] ?? [] as $pIf) {
-                    $pBps = (float) ($pIf['bps'] ?? $row['bps']);
-                    $parentIf = $pIf[$parentPortDir] ?? null;
-                    if (is_string($parentIf) && self::isUsableInterfaceName($parentIf)) {
-                        $parentPortBucket[$parentIf] = ($parentPortBucket[$parentIf] ?? 0.0) + $pBps;
-                    }
-                    $childIf = $pIf[$childPortDir] ?? null;
-                    if (is_string($childIf) && self::isUsableInterfaceName($childIf)) {
-                        $peerPortBucket[$childIf] = ($peerPortBucket[$childIf] ?? 0.0) + $pBps;
-                    }
-                }
-
-                // If pair had no port in the child's exact direction, check exact same-direction
-                // targeted observations only (never opposite direction, never directional fallback).
-                if ($peerPortBucket === [] && ! $peerIsOther) {
-                    $exactPeerMap = $childPortDir === 'in' ? $bySource : $byDestination;
-                    foreach ($exactPeerMap[$peerAddr] ?? [] as $e) {
-                        $ifN = (string) ($e['ifName'] ?? '');
-                        if (self::isUsableInterfaceName($ifN)) {
-                            $peerPortBucket[$ifN] = ($peerPortBucket[$ifN] ?? 0.0) + (float) ($e['bps'] ?? 0.0);
+                $pairRecords = is_array($byPair[$pairKey] ?? null) ? $byPair[$pairKey] : [];
+                if (! $parentIsOther) {
+                    foreach ($pairRecords as $rec) {
+                        if (is_array($rec)) {
+                            $groupPairRecords[] = $rec + ['bps' => $rec['bps'] ?? $row['bps']];
                         }
                     }
                 }
+
+                // Shared exact-direction port helper (returns null immediately for "Other").
+                $peerPortResolved = self::resolveDirectionPorts($peerAddr, $childPortDir, $pairRecords, $convInterfaces);
 
                 $svc = is_array($svcByPair[$pairKey] ?? null) ? $svcByPair[$pairKey] : ['ports' => [], 'more' => 0];
                 $allPeers[] = [
@@ -1258,7 +1532,12 @@ final class FlowFormatter
                     'destination' => $dst,
                     'isOther' => $peerIsOther,
                     'bps' => $row['bps'],
-                    'port' => $formatPortBucket($peerPortBucket, $childPortDir),
+                    'port' => [
+                        'primary' => $peerPortResolved['primary'],
+                        'more' => $peerPortResolved['more'],
+                        'all' => $peerPortResolved['all'],
+                        'dir' => $peerPortResolved['dir'],
+                    ],
                     'service' => [
                         'ports' => is_array($svc['ports'] ?? null) ? $svc['ports'] : [],
                         'more' => (int) ($svc['more'] ?? 0),
@@ -1266,15 +1545,7 @@ final class FlowFormatter
                 ];
             }
 
-            if ($parentPortBucket === [] && ! $parentIsOther) {
-                $exactParentMap = $parentPortDir === 'in' ? $bySource : $byDestination;
-                foreach ($exactParentMap[$parentAddr] ?? [] as $e) {
-                    $ifN = (string) ($e['ifName'] ?? '');
-                    if (self::isUsableInterfaceName($ifN)) {
-                        $parentPortBucket[$ifN] = ($parentPortBucket[$ifN] ?? 0.0) + (float) ($e['bps'] ?? 0.0);
-                    }
-                }
-            }
+            $parentPortResolved = self::resolveDirectionPorts((string) $parentAddr, $parentPortDir, $groupPairRecords, $convInterfaces);
 
             $realPeers = [];
             $otherPeers = [];
@@ -1296,7 +1567,12 @@ final class FlowFormatter
                 'address' => (string) $parentAddr,
                 'isOther' => $parentIsOther,
                 'totalBps' => $groupTotal,
-                'port' => $formatPortBucket($parentPortBucket, $parentPortDir),
+                'port' => [
+                    'primary' => $parentPortResolved['primary'],
+                    'more' => $parentPortResolved['more'],
+                    'all' => $parentPortResolved['all'],
+                    'dir' => $parentPortResolved['dir'],
+                ],
                 'totalPeerCount' => count($allPeers),
                 'morePeerCount' => max(0, count($realPeers) - count($visibleRealPeers)),
                 'peers' => $visiblePeers,

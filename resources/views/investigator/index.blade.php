@@ -427,8 +427,17 @@
                                                 $peerDev = $deviceForIp($peerAddr);
                                                 $isNewPeer = $peerNorm !== null && isset($newPeers[$peerNorm]);
                                                 $isUnclassified = $fmt::isUnclassifiedFlow((string) $flow['protocol'], (string) $flow['port']);
-                                                $svcName = $isUnclassified ? null : $fmt::serviceName((string) $flow['protocol'], (string) $flow['port']);
-                                                $protoLabel = $isUnclassified ? 'Unclassified' : strtoupper((string) $flow['protocol']).'/'.$flow['port'];
+                                                $flowSvcRes = $isUnclassified
+                                                    ? ['name' => null, 'tooltip' => null]
+                                                    : \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve(
+                                                        (string) $flow['protocol'],
+                                                        (string) $flow['port'],
+                                                        is_string($flow['ianaName'] ?? null) ? $flow['ianaName'] : null
+                                                    );
+                                                $svcName = $flowSvcRes['name'];
+                                                $svcTooltip = (string) ($flowSvcRes['tooltip'] ?? '');
+                                                $protoNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::normalizeProtocol((string) $flow['protocol']) ?? strtoupper((string) $flow['protocol']);
+                                                $protoLabel = $isUnclassified ? 'Unclassified' : $protoNorm.'/'.$flow['port'];
                                             @endphp
                                             <tr>
                                                 <td>
@@ -446,7 +455,7 @@
                                                 <td>
                                                     <code>{{ $protoLabel }}</code>
                                                     @if($svcName !== null)
-                                                        <span class="akv-inv-badge">{{ $svcName }}</span>
+                                                        <span class="akv-inv-badge" @if($svcTooltip !== '') title="{{ $svcTooltip }}" @endif>{{ $svcName }}</span>
                                                     @endif
                                                 </td>
                                                 <td style="text-align:right;font-variant-numeric:tabular-nums">{{ $fmt::bitrate((float) $flow['bps']) }}</td>
@@ -525,7 +534,7 @@
                                     <span class="akv-inv-label">
                                         <code>{{ $svc['label'] }}</code>
                                         @if(!empty($svc['service']))
-                                            <span class="akv-inv-badge">{{ $svc['service'] }}</span>
+                                            <span class="akv-inv-badge" @if(!empty($svc['serviceTooltip'])) title="{{ $svc['serviceTooltip'] }}" @endif>{{ $svc['service'] }}</span>
                                         @endif
                                     </span>
                                     <div class="akv-inv-bar"><span style="width:{{ min(100, 100 * ((float) $svc['value']) / $maxSvc) }}%"></span></div>

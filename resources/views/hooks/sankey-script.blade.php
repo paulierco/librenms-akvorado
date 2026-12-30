@@ -50,7 +50,19 @@
     function render(root,raw){
         const t=svgTheme(root);
         const frame=root.querySelector('[data-akv-sankey]');if(!frame || !raw || !raw.diagram)return;
-        const diagram=raw.diagram, ports=raw.ports||{};
+        const diagram=raw.diagram, ports=raw.ports||{}, portLabels=raw.portLabels||{};
+        function displayFor(dim,name){
+            if((dim==='DstPort' || dim==='SrcPort') && Object.prototype.hasOwnProperty.call(portLabels,name) && portLabels[name] && portLabels[name].display){
+                return String(portLabels[name].display);
+            }
+            return name;
+        }
+        function tooltipFor(dim,name){
+            if((dim==='DstPort' || dim==='SrcPort') && Object.prototype.hasOwnProperty.call(portLabels,name) && portLabels[name] && portLabels[name].tooltip){
+                return ' · '+String(portLabels[name].tooltip);
+            }
+            return '';
+        }
         const dimensions=Array.isArray(diagram.dimensions)?diagram.dimensions:[];
         const rows=Array.isArray(diagram.rows)?diagram.rows:[];
         const stages=dimensions.length;
@@ -164,13 +176,15 @@
             const cx=x1+(x2-x1)*0.48;
             const path=`M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2} L${x2},${y2+tTo} C${cx},${y2+tTo} ${cx},${y1+tFrom} ${x1},${y1+tFrom} Z`;
             const ribbon=svgEl('path',{d:path,fill:from.color,stroke:'none'});
-            ribbon.appendChild(svgEl('title',{},edge.from+' → '+edge.to+' · '+bps(edge.weight)));
+            const fromDisp=displayFor(dimensions[edge.stage],edge.from);
+            const toDisp=displayFor(dimensions[edge.stage+1],edge.to);
+            ribbon.appendChild(svgEl('title',{},fromDisp+' → '+toDisp+' · '+bps(edge.weight)));
             const actions=[action(dimensions[edge.stage],edge.from,ports),action(dimensions[edge.stage+1],edge.to,ports)].filter(Boolean);
             // One chart cannot select two different port IDs. A ribbon with
             // InIfName -> OutIfName defaults to its input endpoint; individual
             // node rectangles can still drill into either side.
             if(actions.length===2 && actions[0][0]==='port' && actions[1][0]==='port')actions.pop();
-            interactive(ribbon,actions,edge.from+' to '+edge.to);
+            interactive(ribbon,actions,fromDisp+' to '+toDisp);
             ribbon.addEventListener('mouseenter',()=>ribbon.setAttribute('fill-opacity','0.93'));
             ribbon.addEventListener('mouseleave',()=>ribbon.setAttribute('fill-opacity','0.42'));
             under.appendChild(ribbon);
@@ -194,10 +208,12 @@
             g.appendChild(rect);
             const isLast=stage===stages-1;
             const x=isLast?node.x-9:node.x+nodeW+9;
-            const label=svgEl('text',{x,y:y+node.height/2,'font-size':12,'font-weight':600,fill:t.label,'dominant-baseline':'middle','text-anchor':isLast?'end':'start',stroke:t.halo,'stroke-width':3,'paint-order':'stroke'},truncate(node.name,isLast?24:26));
+            const dispName=displayFor(dimensions[stage],node.name);
+            const extraTip=tooltipFor(dimensions[stage],node.name);
+            const label=svgEl('text',{x,y:y+node.height/2,'font-size':12,'font-weight':600,fill:t.label,'dominant-baseline':'middle','text-anchor':isLast?'end':'start',stroke:t.halo,'stroke-width':3,'paint-order':'stroke'},truncate(dispName,isLast?24:26));
             g.appendChild(label);
-            g.appendChild(svgEl('title',{},dimensions[stage]+': '+node.name+' · '+bps(node.weight)));
-            interactive(g,[action(dimensions[stage],node.name,ports)].filter(Boolean),dimensions[stage]+' '+node.name);
+            g.appendChild(svgEl('title',{},dimensions[stage]+': '+dispName+' · '+bps(node.weight)+extraTip));
+            interactive(g,[action(dimensions[stage],node.name,ports)].filter(Boolean),dimensions[stage]+' '+dispName);
             g.addEventListener('mouseenter',()=>highlightNode(stage,node.name));
             g.addEventListener('mouseleave',clearHighlight);
             nodesGroup.appendChild(g);
