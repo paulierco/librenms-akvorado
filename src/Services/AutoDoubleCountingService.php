@@ -184,6 +184,8 @@ final class AutoDoubleCountingService
         );
 
         $dirtyRecords = [];
+        $safetyReturnChanges = [];
+        $appliedSafetyChanges = [];
         $changes = [];
         $dryRunFindings = [];
         $safetyReverts = 0;
@@ -194,11 +196,14 @@ final class AutoDoubleCountingService
         $totalAkvoradoQueries = $scanResult['queryCount'];
         $totalRrdReads = 0;
 
-        // Keep snapshots of records before applying any mode changes in this run so that
-        // if Akvorado stops or returns errors mid-run, zero mode changes are committed.
+        // Keep snapshots of records before applying NEW mode changes in this run so that
+        // if Akvorado goes down mid-run, zero new mode changes are committed (while valid
+        // safety returns already decided from valid scan results remain committed).
         $preChangeSnapshots = [];
+        $revertedDirty = [];
 
-        // 4. Update scan results on each scanned device and apply IMMEDIATE safety reverts.
+        // 4. Update scan results on each scanned device and decide safety returns strictly
+        //    from valid scan answers of each switch (never cancelled by errors in other groups/switches).
         foreach ($scanResult['byDevice'] as $did => $scan) {
             $rec = $savedRecords[$did] ?? $this->emptyRecord();
             $scanClass = (string) $scan['class'];
@@ -212,8 +217,8 @@ final class AutoDoubleCountingService
             $currentAuto = $isManual ? RecordMode::ALL : RecordMode::normalize($newAutoModes[$did] ?? ($rec['auto_mode'] ?? RecordMode::ALL));
 
             if (! $isManual && $scanClass !== self::SCAN_UNKNOWN) {
-                // SAFETY REVERT: automatic Leaving only + entering_only (no leaving records) -> revert to All immediately.
-                //                automatic Entering only + leaving_only (no entering records) -> revert to All immediately.
+                // SAFETY REVERT: automatic Leaving only + entering_only (no leaving records) -> revert to All.
+                //                automatic Entering only + leaving_only (no entering records) -> revert to All.
                 $revertReason = null;
                 if ($currentAuto === RecordMode::LEAVING && $scanClass === self::SCAN_ENTERING_ONLY) {
                     $revertReason = 'Safety revert: hourly scan observed entering records but no leaving records; reverted to All records (24h cooldown).';
@@ -222,13 +227,6 @@ final class AutoDoubleCountingService
                 }
 
                 if ($revertReason !== null) {
-                    if ($abortedByError) {
-                        // Akvorado errored during this run: do not apply mode changes mid-outage.
-                        $savedRecords[$did] = $rec;
-                        $dirtyRecords[$did] = $rec;
-                        continue;
-                    }
-                    $preChangeSnapshots[$did] = $savedRecords[$did] ?? $this->emptyRecord();
                     $oldMode = $currentAuto;
                     $rec['auto_mode'] = RecordMode::ALL;
                     $rec['source'] = self::SOURCE_NONE;
@@ -241,7 +239,8 @@ final class AutoDoubleCountingService
                     $rec['changed_at'] = $nowTs;
                     unset($newAutoModes[$did]);
                     $safetyReverts++;
-                    $changes[] = [
+                    $revertedDirty[$did] = $rec;
+                    $safetyReturnChanges[] = [
                         'device_id' => $did,
                         'hostname' => (string) ($devicesById[$did]->hostname ?? 'Device #'.$did),
                         'old_mode' => $oldMode,
@@ -282,6 +281,21 @@ final class AutoDoubleCountingService
 
             $savedRecords[$did] = $rec;
             $dirtyRecords[$did] = $rec;
+        }
+
+        // Persist valid safety returns BEFORE detailed checks start so a later error in
+        // another switch or an Akvorado outage during detailed checks can NEVER cancel them.
+        if ($safetyReturnChanges !== [] && ! $dryRun) {
+            $appliedSafetyChanges = $this->commitAutoModesOnce($newAutoModes, $safetyReturnChanges, $devicesById, $savedRecords, $dirtyRecords);
+            $safetyReverts = count($appliedSafetyChanges);
+            if ($revertedDirty !== []) {
+                foreach ($revertedDirty as $rDid => $_rRec) {
+                    if (isset($savedRecords[$rDid])) {
+                        $revertedDirty[$rDid] = $savedRecords[$rDid];
+                    }
+                }
+                $this->store->saveDevices($revertedDirty);
+            }
         }
 
         // Mark devices without a mapped exporter IP as no_data if they have no prior record.
@@ -595,8 +609,8 @@ final class AutoDoubleCountingService
             }
         }
 
-        // Safety guarantee: if Akvorado stopped or returned errors mid-run, commit ZERO
-        // mode changes while still preserving scan/check progress for the next run.
+        // Safety guarantee for NEW modes: if Akvorado itself went down mid-run, commit ZERO
+        // new mode changes while keeping valid safety returns already committed before detailed checks.
         if ($abortedByError && $changes !== []) {
             foreach ($changes as $ch) {
                 $cDid = (int) $ch['device_id'];
@@ -616,10 +630,22 @@ final class AutoDoubleCountingService
                 }
             }
             $changes = [];
-            $safetyReverts = 0;
         }
 
-        // 8. Persist results ONCE per run (never on --dry-run!).
+        // 8. Persist results ONCE for new modes (never on --dry-run!). If safety returns were
+        //    already committed before detailed checks and there are no new modes, avoid an extra write.
+        $appliedNewChanges = [];
+        if (! $dryRun) {
+            if ($changes !== [] || $appliedSafetyChanges === []) {
+                $appliedNewChanges = $this->commitAutoModesOnce($newAutoModes, $changes, $devicesById, $savedRecords, $dirtyRecords);
+            }
+            $this->store->saveDevices($dirtyRecords);
+        }
+
+        $allChanges = $dryRun
+            ? array_merge($safetyReturnChanges, $changes)
+            : array_merge($appliedSafetyChanges, $appliedNewChanges);
+
         $finishedAt = $nowTs;
         $durationMs = (int) round((microtime(true) - $startedMono) * 1000);
         $nextRunMeta = [
@@ -631,22 +657,14 @@ final class AutoDoubleCountingService
             'scan_groups_done' => $scanResult['groupsDone'],
             'next_scan_offset' => $scanResult['nextOffset'],
             'checked_this_run' => $checkedCount,
-            'mode_changes' => count($changes),
+            'mode_changes' => count($allChanges),
             'safety_reverts' => $safetyReverts,
             'akvorado_queries' => $totalAkvoradoQueries,
             'rrd_reads' => $totalRrdReads,
             'duration_ms' => $durationMs,
         ];
-
-        $appliedChanges = [];
-        if (! $dryRun) {
-            // Re-read manual settings inside the exclusive lock ONCE per run so any manual
-            // override or setting saved by an administrator during this run is NEVER lost!
-            $appliedChanges = $this->commitAutoModesOnce($newAutoModes, $changes, $devicesById, $savedRecords, $dirtyRecords);
-            $this->store->saveDevices($dirtyRecords);
-            if ($onlyDeviceId === null) {
-                $this->store->saveRunMeta($nextRunMeta);
-            }
+        if (! $dryRun && $onlyDeviceId === null) {
+            $this->store->saveRunMeta($nextRunMeta);
         }
 
         return [
@@ -666,7 +684,7 @@ final class AutoDoubleCountingService
             'scanCounts' => $scanResult['counts'],
             'detailedChecked' => $checkedCount,
             'safetyReverts' => $safetyReverts,
-            'changes' => $dryRun ? $changes : $appliedChanges,
+            'changes' => $allChanges,
             'dryRunFindings' => $dryRunFindings,
             'akvoradoQueries' => $totalAkvoradoQueries,
             'rrdReads' => $totalRrdReads,

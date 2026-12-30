@@ -238,6 +238,164 @@ $svc1d = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolve
 $rDown = $svc1d->run(['nowTs' => $T0, 'limit' => 50, 'pauseMs' => 0, 'devices' => $smallDevs, 'portsByDevice' => $smallPorts]);
 $check(! empty($rDown['abortedByError']) && ! empty($rDown['stoppedEarly']), 'Point 1: when health probe fails after detailed check error, run stops as Akvorado outage');
 
+// =============================================================================
+// POINT 2: SAFETY RETURN SAVED BEFORE DETAILED CHECKS & NEVER CANCELLED BY
+//          LATER ERRORS IN OTHER SWITCHES OR GROUPS
+// =============================================================================
+v0400_reset_env();
+$backing2 = new SharedSettingsBacking();
+$backing2->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{"1":"leaving"}',
+];
+Plugin::$backing = $backing2;
+$pm2 = new RealisticPluginManager($backing2);
+
+$devs2 = [
+    new Device(['device_id' => 1, 'hostname' => 'sw-revert.example.net', 'ip' => '198.51.100.1', 'os' => 'aos7', 'hardware' => 'OS6900', 'version' => '8.9']),
+    new Device(['device_id' => 2, 'hostname' => 'sw-new-1.example.net', 'ip' => '198.51.100.2', 'os' => 'aos7', 'hardware' => 'OS6900', 'version' => '8.9']),
+    new Device(['device_id' => 3, 'hostname' => 'sw-outage.example.net', 'ip' => '198.51.100.3', 'os' => 'aos7', 'hardware' => 'OS6900', 'version' => '8.9']),
+];
+$ports2 = [];
+foreach ([1, 2, 3] as $did) {
+    for ($p = 1; $p <= 3; $p++) {
+        $ports2[$did][] = new Port([
+            'port_id' => ($did * 10) + $p,
+            'device_id' => $did,
+            'ifIndex' => 100 + $p,
+            'ifName' => '1/1/'.$p,
+            'ifType' => 'ethernetCsmacd',
+            'ifOutOctets_rate' => 2_500_000.0,
+        ]);
+    }
+}
+Device::$records = $devs2;
+RrdSeriesReader::$handler = static fn (): array => ['in_bps' => 0.0, 'out_bps' => 20_000_000.0];
+
+$store2 = AutoDetectionStore::inMemory();
+// Pre-populate: sw-1 is auto leaving; sw-2 has 1st pending check >1h ago (ready to confirm); sw-3 is due.
+$store2->saveDevices([
+    1 => ['scan_class' => 'both', 'status' => 'measured', 'auto_mode' => 'leaving', 'source' => 'measured', 'last_check_at' => $T0 - 7200],
+    2 => ['scan_class' => 'both', 'status' => 'waiting', 'auto_mode' => 'all', 'source' => 'none', 'last_check_at' => $T0 - 3600, 'pending_mode' => 'leaving', 'pending_at' => $T0 - 3600],
+    3 => ['scan_class' => 'both', 'status' => 'waiting', 'auto_mode' => 'all', 'source' => 'none', 'last_check_at' => null],
+]);
+
+$revertAlreadyPersistedBeforeDetailedCheck = null;
+$akvoradoDiedOnSw3 = false;
+Http::$handler = static function (string $m, string $url, array $payload) use ($backing2, &$revertAlreadyPersistedBeforeDetailedCheck, &$akvoradoDiedOnSw3): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $dims = (array) ($payload['dimensions'] ?? []);
+    $pts = (int) ($payload['points'] ?? 12);
+
+    if ($dims === [] && $filter === '') {
+        return $akvoradoDiedOnSw3
+            ? new Response(503, ['error' => 'Akvorado outage'])
+            : new Response(200, v0400_make_line_payload(['total' => 50_000_000.0], $sTs, $eTs, $pts));
+    }
+
+    if ($dims === ['ExporterAddress']) {
+        // sw-1 is now entering_only (lost leaving records, 30 flows/hr >= 20); sw-2 & sw-3 are both
+        if (($payload['units'] ?? '') === 'fps') {
+            return new Response(200, v0400_make_line_payload(['198.51.100.1' => 1.0, '198.51.100.2' => 1.0, '198.51.100.3' => 1.0], $sTs, $eTs, $pts));
+        }
+        if (str_contains($filter, 'InIfName != ""')) {
+            return new Response(200, v0400_make_line_payload(['198.51.100.1' => 60_000_000.0, '198.51.100.2' => 60_000_000.0, '198.51.100.3' => 60_000_000.0], $sTs, $eTs, $pts));
+        }
+
+        return new Response(200, v0400_make_line_payload(['198.51.100.2' => 60_000_000.0, '198.51.100.3' => 60_000_000.0], $sTs, $eTs, $pts));
+    }
+
+    // First detailed check begins -> observe whether sw-1 safety return was ALREADY saved to settings!
+    if ($revertAlreadyPersistedBeforeDetailedCheck === null) {
+        $autoNow = RecordMode::parseAutoMap($backing2->dbRow['auto_exporter_record_modes'] ?? '{}');
+        $revertAlreadyPersistedBeforeDetailedCheck = ! isset($autoNow[1]);
+    }
+
+    // sw-3 triggers an Akvorado-wide outage AFTER sw-2 already succeeded in detailed check
+    if (str_contains($filter, '198.51.100.3')) {
+        $akvoradoDiedOnSw3 = true;
+
+        return new Response(503, ['error' => 'Akvorado died']);
+    }
+
+    if ($dims === []) {
+        $v = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 60_000_000.0 : 120_000_000.0;
+
+        return new Response(200, v0400_make_line_payload(['total' => $v], $sTs, $eTs, $pts));
+    }
+    $per = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 20_000_000.0 : 40_000_000.0;
+
+    return new Response(200, v0400_make_line_payload(['1/1/1' => $per, '1/1/2' => $per, '1/1/3' => $per], $sTs, $eTs, $pts));
+};
+
+$svc2 = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store2, $pm2);
+$r2 = $svc2->run(['nowTs' => $T0, 'limit' => 50, 'pauseMs' => 0, 'devices' => $devs2, 'portsByDevice' => $ports2]);
+$autoAfter2 = RecordMode::parseAutoMap($backing2->dbRow['auto_exporter_record_modes'] ?? '{}');
+
+$check($revertAlreadyPersistedBeforeDetailedCheck === true, 'Point 2: safety return is committed to settings BEFORE detailed checks start');
+$check(! empty($r2['abortedByError']), 'Point 2: Akvorado outage on sw-3 aborts detailed checks');
+$check(! isset($autoAfter2[1]), 'Point 2: sw-1 safety return is NOT cancelled by Akvorado outage during detailed checks');
+$check(! isset($autoAfter2[2]), 'Point 2: new mode for sw-2 is NOT applied when Akvorado goes down during the run');
+$check((int) ($r2['safetyReverts'] ?? 0) === 1, 'Point 2: run still reports safetyReverts=1');
+
+// Also check: valid scan in Group 0 triggers safety return even when Group 1 fails (Akvorado outage mid-scan)!
+v0400_reset_env();
+$backing2b = new SharedSettingsBacking();
+$backing2b->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{"1":"leaving"}',
+];
+Plugin::$backing = $backing2b;
+$pm2b = new RealisticPluginManager($backing2b);
+$devs2b = [];
+for ($i = 1; $i <= 12; $i++) {
+    $devs2b[] = new Device(['device_id' => $i, 'hostname' => sprintf('gsw-%02d', $i), 'ip' => '198.51.100.'.(100 + $i), 'os' => 'aos7', 'hardware' => 'OS6900', 'version' => '8.9']);
+}
+Http::$handler = static function (string $m, string $url, array $payload): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 10]); // 2 groups: .101..110 and .111..112
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $dims = (array) ($payload['dimensions'] ?? []);
+    $pts = (int) ($payload['points'] ?? 12);
+    if ($dims === [] && $filter === '') {
+        return new Response(503, ['error' => 'Akvorado down']);
+    }
+    // Group 1 (contains .111 / .112) fails with 503
+    if (str_contains($filter, '198.51.100.111') || str_contains($filter, '198.51.100.112')) {
+        return new Response(503, ['error' => 'Akvorado down on group 1']);
+    }
+    // Group 0 succeeds: .101 is entering_only (>= 20 flows/hr)
+    if (($payload['units'] ?? '') === 'fps') {
+        return new Response(200, v0400_make_line_payload(['198.51.100.101' => 1.0], $sTs, $eTs, $pts));
+    }
+    if (str_contains($filter, 'InIfName != ""')) {
+        return new Response(200, v0400_make_line_payload(['198.51.100.101' => 60_000_000.0], $sTs, $eTs, $pts));
+    }
+
+    return new Response(200, v0400_make_line_payload([], $sTs, $eTs, $pts));
+};
+$store2b = AutoDetectionStore::inMemory();
+$svc2b = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store2b, $pm2b);
+$r2b = $svc2b->run(['nowTs' => $T0, 'limit' => 50, 'pauseMs' => 0, 'devices' => $devs2b]);
+$autoAfter2b = RecordMode::parseAutoMap($backing2b->dbRow['auto_exporter_record_modes'] ?? '{}');
+$check(! isset($autoAfter2b[1]) && (int) ($r2b['safetyReverts'] ?? 0) === 1, 'Point 2: valid safety return from Group 0 is NOT cancelled when Group 1 fails');
+
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
     exit(1);
