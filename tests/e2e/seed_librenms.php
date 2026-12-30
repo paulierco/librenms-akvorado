@@ -44,7 +44,7 @@ use Spatie\Permission\Models\Role;
 
 $action = $argv[1] ?? '';
 
-/** Create a port RRD file populated at constant directional byte/sec rates over the last 28 hours (336 x 5m steps). */
+/** Create a port RRD file populated at constant directional byte/sec rates over the last 30 hours (360 x 5m steps). */
 function writePortRrd(Device $device, Port $port, float $inBps, float $outBps, ?string $templateFile = null): string
 {
     $metric = $port->metricIdentity('port');
@@ -78,9 +78,9 @@ function writePortRrd(Device $device, Port $port, float $inBps, float $outBps, ?
 
     $step = 300;
     $now = (int) (floor(time() / $step) * $step);
-    $start = $now - (336 * $step); // 28 hours of history (covers 24h checks at now-2h, now-1h, now)
+    $start = $now - (360 * $step); // 30 hours of history (covers 24h checks across all 5 hourly passes t1..t5)
     $createCmd = sprintf(
-        'rrdtool create %s --start %d --step %d DS:INOCTETS:DERIVE:600:0:U DS:OUTOCTETS:DERIVE:600:0:U RRA:AVERAGE:0.5:1:400 RRA:MIN:0.5:1:400 RRA:MAX:0.5:1:400 2>&1',
+        'rrdtool create %s --start %d --step %d DS:INOCTETS:DERIVE:600:0:U DS:OUTOCTETS:DERIVE:600:0:U RRA:AVERAGE:0.5:1:450 RRA:MIN:0.5:1:450 RRA:MAX:0.5:1:450 2>&1',
         escapeshellarg($path),
         $start - $step,
         $step
@@ -629,9 +629,9 @@ try {
                 }
                 $step = 300;
                 $now = (int) (floor(time() / $step) * $step);
-                $start = $now - (336 * $step);
+                $start = $now - (360 * $step);
                 exec(sprintf(
-                    'rrdtool create %s --start %d --step %d DS:INOCTETS:DERIVE:600:0:U DS:OUTOCTETS:DERIVE:600:0:U RRA:AVERAGE:0.5:1:400 RRA:MIN:0.5:1:400 RRA:MAX:0.5:1:400 2>&1',
+                    'rrdtool create %s --start %d --step %d DS:INOCTETS:DERIVE:600:0:U DS:OUTOCTETS:DERIVE:600:0:U RRA:AVERAGE:0.5:1:450 RRA:MIN:0.5:1:450 RRA:MAX:0.5:1:450 2>&1',
                     escapeshellarg($path),
                     $start - $step,
                     $step
@@ -795,6 +795,8 @@ try {
                     'source' => array_key_exists($did, $manual) ? 'manual' : ($rec['source'] ?? 'none'),
                     'status' => $rec['status'] ?? null,
                     'scan_class' => $rec['scan_class'] ?? null,
+                    'pending_mode' => $rec['pending_mode'] ?? null,
+                    'safety_revert_streak' => (int) ($rec['safety_revert_streak'] ?? 0),
                     'window_minutes' => $rec['window_minutes'] ?? null,
                     'reason' => $rec['reason'] ?? '',
                 ];

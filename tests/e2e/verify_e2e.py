@@ -1496,28 +1496,7 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     if int(seed_fleet_data.get("count", 0)) != 120:
         raise CheckFailure(f"Expected 120 seeded fleet devices, got {seed_fleet_data.get('count')}")
 
-    # 4. Run 3 hourly passes using --now (preserving exact 1-hour 2-check confirmation rule)
-    t1 = base_ts - 7200
-    t2 = base_ts - 3600
-    t3 = base_ts
-
-    out1 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t1}", "--limit=100", "--pause-ms=0", "--json"])
-    r1 = json.loads(out1)
-    if int(r1.get("scanGroupsTotal", 0)) < 3 or int(r1.get("scanGroupsDone", 0)) < 3:
-        raise CheckFailure(f"Expected >= 3 groups of <= 50 for 120+ exporters, got {r1.get('scanGroupsDone')}/{r1.get('scanGroupsTotal')}")
-    if r1.get("changes"):
-        raise CheckFailure(f"Pass 1 (1st check) must apply 0 changes, got {len(r1['changes'])}")
-    print(f"PASS v0.40.0 Fleet Pass 1 (t-2h): groups={r1['scanGroupsDone']}/{r1['scanGroupsTotal']}, checked={r1['detailedChecked']}, changes=0", flush=True)
-
-    out2 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t2}", "--limit=100", "--pause-ms=0", "--json"])
-    r2 = json.loads(out2)
-    print(f"PASS v0.40.0 Fleet Pass 2 (t-1h): groups={r2['scanGroupsDone']}/{r2['scanGroupsTotal']}, checked={r2['detailedChecked']}, changes={len(r2.get('changes', []))}", flush=True)
-
-    out3 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t3}", "--limit=100", "--pause-ms=0", "--json"])
-    r3 = json.loads(out3)
-    print(f"PASS v0.40.0 Fleet Pass 3 (t0):   groups={r3['scanGroupsDone']}/{r3['scanGroupsTotal']}, checked={r3['detailedChecked']}, changes={len(r3.get('changes', []))}, safety_reverts={r3.get('safetyReverts', 0)}", flush=True)
-
-    # Probe whether this Akvorado version supports units="fps" (Akvorado 2026.x does; Akvorado 2.0.0 returns HTTP 400)
+    # 4. Probe whether this Akvorado version supports units="fps" (Akvorado 2026.x does; Akvorado 2.0.0 returns HTTP 400)
     fps_code, _, _ = http_json(
         f"{args.akvorado_url}/api/v0/console/graph/line",
         method="POST",
@@ -1535,7 +1514,89 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     akv_supports_fps = (fps_code == 200)
     print(f"Akvorado units='fps' support probe: HTTP {fps_code} (supported={akv_supports_fps})", flush=True)
 
-    # 5. Inspect EVERY SINGLE ONE of the 120 fleet exporters
+    # 5. Run 5 hourly passes using --now (preserving exact >= 55m 2-check confirmation rule):
+    #    Pass 1 (t-4h): 1st check (0 changes)
+    #    Pass 2 (t-3h): 2nd confirming check (fleet-001..027, 029, 030 + quiet 24h on 2026.x -> Leaving only)
+    #    Pass 3 (t-2h): fleet-119 (same_model) -> Leaving only; fleet-029 enters entering-only hour 1:
+    #                   on Akvorado 2026.x (>= 20 flow records/hr) reverts IMMEDIATELY on Pass 3;
+    #                   on Akvorado 2.0.0 (fps unsupported/unknown) stays Leaving (scan 1/3).
+    #    Then (Point 4): fleet-001 switches to manual "All records", then back to Automatic.
+    #    Pass 4 (t-1h): fleet-001 gets 1st fresh check (still All / pending Leaving);
+    #                   on Akvorado 2.0.0 fleet-029 stays Leaving (scan 2/3).
+    #    Pass 5 (t0):   fleet-001 gets 2nd confirming check -> BACK on Leaving only (measured)!
+    #                   on Akvorado 2.0.0 fleet-029 completes 3rd valid scan -> safety reverts to All!
+    t1 = base_ts - 14400
+    t2 = base_ts - 10800
+    t3 = base_ts - 7200
+    t4 = base_ts - 3600
+    t5 = base_ts
+
+    out1 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t1}", "--limit=100", "--pause-ms=0", "--json"])
+    r1 = json.loads(out1)
+    if int(r1.get("scanGroupsTotal", 0)) < 3 or int(r1.get("scanGroupsDone", 0)) < 3:
+        raise CheckFailure(f"Expected >= 3 groups of <= 50 for 120+ exporters, got {r1.get('scanGroupsDone')}/{r1.get('scanGroupsTotal')}")
+    if r1.get("changes"):
+        raise CheckFailure(f"Pass 1 (1st check) must apply 0 changes, got {len(r1['changes'])}")
+    print(f"PASS v0.40.0 Fleet Pass 1 (t-4h): groups={r1['scanGroupsDone']}/{r1['scanGroupsTotal']}, checked={r1['detailedChecked']}, changes=0", flush=True)
+
+    out2 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t2}", "--limit=100", "--pause-ms=0", "--json"])
+    r2 = json.loads(out2)
+    print(f"PASS v0.40.0 Fleet Pass 2 (t-3h): groups={r2['scanGroupsDone']}/{r2['scanGroupsTotal']}, checked={r2['detailedChecked']}, changes={len(r2.get('changes', []))}", flush=True)
+
+    out3 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t3}", "--limit=100", "--pause-ms=0", "--json"])
+    r3 = json.loads(out3)
+    print(f"PASS v0.40.0 Fleet Pass 3 (t-2h): groups={r3['scanGroupsDone']}/{r3['scanGroupsTotal']}, checked={r3['detailedChecked']}, changes={len(r3.get('changes', []))}, safety_reverts={r3.get('safetyReverts', 0)}", flush=True)
+
+    insp3 = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+    f1_p3 = insp3["fleet"]["fleet-001.example.net"]
+    f29_p3 = insp3["fleet"]["fleet-029.example.net"]
+    if f1_p3.get("effective") != "leaving" or f1_p3.get("source") != "measured":
+        raise CheckFailure(f"Expected fleet-001 to be leaving/measured before manual->auto test, got {f1_p3}")
+    if akv_supports_fps:
+        if int(r3.get("safetyReverts", 0)) < 1 or f29_p3.get("effective") != "all" or f29_p3.get("auto") is not None:
+            raise CheckFailure(f"Akvorado 2026.x (>= 20 flow records/hr): expected fleet-029 immediate safety revert on Pass 3, got r3.safetyReverts={r3.get('safetyReverts')}, state={f29_p3}")
+        print("PASS v0.40.0 Point 6 (fps supported): fleet-029 reverted immediately on Pass 3 (>= 20 flow records/hr)", flush=True)
+    else:
+        if int(r3.get("safetyReverts", 0)) != 0 or f29_p3.get("effective") != "leaving":
+            raise CheckFailure(f"Akvorado 2.0.0 (unknown fps): expected fleet-029 to stay leaving on scan 1/3, got r3.safetyReverts={r3.get('safetyReverts')}, state={f29_p3}")
+        print("PASS v0.40.0 Point 6 (unknown fps): fleet-029 stayed leaving on scan 1/3", flush=True)
+
+    # Point 4 real-system test: switch fleet-001 to manual "All records", then back to Automatic,
+    # and confirm it clears old pending state and returns to Leaving only after 2 fresh checks.
+    admin_sess = LibreNmsHttpSession(args.librenms_url)
+    admin_sess.login("e2e-admin", args.admin_password)
+    f1_id = int(f1_p3["device_id"])
+
+    set_record_mode(admin_sess, f1_id, "all")
+    insp_m = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+    f1_m = insp_m["fleet"]["fleet-001.example.net"]
+    if f1_m.get("manual") != "all" or f1_m.get("auto") is not None or f1_m.get("effective") != "all":
+        raise CheckFailure(f"Point 4: setting fleet-001 to manual all failed: {f1_m}")
+
+    set_record_mode(admin_sess, f1_id, "auto")
+    insp_a = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+    f1_a = insp_a["fleet"]["fleet-001.example.net"]
+    if f1_a.get("manual") is not None or f1_a.get("auto") is not None or f1_a.get("effective") != "all" or f1_a.get("pending_mode") is not None:
+        raise CheckFailure(f"Point 4: returning fleet-001 to Automatic did not reset manual/auto/pending state: {f1_a}")
+    print("PASS v0.40.0 Point 4: fleet-001 switched Leaving -> manual All -> Automatic (settings & pending cleared)", flush=True)
+
+    out4 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t4}", "--limit=100", "--pause-ms=0", "--json"])
+    r4 = json.loads(out4)
+    insp4 = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
+    f1_p4 = insp4["fleet"]["fleet-001.example.net"]
+    if f1_p4.get("effective") != "all" or f1_p4.get("pending_mode") != "leaving":
+        raise CheckFailure(f"Point 4: after 1st fresh check (Pass 4), fleet-001 must wait for 2nd check (effective=all, pending=leaving), got {f1_p4}")
+    if not akv_supports_fps:
+        f29_p4 = insp4["fleet"]["fleet-029.example.net"]
+        if int(r4.get("safetyReverts", 0)) != 0 or f29_p4.get("effective") != "leaving":
+            raise CheckFailure(f"Akvorado 2.0.0 (unknown fps): expected fleet-029 to stay leaving on scan 2/3, got state={f29_p4}")
+    print(f"PASS v0.40.0 Fleet Pass 4 (t-1h): fleet-001 1st fresh check pending Leaving (still All); safety_reverts={r4.get('safetyReverts', 0)}", flush=True)
+
+    out5 = run_lnms(["php", "/opt/librenms/artisan", "akvorado:detect-double-counting", f"--now={t5}", "--limit=100", "--pause-ms=0", "--json"])
+    r5 = json.loads(out5)
+    print(f"PASS v0.40.0 Fleet Pass 5 (t0):   groups={r5['scanGroupsDone']}/{r5['scanGroupsTotal']}, checked={r5['detailedChecked']}, changes={len(r5.get('changes', []))}, safety_reverts={r5.get('safetyReverts', 0)}", flush=True)
+
+    # 6. Inspect EVERY SINGLE ONE of the 120 fleet exporters
     insp = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
     fleet = insp.get("fleet") or {}
     if len(fleet) != 120:
@@ -1589,18 +1650,26 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
 
     if mismatches:
         raise CheckFailure(f"{len(mismatches)} of 120 fleet exporters had unexpected mode/source: " + " | ".join(mismatches[:12]))
-    if int(r3.get("safetyReverts", 0)) < 1:
-        raise CheckFailure(f"Expected >= 1 safety revert on Pass 3 (fleet-029), got {r3.get('safetyReverts')}")
-    min_expected_events = 37 if akv_supports_fps else 29
+    total_reverts = int(r3.get("safetyReverts", 0)) + int(r4.get("safetyReverts", 0)) + int(r5.get("safetyReverts", 0))
+    if akv_supports_fps:
+        if int(r3.get("safetyReverts", 0)) < 1:
+            raise CheckFailure(f"Expected >= 1 immediate safety revert on Pass 3 (fleet-029), got {r3.get('safetyReverts')}")
+    else:
+        if int(r5.get("safetyReverts", 0)) < 1 or total_reverts < 1:
+            raise CheckFailure(f"Expected >= 1 quiet/unknown-fps 3-scan safety revert on Pass 5 (fleet-029), got r3={r3.get('safetyReverts')}, r4={r4.get('safetyReverts')}, r5={r5.get('safetyReverts')}")
+    min_expected_events = 38 if akv_supports_fps else 30
     if int(insp.get("eventlog_count", 0)) < min_expected_events:
         raise CheckFailure(f"Expected >= {min_expected_events} LibreNMS eventlog entries for mode changes/revert, got {insp.get('eventlog_count')}")
-    print(f"PASS v0.40.0 All 120 fleet exporters reached exact expected modes (auto_count={insp['auto_count']}, fps_supported={akv_supports_fps}; fleet-028 manual all preserved; fleet-029 safety reverted; 40 entering-only stayed all; eventlog={insp['eventlog_count']})", flush=True)
+    print(
+        f"PASS v0.40.0 All 120 fleet exporters reached exact expected modes "
+        f"(auto_count={insp['auto_count']}, fps_supported={akv_supports_fps}; "
+        f"fleet-001 manual->auto recovered to leaving/measured on Pass 5; "
+        f"fleet-028 manual all preserved; fleet-029 safety reverted on Pass {'3' if akv_supports_fps else '5'}; "
+        f"40 entering-only stayed all; eventlog={insp['eventlog_count']})",
+        flush=True,
+    )
 
-    # 6. Verify Device page badge + Admin Overview page (KPIs, pagination, bulk actions) + non-admin 403
-    admin_sess = LibreNmsHttpSession(args.librenms_url)
-    admin_sess.login("e2e-admin", args.admin_password)
-
-    f1_id = fleet["fleet-001.example.net"]["device_id"]
+    # 7. Verify Device page badge + Admin Overview page (KPIs, pagination, bulk actions, no <span> in <option>)
     st_f1, body_f1, _ = admin_sess.get(f"/device/{f1_id}/akvorado?period=60")
     if st_f1 != 200 or "Counting traffic leaving the switch (detected automatically)" not in visible_html_text(body_f1):
         raise CheckFailure(f"fleet-001 device page missing 'Counting traffic leaving the switch (detected automatically)' (HTTP {st_f1})")
@@ -1610,6 +1679,8 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     vis_ov = visible_html_text(body_ov)
     if st_ov != 200 or "Automatic Double-Counting Detection" not in vis_ov or "Page 1 of 3" not in vis_ov:
         raise CheckFailure(f"Double Counting Overview page failed (HTTP {st_ov}; expected 'Page 1 of 3')")
+    if '<option value="selected">Selected rows (0)</option>' not in body_ov or "<option" in body_ov and re.search(r"<option[^>]*>.*?<span", body_ov, re.IGNORECASE | re.DOTALL):
+        raise CheckFailure("Point 9: Double Counting Overview <option value=\"selected\"> must not contain <span>")
     st_ov2, body_ov2, _ = admin_sess.get("/plugin/akvorado/double-counting?page=2")
     if st_ov2 != 200 or "Page 2 of 3" not in visible_html_text(body_ov2):
         raise CheckFailure(f"Double Counting Overview page 2 failed (HTTP {st_ov2})")
