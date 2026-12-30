@@ -961,6 +961,55 @@ $svc7->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => [$devs7[1]], 'portsByDe
 $svc7->run(['nowTs' => $T0 + 3599, 'pauseMs' => 0, 'devices' => [$devs7[1]], 'portsByDevice' => [2 => $ports7[2]]]);
 $check((RecordMode::parseAutoMap($backing7->dbRow['auto_exporter_record_modes'])[2] ?? null) === 'leaving', 'Point 7: 3,599s (59m59s) confirms Leaving only without wasting an extra hour');
 
+// =============================================================================
+// POINT 8: SPEED (RecordMode JSON parse memoization for 2,000 devices / 2,000 modes)
+// =============================================================================
+v0400_reset_env();
+$manual2k = [];
+$auto2k = [];
+$devs8 = [];
+for ($i = 1; $i <= 2000; $i++) {
+    $devs8[] = new Device(['device_id' => $i, 'hostname' => 'spd-'.$i]);
+    if ($i <= 1000) {
+        $manual2k[$i] = ($i % 2 === 0) ? 'leaving' : 'all';
+    }
+    $auto2k[$i] = 'leaving';
+}
+$manualJson2k = RecordMode::encodeMap($manual2k);
+$autoJson2k = RecordMode::encodeAutoMap($auto2k);
+config([
+    'akvorado-flow.auto_detect_double_counting' => true,
+    'akvorado-flow.exporter_record_modes' => $manualJson2k,
+    'akvorado-flow.auto_exporter_record_modes' => $autoJson2k,
+]);
+
+$hasParseCounter = method_exists(RecordMode::class, 'resetParseCache') && method_exists(RecordMode::class, 'jsonParseCount');
+if ($hasParseCounter) {
+    RecordMode::resetParseCache();
+}
+$tSpd0 = microtime(true);
+// Simulate Exporter Health calling RecordMode::forDevice() twice per device across 2,000 devices (4,000 lookups!)
+$leavingCount8 = 0;
+for ($pass = 0; $pass < 2; $pass++) {
+    foreach ($devs8 as $d8) {
+        if (RecordMode::forDevice($d8) === 'leaving') {
+            $leavingCount8++;
+        }
+    }
+}
+$spdMs = (microtime(true) - $tSpd0) * 1000.0;
+$parsesAfter4k = $hasParseCounter ? RecordMode::jsonParseCount() : 9999;
+
+$check($leavingCount8 === 3000, 'Point 8: 2,000 devices x 2 passes resolved exact modes (500 manual leaving + 1,000 auto leaving x 2 = 3,000)');
+$check($hasParseCounter && $parsesAfter4k === 2, "Point 8: 4,000 RecordMode::forDevice() calls parsed JSON only twice (1 manual + 1 auto; got {$parsesAfter4k})");
+$check($spdMs < 150.0, sprintf('Point 8: 4,000 lookups across 2,000 saved modes finished in %.1f ms (< 150 ms)', $spdMs));
+
+// Changing the setting in the SAME request MUST immediately take effect!
+$manual2k[42] = 'entering';
+config(['akvorado-flow.exporter_record_modes' => RecordMode::encodeMap($manual2k)]);
+$check(RecordMode::forDevice(42) === 'entering', 'Point 8: changing exporter_record_modes mid-request immediately returns new mode');
+$check($hasParseCounter && RecordMode::jsonParseCount() === 3, 'Point 8: mid-request JSON change triggered exactly 1 additional parse (got '.($hasParseCounter ? RecordMode::jsonParseCount() : -1).')');
+
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
     exit(1);

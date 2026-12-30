@@ -30,6 +30,32 @@ final class RecordMode
     /** @var list<string> Per-exporter administrator selection choices. */
     public const SELECTION_VALUES = [self::AUTO, self::ALL, self::LEAVING, self::ENTERING];
 
+    private static ?string $cachedMapRaw = null;
+    /** @var array<int,string> */
+    private static array $cachedMapParsed = [];
+
+    private static ?string $cachedAutoMapRaw = null;
+    /** @var array<int,string> */
+    private static array $cachedAutoMapParsed = [];
+
+    private static int $jsonParseCount = 0;
+
+    /** Number of JSON decodes performed by parseMap() / parseAutoMap() (for tests and diagnostics). */
+    public static function jsonParseCount(): int
+    {
+        return self::$jsonParseCount;
+    }
+
+    /** Clear the in-memory parsed map cache and reset the parse counter. */
+    public static function resetParseCache(): void
+    {
+        self::$cachedMapRaw = null;
+        self::$cachedMapParsed = [];
+        self::$cachedAutoMapRaw = null;
+        self::$cachedAutoMapParsed = [];
+        self::$jsonParseCount = 0;
+    }
+
     public static function isValid(mixed $value): bool
     {
         return is_string($value) && in_array(strtolower(trim($value)), self::VALUES, true);
@@ -141,34 +167,67 @@ final class RecordMode
     /**
      * Parse a JSON object (or array) mapping LibreNMS device IDs to manual record modes.
      * Preserves explicit "all" entries so "All records" chosen by hand stays distinct from
-     * Automatic (no entry). Silently skips malformed entries for runtime reads.
+     * Automatic (no entry). Memoized in memory while the JSON text is unchanged.
      *
      * @return array<int,string>
      */
     public static function parseMap(mixed $raw): array
     {
-        if (is_array($raw)) {
-            $decoded = $raw;
-        } elseif (is_string($raw)) {
-            $trimmed = trim($raw);
-            if ($trimmed === '' || $trimmed === '{}') {
+        if (is_string($raw)) {
+            if ($raw === '' || $raw === '{}') {
                 return [];
             }
-            $decoded = json_decode($trimmed, true);
-            if (! is_array($decoded)) {
-                return [];
+            if ($raw === self::$cachedMapRaw) {
+                return self::$cachedMapParsed;
             }
-        } else {
+            $parsed = self::decodeMapString($raw, false);
+            self::$cachedMapRaw = $raw;
+            self::$cachedMapParsed = $parsed;
+
+            return $parsed;
+        }
+        if (! is_array($raw)) {
             return [];
         }
 
+        return self::normalizeDecodedMap($raw, false);
+    }
+
+    /**
+     * @return array<int,string>
+     */
+    private static function decodeMapString(string $raw, bool $excludeAll): array
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '' || $trimmed === '{}') {
+            return [];
+        }
+        self::$jsonParseCount++;
+        $decoded = json_decode($trimmed, true);
+        if (! is_array($decoded)) {
+            return [];
+        }
+
+        return self::normalizeDecodedMap($decoded, $excludeAll);
+    }
+
+    /**
+     * @param array<mixed> $decoded
+     * @return array<int,string>
+     */
+    private static function normalizeDecodedMap(array $decoded, bool $excludeAll): array
+    {
         $out = [];
         foreach ($decoded as $k => $v) {
             $id = filter_var($k, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             if ($id === false || ! is_string($v) || ! self::isValid($v)) {
                 continue;
             }
-            $out[(int) $id] = self::normalize($v);
+            $norm = self::normalize($v);
+            if ($excludeAll && $norm === self::ALL) {
+                continue;
+            }
+            $out[(int) $id] = $norm;
         }
         ksort($out, SORT_NUMERIC);
 
@@ -237,20 +296,30 @@ final class RecordMode
 
     /**
      * Parse the compact automatic modes map (only non-default "leaving" / "entering" entries).
+     * Memoized in memory independently of manualModes() while the JSON text is unchanged.
      *
      * @return array<int,string>
      */
     public static function parseAutoMap(mixed $raw): array
     {
-        $parsed = self::parseMap($raw);
-        $out = [];
-        foreach ($parsed as $id => $mode) {
-            if ($mode !== self::ALL) {
-                $out[$id] = $mode;
+        if (is_string($raw)) {
+            if ($raw === '' || $raw === '{}') {
+                return [];
             }
+            if ($raw === self::$cachedAutoMapRaw) {
+                return self::$cachedAutoMapParsed;
+            }
+            $parsed = self::decodeMapString($raw, true);
+            self::$cachedAutoMapRaw = $raw;
+            self::$cachedAutoMapParsed = $parsed;
+
+            return $parsed;
+        }
+        if (! is_array($raw)) {
+            return [];
         }
 
-        return $out;
+        return self::normalizeDecodedMap($raw, true);
     }
 
     /**
