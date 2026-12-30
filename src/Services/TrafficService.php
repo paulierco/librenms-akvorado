@@ -9,6 +9,9 @@ use Illuminate\Support\Facades\Log;
 
 final class TrafficService
 {
+    private const IP_IF_ROWS_PER_IP = 4;
+    private const IP_IF_MAX_BATCHES_PER_DIR = 4;
+
     public function __construct(
         private readonly ExporterResolver $resolver,
         private readonly AkvoradoClient $client,
@@ -146,7 +149,7 @@ final class TrafficService
         $detailedLimit = $this->boundedLimit(FlowQuery::DETAILED_FLOW_LIMIT);
         $convIfLimit = $this->boundedLimit(FlowQuery::CONVERSATION_IF_LIMIT);
         // Include the LAG flag, limitType, effective dimensions limit, and CSV subset mode so targeted exports do not pollute full panel caches.
-        $key = 'akvorado-flow-v0346:'.hash('sha256', json_encode([
+        $key = 'akvorado-flow-v0347:'.hash('sha256', json_encode([
             $url, $exporter['ip'], $interfaceScope, $scope, $minutes, $metric, $dimension, $limitType, $focus,
             $now->getTimestamp(), $windowStart, $lagIncluded ? 'lag-members' : 'logical', $csvReport,
             $convLimit, $protoLimit, $rankLimit, $detailedLimit, $convIfLimit,
@@ -323,12 +326,24 @@ final class TrafficService
                         $partial[] = 'Detailed conversations unavailable';
                     }
                 }
-                $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+                $conversationInterfaces = [
+                    'byPair' => [],
+                    'bySource' => [],
+                    'byDestination' => [],
+                    'bySourceFallback' => [],
+                    'byDestinationFallback' => [],
+                ];
                 if ($needConversationInterfaces && ! empty($responses['conversationInterfaces']['ok'])) {
                     try {
                         $conversationInterfaces = FlowFormatter::conversationInterfaces($responses['conversationInterfaces']['data'], $convIfLimit);
                     } catch (\Throwable) {
-                        $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+                        $conversationInterfaces = [
+                            'byPair' => [],
+                            'bySource' => [],
+                            'byDestination' => [],
+                            'bySourceFallback' => [],
+                            'byDestinationFallback' => [],
+                        ];
                     }
                 }
                 $servicePorts = FlowFormatter::servicePortsFromDetailedFlows($detailedFlows);
@@ -371,6 +386,99 @@ final class TrafficService
                 ]);
                 return $this->panel($device, $port, $requestedMinutes, $requestedMetric,
                     $requestedDimension, $requestedFocus, $requestedBounds, $sankeyView, true, $comparePrevious, $csvReport, $limitType);
+            }
+            // Targeted per-IP switch interface resolution (['SrcAddr','InIfName'] and
+            // ['DstAddr','OutIfName'] in a single pool) restricted to IPs shown in the
+            // rankings and conversations, so lower-volume hosts are not crowded out by
+            // multi-interface busy pairs in the 30-row 4-dimension query. When
+            // dimensions-limit is too low for ~4 rows per displayed IP, split into
+            // batches (up to 4 per direction) inside the same pool and merge results.
+            if ($csvReport === null && ! empty($data['ok'])) {
+                $displayedIps = self::extractDisplayedIps($data, $dimension);
+                if ($displayedIps !== []) {
+                    $dimLimit = $this->boundedLimit(250);
+                    $batches = self::partitionIpInterfaceBatches($displayedIps, $dimLimit);
+                    $ipIfKey = 'akvorado-ip-if-v0347:'.hash('sha256', json_encode([
+                        $url, $exporter['ip'], $interfaceScope, $minutes, $limitType, $focus,
+                        $now->getTimestamp(), $windowStart, $displayedIps, $dimLimit, count($batches),
+                    ], JSON_THROW_ON_ERROR));
+                    $cachedIpIf = $this->cacheGet($ipIfKey);
+                    if (is_array($cachedIpIf) && isset($cachedIpIf['bySource'], $cachedIpIf['byDestination'])
+                        && is_array($cachedIpIf['bySource']) && is_array($cachedIpIf['byDestination'])) {
+                        $targetedBySource = $cachedIpIf['bySource'];
+                        $targetedByDestination = $cachedIpIf['byDestination'];
+                    } else {
+                        $targetedBySource = [];
+                        $targetedByDestination = [];
+                        try {
+                            $ipIfRequests = [];
+                            $ipIfLimits = [];
+                            foreach ($batches as $batchIdx => $batchIps) {
+                                $batchLimit = $this->boundedLimit(max(
+                                    FlowQuery::IP_IF_LIMIT,
+                                    min(250, count($batchIps) * self::IP_IF_ROWS_PER_IP)
+                                ));
+                                foreach (['source', 'destination'] as $dir) {
+                                    $reqKey = $dir.'_'.$batchIdx;
+                                    $ipIfLimits[$reqKey] = $batchLimit;
+                                    $ipIfRequests[$reqKey] = [
+                                        'endpoint' => 'graph/sankey',
+                                        'payload' => FlowQuery::ipInterfaces(
+                                            $exporter['ip'], $interfaceScope, $minutes, $now, $dir,
+                                            $batchIps, $batchLimit, $focus, $start, $limitType
+                                        ),
+                                    ];
+                                }
+                            }
+                            $ipIfResponses = $this->postMany($ipIfRequests);
+                            $allOk = true;
+                            $loggedDirFail = [];
+                            foreach ($ipIfRequests as $reqKey => $_) {
+                                $dir = str_starts_with($reqKey, 'source_') ? 'source' : 'destination';
+                                $res = $ipIfResponses[$reqKey] ?? null;
+                                if (is_array($res) && ! empty($res['ok']) && is_array($res['data'] ?? null)) {
+                                    $parsed = FlowFormatter::ipInterfaces($res['data'], $ipIfLimits[$reqKey]);
+                                    if ($dir === 'source') {
+                                        self::mergeIpInterfaceBuckets($targetedBySource, $parsed);
+                                    } else {
+                                        self::mergeIpInterfaceBuckets($targetedByDestination, $parsed);
+                                    }
+                                } else {
+                                    $allOk = false;
+                                    if (empty($loggedDirFail[$dir]) && is_array($res) && isset($res['error'])) {
+                                        $loggedDirFail[$dir] = true;
+                                        $e = $res['error'];
+                                        Log::warning(
+                                            $dir === 'source'
+                                                ? 'Akvorado plugin: per-IP ingress interface query failed'
+                                                : 'Akvorado plugin: per-IP egress interface query failed',
+                                            [
+                                                'failure' => self::queryFailureCode($e),
+                                                'exception_type' => get_class($e),
+                                            ]
+                                        );
+                                    }
+                                }
+                            }
+                            if ($allOk) {
+                                $this->cachePut($ipIfKey, [
+                                    'bySource' => $targetedBySource,
+                                    'byDestination' => $targetedByDestination,
+                                ], $ttl);
+                            }
+                        } catch (\Throwable $e) {
+                            Log::warning('Akvorado plugin: per-IP switch interface lookup failed', [
+                                'failure' => self::queryFailureCode($e),
+                                'exception_type' => get_class($e),
+                            ]);
+                        }
+                    }
+                    $data['conversationInterfaces'] = FlowFormatter::mergeIpInterfaces(
+                        is_array($data['conversationInterfaces'] ?? null) ? $data['conversationInterfaces'] : [],
+                        $targetedBySource,
+                        $targetedByDestination
+                    );
+                }
             }
             // Optional LAG-member attribution charts: one grouped line API call
             // per direction (pooled), only when the operator selects member-inclusive mode.
@@ -656,6 +764,108 @@ final class TrafficService
         if ($ttl > 0 && method_exists(Cache::class, 'put')) {
             Cache::put($key, $value, $ttl);
         }
+    }
+
+    /**
+     * Partition displayed IPs into batches sized for ~4 rows per IP within Akvorado's
+     * effective dimensions-limit, using at most 4 batches per direction.
+     *
+     * @param list<string> $ips
+     * @return list<list<string>>
+     */
+    public static function partitionIpInterfaceBatches(array $ips, int $dimensionsLimit): array
+    {
+        $count = count($ips);
+        if ($count === 0) {
+            return [];
+        }
+        $effLimit = max(1, $dimensionsLimit);
+        if ($count * self::IP_IF_ROWS_PER_IP <= $effLimit) {
+            return [$ips];
+        }
+        $ipsPerBatch = max(1, intdiv($effLimit, self::IP_IF_ROWS_PER_IP));
+        $minBatchSizeForCap = (int) ceil($count / self::IP_IF_MAX_BATCHES_PER_DIR);
+        $batchSize = max($ipsPerBatch, $minBatchSizeForCap);
+
+        return array_chunk($ips, $batchSize);
+    }
+
+    /**
+     * Merge per-IP interface lists from one batch into the accumulated direction map.
+     *
+     * @param array<string, list<array{ifName:string,bps:float}>> $target
+     * @param array<string, list<array{ifName:string,bps:float}>> $incoming
+     */
+    private static function mergeIpInterfaceBuckets(array &$target, array $incoming): void
+    {
+        foreach ($incoming as $addr => $entries) {
+            if ($entries === []) {
+                continue;
+            }
+            if (! isset($target[$addr])) {
+                $target[$addr] = $entries;
+                continue;
+            }
+            $byIf = [];
+            foreach (array_merge($target[$addr], $entries) as $entry) {
+                $ifName = $entry['ifName'];
+                if ($ifName === '') {
+                    continue;
+                }
+                $byIf[$ifName] = ($byIf[$ifName] ?? 0.0) + $entry['bps'];
+            }
+            arsort($byIf, SORT_NUMERIC);
+            $list = [];
+            foreach (array_slice($byIf, 0, 4, true) as $ifName => $bps) {
+                $list[] = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
+            }
+            $target[$addr] = $list;
+        }
+    }
+
+    /**
+     * Collect unique valid IP addresses displayed in rankings and conversations (capped at 50)
+     * for targeted per-IP switch interface resolution. Excludes placeholders such as Other and ::.
+     *
+     * @param array<string,mixed> $data
+     * @return list<string>
+     */
+    private static function extractDisplayedIps(array $data, string $dimension): array
+    {
+        $seen = [];
+        $add = static function (mixed $raw) use (&$seen): void {
+            if (! is_string($raw)) {
+                return;
+            }
+            $ip = trim($raw);
+            if ($ip === '' || $ip === '::' || ! filter_var($ip, FILTER_VALIDATE_IP)) {
+                return;
+            }
+            if (! isset($seen[$ip]) && count($seen) < 50) {
+                $seen[$ip] = true;
+            }
+        };
+
+        if (in_array($dimension, ['SrcAddr', 'DstAddr'], true) && is_array($data['rankings'] ?? null)) {
+            foreach ($data['rankings'] as $entry) {
+                if (is_array($entry)) {
+                    $add($entry['label'] ?? null);
+                }
+            }
+        }
+        if (is_array($data['conversations'] ?? null)) {
+            foreach ($data['conversations'] as $conv) {
+                if (is_array($conv)) {
+                    $add($conv['source'] ?? null);
+                    $add($conv['destination'] ?? null);
+                }
+            }
+        }
+
+        $ips = array_keys($seen);
+        sort($ips, SORT_STRING);
+
+        return $ips;
     }
 
     /** No request payloads, IP addresses, credentials or upstream response bodies are logged. */

@@ -125,6 +125,17 @@ final class OtSecurityService
         return true;
     }
 
+    /** True when an IP address is publicly routable (outside RFC1918/private and reserved ranges). */
+    public static function isPublicIp(mixed $ip): bool
+    {
+        $norm = IpEnricher::normalizeIp($ip);
+        if ($norm === null) {
+            return false;
+        }
+
+        return filter_var($norm, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+    }
+
     /**
      * Classify an IP address into a configured security zone (longest-prefix match),
      * falling back to 'Internet' for public routable IPs and 'Other' for unmatched private IPs.
@@ -157,7 +168,7 @@ final class OtSecurityService
             return $bestZone;
         }
 
-        if (filter_var($norm, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+        if (self::isPublicIp($norm)) {
             return 'Internet';
         }
 
@@ -564,14 +575,16 @@ final class OtSecurityService
                 continue;
             }
             $seenOtKeys[$k] = true;
+            $portStr = trim((string) ($f['port'] ?? ''));
             $currentOtList[] = [
                 'key' => $k,
                 'label' => $f['source'].' → '.$f['destination'],
                 'bps' => (float) ($f['bps'] ?? 0.0),
                 'source' => $f['source'],
                 'destination' => $f['destination'],
-                'protocol' => $f['protocol'] ?? '',
-                'port' => $f['port'] ?? '',
+                'protocol' => self::normalizeProto((string) ($f['protocol'] ?? '')),
+                'port' => $portStr,
+                'otProtocol' => self::OT_PORTS[$portStr]['protocol'] ?? null,
             ];
         }
         $prevOtBaseline = $raw['prev_ot_flows'] !== null
@@ -651,6 +664,19 @@ final class OtSecurityService
             $ipsToEnrich[] = $v['source'];
             $ipsToEnrich[] = $v['destination'];
         }
+        foreach ($matrix['remoteAccessAlerts'] as $ra) {
+            $ipsToEnrich[] = $ra['source'];
+            $ipsToEnrich[] = $ra['destination'];
+        }
+        foreach ($newOtPairs as $pair) {
+            if (is_string($pair['source'] ?? null)) { $ipsToEnrich[] = $pair['source']; }
+            if (is_string($pair['destination'] ?? null)) { $ipsToEnrich[] = $pair['destination']; }
+        }
+        foreach ($otNovelty['unverified'] as $pair) {
+            if (is_string($pair['source'] ?? null)) { $ipsToEnrich[] = $pair['source']; }
+            if (is_string($pair['destination'] ?? null)) { $ipsToEnrich[] = $pair['destination']; }
+        }
+        $ipsToEnrich = array_values(array_unique($ipsToEnrich));
         $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer, $locationId);
 
         return [

@@ -13,6 +13,7 @@ final class FlowQuery
     public const CONVERSATION_RANK_LIMIT = 24;
     public const DETAILED_FLOW_LIMIT = 25;
     public const CONVERSATION_IF_LIMIT = 30;
+    public const IP_IF_LIMIT = 50;
     public const MAP_RANK_LIMIT = 14;
 
     private const BASE_DIMENSIONS = ['SrcAddr' => 'Source IP', 'DstAddr' => 'Destination IP', 'DstPort' => 'Destination port', 'SrcAS' => 'Source AS'];
@@ -681,6 +682,56 @@ final class FlowQuery
         }
         return array_replace(self::common($ip, $interfaceName, $minutes, $now, 'both', $focus, $start, $limitType), [
             'dimensions' => array_values($dimensions), 'limit' => max(1, min(30, $limit)),
+            'bidirectional' => false,
+        ]);
+    }
+
+    /**
+     * Targeted 2-dimension per-IP switch interface lookup (`['SrcAddr', 'InIfName']` or
+     * `['DstAddr', 'OutIfName']`), restricted to displayed IPs and excluding unknown
+     * interface names. Limit is caller-bounded via AkvoradoClient::boundedLimit().
+     *
+     * @param list<string> $ips
+     * @return array<string,mixed>
+     */
+    public static function ipInterfaces(
+        string $ip,
+        string|array|null $interfaceName,
+        int $minutes,
+        \DateTimeImmutable $now,
+        string $direction,
+        array $ips,
+        int $limit = self::IP_IF_LIMIT,
+        array $focus = [],
+        ?\DateTimeImmutable $start = null,
+        string $limitType = 'avg'
+    ): array {
+        [$addrField, $ifField] = match ($direction) {
+            'source' => ['SrcAddr', 'InIfName'],
+            'destination' => ['DstAddr', 'OutIfName'],
+            default => throw new InvalidArgumentException('Invalid per-IP interface direction'),
+        };
+        $valid = [];
+        foreach ($ips as $addr) {
+            if (! is_string($addr) || $addr === '::' || ! filter_var($addr, FILTER_VALIDATE_IP)) {
+                continue;
+            }
+            $valid[$addr] = true;
+            if (count($valid) >= 50) {
+                break;
+            }
+        }
+        if ($valid === []) {
+            throw new InvalidArgumentException('At least one valid IP address is required');
+        }
+        $terms = array_map(static fn (string $a): string => $addrField.' = '.$a, array_keys($valid));
+        $ipClause = count($terms) === 1 ? $terms[0] : '('.implode(' OR ', $terms).')';
+        $base = self::common($ip, $interfaceName, $minutes, $now, 'both', $focus, $start, $limitType);
+
+        return array_replace($base, [
+            'dimensions' => [$addrField, $ifField],
+            'filter' => $base['filter'].' AND '.$ipClause.' AND '.$ifField.' != "" AND '.$ifField.' != "unknown"',
+            'limit' => max(1, min(250, $limit)),
             'bidirectional' => false,
         ]);
     }

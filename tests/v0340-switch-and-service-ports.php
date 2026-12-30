@@ -84,6 +84,28 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
                     'axis' => [1, 1, 1],
                 ];
             }
+            if ($dims === ['SrcAddr', 'InIfName']) {
+                if ($this->failConvIf) {
+                    throw new \RuntimeException('Akvorado API request failed (HTTP 400)');
+                }
+
+                return [
+                    'rows' => [['10.65.20.45', '1/1/18']],
+                    'xps' => [5000000],
+                    'axis' => [1],
+                ];
+            }
+            if ($dims === ['DstAddr', 'OutIfName']) {
+                if ($this->failConvIf) {
+                    throw new \RuntimeException('Akvorado API request failed (HTTP 400)');
+                }
+
+                return [
+                    'rows' => [['10.65.1.10', 'Po1'], ['10.65.1.53', '1/1/48']],
+                    'xps' => [4800000, 900000],
+                    'axis' => [1, 1],
+                ];
+            }
             if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort']) {
                 return [
                     'rows' => [
@@ -237,12 +259,12 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
     $panel = $service->panel((object) ['device_id' => 1]);
     checkOk(
         $panel['ok'] === true
-        && $client->poolCalls === 1
+        && $client->poolCalls === 2
         && ($panel['conversationInterfaces']['byPair']['10.65.20.45'."\0".'10.65.1.10'][0]['in'] ?? '') === '1/1/18'
         && ($panel['conversationInterfaces']['byPair']['10.65.20.45'."\0".'10.65.1.10'][0]['out'] ?? '') === 'Po1'
         && ($panel['servicePorts']['byPair']['10.65.20.45'."\0".'10.65.1.10']['ports'][0]['label'] ?? '') === 'TCP/443'
         && ($panel['servicePorts']['bySource']['10.65.20.99']['ports'][0]['label'] ?? '') === 'UDP/53',
-        'TrafficService::panel populates conversationInterfaces and servicePorts in a single postPool() batch'
+        'TrafficService::panel populates conversationInterfaces, targeted per-IP ports, and servicePorts via postPool()'
     );
 
     \Illuminate\Support\Facades\Cache::$store = [];

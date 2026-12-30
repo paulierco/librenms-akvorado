@@ -23,6 +23,13 @@
         $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($ip);
         return $norm !== null ? ($ipDevices[$norm] ?? null) : null;
     };
+    $otSvc = \LibreNMS\Plugins\AkvoradoFlow\Services\OtSecurityService::class;
+    $zonesConfigured = !empty($ot['zonesConfigured']);
+    try {
+        $settingsUrl = route('plugin.settings', ['plugin' => 'akvorado-flow']);
+    } catch (\Throwable) {
+        $settingsUrl = url('/plugin/settings/akvorado-flow');
+    }
     $matrix = $ot['matrix'] ?? ['zoneOrder' => [], 'cells' => [], 'violations' => [], 'otInternetAlerts' => [], 'remoteAccessAlerts' => []];
 @endphp
 <div class="container-fluid akv-page akv-ot">
@@ -36,6 +43,8 @@
         .akv-ot-kpi-val { font-size:22px; font-weight:700; margin-top:2px; font-variant-numeric:tabular-nums; }
         .akv-ot-kpi-val.crit { color:#dc2626; }
         .akv-ot-kpi-val.warn { color:#d97706; }
+        .akv-ot-kpi-val.muted { font-size:15px; font-weight:600; color:var(--akv-ot-muted); margin-top:5px; }
+        .akv-ot-kpi-link { display:inline-block; margin-top:4px; font-size:11px; }
         html.dark .akv-ot-kpi-val.crit, body.dark .akv-ot-kpi-val.crit { color:#f87171; }
         .akv-ot-grid { display:grid; grid-template-columns:repeat(12,1fr); gap:14px; margin-top:14px; }
         .akv-ot-card { grid-column:span 6; border:1px solid var(--akv-ot-border); border-radius:8px; padding:14px 16px; }
@@ -57,6 +66,11 @@
         .akv-ot-badge { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:rgba(43,125,233,.12); color:#1d4ed8; font-size:10px; font-weight:600; text-decoration:none!important; }
         .akv-ot-ptr { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; border:1px solid var(--akv-ot-border); color:var(--akv-ot-muted); font-size:10px; }
         .akv-ot-ambig { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:rgba(217,119,6,.14); border:1px solid rgba(217,119,6,.45); color:#b45309; font-size:10px; font-weight:600; cursor:help; }
+        .akv-ot-ext { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:rgba(220,38,38,.12); border:1px solid rgba(220,38,38,.35); color:#b91c1c; font-size:10px; font-weight:600; }
+        html.dark .akv-ot-ext, body.dark .akv-ot-ext { background:rgba(248,113,113,.16); border-color:rgba(248,113,113,.4); color:#fca5a5; }
+        .akv-ot-unverified { margin-top:14px; padding-top:12px; border-top:1px dashed var(--akv-ot-border); }
+        .akv-ot-unverified h5 { margin:0 0 2px; font-size:13px; font-weight:600; color:#b45309; }
+        html.dark .akv-ot-unverified h5, body.dark .akv-ot-unverified h5 { color:#fbbf24; }
         @media (max-width:1050px) { .akv-ot-kpis { grid-template-columns:repeat(2,1fr); } .akv-ot-card { grid-column:span 12; } }
     </style>
 
@@ -128,10 +142,10 @@
                 <button type="submit" class="btn btn-primary btn-sm">Apply</button>
             </form>
 
-            @if(empty($ot['zonesConfigured']))
+            @if(! $zonesConfigured)
                 <div class="alert alert-info" style="margin-top:12px;margin-bottom:0;font-size:12px">
-                    <strong>Tip:</strong> Define your <code>OT</code>, <code>IT</code>, <code>DMZ</code>, and <code>Mgmt</code> subnet CIDRs in
-                    <strong>Overview → Plugins → Akvorado Settings</strong> (<code>ot_zones</code> &amp; <code>ot_approved_matrix</code>) to activate the full Approved vs. Observed Zone Communication Matrix and direct OT ↔ Internet detection.
+                    <strong>Security zones not configured:</strong> Define your <code>OT</code>, <code>IT</code>, <code>DMZ</code>, and <code>Mgmt</code> subnet CIDRs in
+                    <a href="{{ $settingsUrl }}"><strong>Akvorado Settings</strong></a> (<code>ot_zones</code> &amp; <code>ot_approved_matrix</code>) to evaluate matrix policy violations, direct OT ↔ Internet flows, and unauthorized remote access.
                 </div>
             @endif
 
@@ -162,34 +176,52 @@
                     $policyIncomplete = !empty($ot['policyEvaluationIncomplete']);
                     $otFlowsAvail = $ot['otFlowsAvailable'] ?? true;
                     $prevOtAvail = $ot['prevOtAvailable'] ?? true;
+                    $assetsPartial = $zonesConfigured ? $policyIncomplete : ! $otFlowsAvail;
                     $violCount = count($matrix['violations']);
                     $otInetCount = count($matrix['otInternetAlerts']);
                     $raCount = count($matrix['remoteAccessAlerts']);
-                    $newOtCount = count($ot['newOtPairs'] ?? []);
-                    $unverifiedOtCount = count($ot['unverifiedOtPairs'] ?? []);
+                    $newOtPairs = is_array($ot['newOtPairs'] ?? null) ? $ot['newOtPairs'] : [];
+                    $unverifiedOtPairs = is_array($ot['unverifiedOtPairs'] ?? null) ? $ot['unverifiedOtPairs'] : [];
+                    $newOtCount = count($newOtPairs);
+                    $unverifiedOtCount = count($unverifiedOtPairs);
                 @endphp
                 <div class="akv-ot-kpis">
                     <div class="akv-ot-kpi">
-                        <div class="akv-ot-kpi-lbl">Observed OT assets</div>
-                        <div class="akv-ot-kpi-val {{ $policyIncomplete ? 'warn' : '' }}">{{ count($ot['otAssets'] ?? []) }} @if($policyIncomplete)<small style="font-size:11px;font-weight:500">(partial)</small>@endif</div>
+                        <div class="akv-ot-kpi-lbl">{{ $zonesConfigured ? 'Observed OT assets' : 'Endpoints using OT ports' }}</div>
+                        <div class="akv-ot-kpi-val {{ $assetsPartial ? 'warn' : '' }}">{{ count($ot['otAssets'] ?? []) }} @if($assetsPartial)<small style="font-size:11px;font-weight:500">(partial)</small>@endif</div>
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">Matrix policy violations</div>
-                        <div class="akv-ot-kpi-val {{ $violCount > 0 ? 'crit' : ($policyIncomplete ? 'warn' : '') }}">
-                            @if($policyIncomplete && $violCount === 0) Incomplete @else {{ $violCount }}@if($policyIncomplete)+@endif @endif
-                        </div>
+                        @if(! $zonesConfigured)
+                            <div class="akv-ot-kpi-val muted">Not evaluated</div>
+                            <a class="akv-ot-kpi-link" href="{{ $settingsUrl }}">Configure zones in Settings</a>
+                        @else
+                            <div class="akv-ot-kpi-val {{ $violCount > 0 ? 'crit' : ($policyIncomplete ? 'warn' : '') }}">
+                                @if($policyIncomplete && $violCount === 0) Incomplete @else {{ $violCount }}@if($policyIncomplete)+@endif @endif
+                            </div>
+                        @endif
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">OT ↔ Internet flows</div>
-                        <div class="akv-ot-kpi-val {{ $otInetCount > 0 ? 'crit' : ($policyIncomplete ? 'warn' : '') }}">
-                            @if($policyIncomplete && $otInetCount === 0) Incomplete @else {{ $otInetCount }}@if($policyIncomplete)+@endif @endif
-                        </div>
+                        @if(! $zonesConfigured)
+                            <div class="akv-ot-kpi-val muted">Not evaluated</div>
+                            <a class="akv-ot-kpi-link" href="{{ $settingsUrl }}">Configure zones in Settings</a>
+                        @else
+                            <div class="akv-ot-kpi-val {{ $otInetCount > 0 ? 'crit' : ($policyIncomplete ? 'warn' : '') }}">
+                                @if($policyIncomplete && $otInetCount === 0) Incomplete @else {{ $otInetCount }}@if($policyIncomplete)+@endif @endif
+                            </div>
+                        @endif
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">Remote access to OT</div>
-                        <div class="akv-ot-kpi-val {{ ($raCount > 0 || $policyIncomplete) ? 'warn' : '' }}">
-                            @if($policyIncomplete && $raCount === 0) Incomplete @else {{ $raCount }}@if($policyIncomplete)+@endif @endif
-                        </div>
+                        @if(! $zonesConfigured)
+                            <div class="akv-ot-kpi-val muted">Not evaluated</div>
+                            <a class="akv-ot-kpi-link" href="{{ $settingsUrl }}">Configure zones in Settings</a>
+                        @else
+                            <div class="akv-ot-kpi-val {{ ($raCount > 0 || $policyIncomplete) ? 'warn' : '' }}">
+                                @if($policyIncomplete && $raCount === 0) Incomplete @else {{ $raCount }}@if($policyIncomplete)+@endif @endif
+                            </div>
+                        @endif
                     </div>
                     <div class="akv-ot-kpi">
                         <div class="akv-ot-kpi-lbl">New OT relationships</div>
@@ -212,38 +244,44 @@
                     <div class="akv-ot-card">
                         <h4>Approved vs. Observed Communication Matrix</h4>
                         <div class="akv-ot-sub">Source zone (rows) → Destination zone (columns) evaluated against your approved policy</div>
-                        <div class="table-responsive">
-                            <table class="akv-ot-matrix" aria-label="Approved versus observed zone communication matrix">
-                                <thead>
-                                    <tr>
-                                        <th></th>
-                                        @foreach($matrix['zoneOrder'] as $dz)
-                                            <th>{{ $dz }}</th>
-                                        @endforeach
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach($matrix['zoneOrder'] as $sz)
+                        @if(! $zonesConfigured)
+                            <p class="text-muted" style="font-size:12px;margin-top:12px">
+                                <strong>Not evaluated</strong> — security zones are not configured. Define subnet CIDRs in <a href="{{ $settingsUrl }}">Akvorado Settings</a> to evaluate cross-zone policy compliance.
+                            </p>
+                        @else
+                            <div class="table-responsive">
+                                <table class="akv-ot-matrix" aria-label="Approved versus observed zone communication matrix">
+                                    <thead>
                                         <tr>
-                                            <th class="row-hdr">{{ $sz }}</th>
+                                            <th></th>
                                             @foreach($matrix['zoneOrder'] as $dz)
-                                                @php
-                                                    $cell = $matrix['cells'][$sz][$dz] ?? ['state' => 'none', 'bps' => 0.0, 'flows' => 0];
-                                                    $sym = $cell['state'] === 'approved' ? '✓' : ($cell['state'] === 'unexpected' ? '!' : '—');
-                                                    $title = $sz.' → '.$dz.': '.$cell['state'].($cell['flows'] > 0 ? ' ('.$cell['flows'].' flow groups, '.$fmt::bitrate((float) $cell['bps']).')' : '');
-                                                @endphp
-                                                <td class="akv-ot-cell {{ $cell['state'] }}" title="{{ $title }}">{{ $sym }}</td>
+                                                <th>{{ $dz }}</th>
                                             @endforeach
                                         </tr>
-                                    @endforeach
-                                </tbody>
-                            </table>
-                        </div>
-                        <div style="display:flex;gap:12px;justify-content:center;font-size:11px;margin-top:6px;flex-wrap:wrap">
-                            <span><span class="label label-success">✓ Approved traffic</span></span>
-                            <span><span class="label label-danger">! Unexpected traffic</span></span>
-                            <span><span class="label label-default">— No observation</span></span>
-                        </div>
+                                    </thead>
+                                    <tbody>
+                                        @foreach($matrix['zoneOrder'] as $sz)
+                                            <tr>
+                                                <th class="row-hdr">{{ $sz }}</th>
+                                                @foreach($matrix['zoneOrder'] as $dz)
+                                                    @php
+                                                        $cell = $matrix['cells'][$sz][$dz] ?? ['state' => 'none', 'bps' => 0.0, 'flows' => 0];
+                                                        $sym = $cell['state'] === 'approved' ? '✓' : ($cell['state'] === 'unexpected' ? '!' : '—');
+                                                        $title = $sz.' → '.$dz.': '.$cell['state'].($cell['flows'] > 0 ? ' ('.$cell['flows'].' flow groups, '.$fmt::bitrate((float) $cell['bps']).')' : '');
+                                                    @endphp
+                                                    <td class="akv-ot-cell {{ $cell['state'] }}" title="{{ $title }}">{{ $sym }}</td>
+                                                @endforeach
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div style="display:flex;gap:12px;justify-content:center;font-size:11px;margin-top:6px;flex-wrap:wrap">
+                                <span><span class="label label-success">✓ Approved traffic</span></span>
+                                <span><span class="label label-danger">! Unexpected traffic</span></span>
+                                <span><span class="label label-default">— No observation</span></span>
+                            </div>
+                        @endif
                     </div>
 
                     <div class="akv-ot-card">
@@ -273,7 +311,11 @@
                     <div class="akv-ot-card">
                         <h4>Policy Violations &amp; Direct OT ↔ Internet Alerts</h4>
                         <div class="akv-ot-sub">Observed cross-zone flows outside your approved communication matrix</div>
-                        @if(count($matrix['violations']) > 0)
+                        @if(! $zonesConfigured)
+                            <p class="text-muted" style="font-size:12px">
+                                <strong>Not evaluated</strong> — configure security zones in <a href="{{ $settingsUrl }}">Akvorado Settings</a> to detect matrix policy violations and direct OT ↔ Internet flows.
+                            </p>
+                        @elseif(count($matrix['violations']) > 0)
                             <div class="table-responsive"><table class="akv-ot-table">
                                 <thead><tr><th>Source</th><th>Destination</th><th>Zones</th><th>Port</th><th style="text-align:right">Rate</th></tr></thead>
                                 <tbody>
@@ -293,12 +335,12 @@
                         @else
                             <p class="text-muted" style="font-size:12px">No zone matrix violations found within the {{ (int) ($ot['evaluatedFlowCount'] ?? 0) }} evaluated top-N flow groups (sampled/bounded view — not an exhaustive compliance check).</p>
                         @endif
-                        @if(!empty($matrix['unzonedOtAlerts']))
+                        @if($zonesConfigured && !empty($matrix['unzonedOtAlerts']))
                             <p class="text-danger" style="font-size:11px;margin:8px 0 0">
                                 <i class="fa fa-exclamation-triangle"></i> {{ count($matrix['unzonedOtAlerts']) }} flow{{ count($matrix['unzonedOtAlerts']) === 1 ? '' : 's' }} involved unzoned private IP(s) (<code>Other</code>) communicating with the <code>OT</code> zone.
                             </p>
                         @endif
-                        @if(!empty($matrix['likelyResponses']))
+                        @if($zonesConfigured && !empty($matrix['likelyResponses']))
                             <p class="text-muted" style="font-size:11px;margin:8px 0 0">
                                 <i class="fa fa-info-circle"></i> {{ count($matrix['likelyResponses']) }} ephemeral-port return flow{{ count($matrix['likelyResponses']) === 1 ? '' : 's' }} matched an observed approved session and {{ count($matrix['likelyResponses']) === 1 ? 'was' : 'were' }} separated as likely response traffic (stateless telemetry cannot always prove session initiation).
                             </p>
@@ -308,7 +350,11 @@
                     <div class="akv-ot-card">
                         <h4>Possible Unauthorized Remote Access to OT</h4>
                         <div class="akv-ot-sub">SSH (22), Telnet (23), RDP (3389), VNC (5900), TeamViewer (5938), AnyDesk (7070) involving OT zone</div>
-                        @if(count($matrix['remoteAccessAlerts']) > 0)
+                        @if(! $zonesConfigured)
+                            <p class="text-muted" style="font-size:12px">
+                                <strong>Not evaluated</strong> — configure your <code>OT</code> zone subnets in <a href="{{ $settingsUrl }}">Akvorado Settings</a> to evaluate remote access targeting OT endpoints.
+                            </p>
+                        @elseif(count($matrix['remoteAccessAlerts']) > 0)
                             <div class="table-responsive"><table class="akv-ot-table">
                                 <thead><tr><th>Source</th><th>Destination</th><th>Service</th><th style="text-align:right">Rate</th></tr></thead>
                                 <tbody>
@@ -330,16 +376,116 @@
                     </div>
 
                     <div class="akv-ot-card full">
-                        <h4>Observed OT Assets</h4>
-                        <div class="akv-ot-sub">Endpoints participating in OT protocols or inside configured OT subnets — click any IP to open Global IP Investigator</div>
+                        <h4>New OT Communication Relationships</h4>
+                        <div class="akv-ot-sub">OT-port communication pairs confirmed absent from the preceding {{ $period }}-minute window — click any IP to open Global IP Investigator</div>
+                        @if($newOtCount > 0)
+                            <div class="table-responsive"><table class="akv-ot-table">
+                                <thead><tr><th>Source</th><th>Destination</th><th>Protocol / Port</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
+                                <tbody>
+                                    @foreach($newOtPairs as $pair)
+                                        @php
+                                            $srcIp = (string) ($pair['source'] ?? '');
+                                            $dstIp = (string) ($pair['destination'] ?? '');
+                                            $srcDev = $deviceForIp($srcIp);
+                                            $dstDev = $deviceForIp($dstIp);
+                                            $pairProto = trim((string) ($pair['protocol'] ?? ''));
+                                            $pairPort = trim((string) ($pair['port'] ?? ''));
+                                            $pairProtoPort = $pairProto !== '' && $pairPort !== '' ? $pairProto.'/'.$pairPort : ($pairPort !== '' ? $pairPort : '—');
+                                            $pairOtName = is_string($pair['otProtocol'] ?? null) ? $pair['otProtocol'] : ($otSvc::OT_PORTS[$pairPort]['protocol'] ?? null);
+                                        @endphp
+                                        <tr>
+                                            <td>
+                                                <a href="{{ route('akvorado.investigator', ['target' => $srcIp]) }}"><code>{{ $srcIp }}</code></a>
+                                                @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'deviceClass' => 'akv-ot-badge', 'ptrClass' => 'akv-ot-ptr', 'ambigClass' => 'akv-ot-ambig'])
+                                                @if($otSvc::isPublicIp($srcIp))<span class="akv-ot-ext" title="Publicly routable external IP address">External</span>@endif
+                                            </td>
+                                            <td>
+                                                <a href="{{ route('akvorado.investigator', ['target' => $dstIp]) }}"><code>{{ $dstIp }}</code></a>
+                                                @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'deviceClass' => 'akv-ot-badge', 'ptrClass' => 'akv-ot-ptr', 'ambigClass' => 'akv-ot-ambig'])
+                                                @if($otSvc::isPublicIp($dstIp))<span class="akv-ot-ext" title="Publicly routable external IP address">External</span>@endif
+                                            </td>
+                                            <td>
+                                                <code>{{ $pairProtoPort }}</code>
+                                                @if($pairOtName)<span class="label label-info" style="margin-left:4px">{{ $pairOtName }}</span>@endif
+                                            </td>
+                                            <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) ($pair['bps'] ?? 0)) }}</td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table></div>
+                        @elseif(! $otFlowsAvail || ! $prevOtAvail)
+                            <p class="text-warning" style="font-size:12px">New OT relationship detection is unavailable because the current or previous OT-port query failed.</p>
+                        @elseif($unverifiedOtCount > 0)
+                            <p class="text-warning" style="font-size:12px">No new OT relationships could be confirmed; historical verification could not be completed for {{ $unverifiedOtCount }} candidate pair{{ $unverifiedOtCount === 1 ? '' : 's' }} listed separately below.</p>
+                        @else
+                            <p class="text-muted" style="font-size:12px">No newly observed OT communication relationships confirmed in this window.</p>
+                        @endif
+
+                        @if($unverifiedOtCount > 0)
+                            <div class="akv-ot-unverified">
+                                <h5>Unverified OT Pairs ({{ $unverifiedOtCount }})</h5>
+                                <div class="akv-ot-sub">Historical presence could not be verified for these candidate pairs (previous baseline unavailable or targeted check failed); they are not confirmed as new.</div>
+                                <div class="table-responsive"><table class="akv-ot-table">
+                                    <thead><tr><th>Source</th><th>Destination</th><th>Protocol / Port</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
+                                    <tbody>
+                                        @foreach($unverifiedOtPairs as $pair)
+                                            @php
+                                                $srcIp = (string) ($pair['source'] ?? '');
+                                                $dstIp = (string) ($pair['destination'] ?? '');
+                                                $srcDev = $deviceForIp($srcIp);
+                                                $dstDev = $deviceForIp($dstIp);
+                                                $pairProto = trim((string) ($pair['protocol'] ?? ''));
+                                                $pairPort = trim((string) ($pair['port'] ?? ''));
+                                                $pairProtoPort = $pairProto !== '' && $pairPort !== '' ? $pairProto.'/'.$pairPort : ($pairPort !== '' ? $pairPort : '—');
+                                                $pairOtName = is_string($pair['otProtocol'] ?? null) ? $pair['otProtocol'] : ($otSvc::OT_PORTS[$pairPort]['protocol'] ?? null);
+                                            @endphp
+                                            <tr>
+                                                <td>
+                                                    <a href="{{ route('akvorado.investigator', ['target' => $srcIp]) }}"><code>{{ $srcIp }}</code></a>
+                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'deviceClass' => 'akv-ot-badge', 'ptrClass' => 'akv-ot-ptr', 'ambigClass' => 'akv-ot-ambig'])
+                                                    @if($otSvc::isPublicIp($srcIp))<span class="akv-ot-ext" title="Publicly routable external IP address">External</span>@endif
+                                                </td>
+                                                <td>
+                                                    <a href="{{ route('akvorado.investigator', ['target' => $dstIp]) }}"><code>{{ $dstIp }}</code></a>
+                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'deviceClass' => 'akv-ot-badge', 'ptrClass' => 'akv-ot-ptr', 'ambigClass' => 'akv-ot-ambig'])
+                                                    @if($otSvc::isPublicIp($dstIp))<span class="akv-ot-ext" title="Publicly routable external IP address">External</span>@endif
+                                                </td>
+                                                <td>
+                                                    <code>{{ $pairProtoPort }}</code>
+                                                    @if($pairOtName)<span class="label label-warning" style="margin-left:4px">{{ $pairOtName }}</span>@endif
+                                                </td>
+                                                <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) ($pair['bps'] ?? 0)) }}</td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table></div>
+                            </div>
+                        @endif
+                    </div>
+
+                    <div class="akv-ot-card full">
+                        <h4>{{ $zonesConfigured ? 'Observed OT Assets' : 'Endpoints using OT ports' }}</h4>
+                        <div class="akv-ot-sub">
+                            @if($zonesConfigured)
+                                Endpoints participating in OT protocols or inside configured OT subnets — click any IP to open Global IP Investigator
+                            @else
+                                Endpoints observed on well-known OT/ICS ports (zones not configured — OT zone membership is not verified) — click any IP to open Global IP Investigator
+                            @endif
+                        </div>
                         @if(count($ot['otAssets'] ?? []) > 0)
                             <div class="table-responsive"><table class="akv-ot-table">
-                                <thead><tr><th>Asset IP</th><th>LibreNMS Device / PTR</th><th style="text-align:right">Observed L3 rate</th></tr></thead>
+                                <thead><tr><th>{{ $zonesConfigured ? 'Asset IP' : 'Endpoint IP' }}</th><th>LibreNMS Device / PTR</th><th style="text-align:right">Observed L3 rate</th></tr></thead>
                                 <tbody>
                                     @foreach($ot['otAssets'] as $ip => $bps)
-                                        @php $dev = $deviceForIp($ip); @endphp
+                                        @php
+                                            $dev = $deviceForIp($ip);
+                                            $isExt = $otSvc::isPublicIp($ip);
+                                        @endphp
                                         <tr>
-                                            <td><a href="{{ route('akvorado.investigator', ['target' => $ip]) }}"><code>{{ $ip }}</code></a></td>
+                                            <td>
+                                                <a href="{{ route('akvorado.investigator', ['target' => $ip]) }}"><code>{{ $ip }}</code></a>
+                                                @if($isExt)<span class="akv-ot-ext" title="Publicly routable external IP address">External</span>@endif
+                                            </td>
                                             <td>@include('akvorado-flow::hooks.ip-badge', ['dev' => $dev, 'deviceClass' => 'akv-ot-badge', 'ptrClass' => 'akv-ot-ptr', 'ambigClass' => 'akv-ot-ambig'])</td>
                                             <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $bps) }}</td>
                                         </tr>
@@ -347,7 +493,7 @@
                                 </tbody>
                             </table></div>
                         @else
-                            <p class="text-muted" style="font-size:12px">No OT assets observed in this window.</p>
+                            <p class="text-muted" style="font-size:12px">{{ $zonesConfigured ? 'No OT assets observed in this window.' : 'No endpoints observed on well-known OT/ICS ports in this window.' }}</p>
                         @endif
                     </div>
                 </div>

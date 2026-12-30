@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.34.7
+
+- **Targeted Per-IP Switch Port Resolution for Lower-Volume Talkers (`FlowQuery`, `FlowFormatter`, `TrafficService`):**
+  - Added `FlowQuery::ipInterfaces()` and `FlowFormatter::ipInterfaces()` / `mergeIpInterfaces()` to issue targeted 2-dimension Sankey queries (`['SrcAddr', 'InIfName']` and `['DstAddr', 'OutIfName']`) in a single `postPool()` batch, restricted to the IPs shown in rankings and conversations, excluding unknown interfaces (`InIfName != ""` / `OutIfName != ""`), and bounded by `AkvoradoClient::boundedLimit()`.
+  - When `dimensions-limit` is too low for ~4 rows per displayed IP, `TrafficService::partitionIpInterfaceBatches()` splits the displayed IPs into batches (up to 4 batches per direction) inside the same pool and merges the results so multi-port hosts do not crowd out remaining displayed hosts.
+  - Prevents busy multi-interface pairs in the 30-row 4-dimension `conversationInterfaces` query from crowding out switch ports for lower-volume hosts, while keeping the 4-dimension query for the per-conversation column and preserving the `primary direction → FDB → opposite direction → in:/out: fallback` priority.
+  - Caches successful per-IP results independently, skips the queries when no IPs are displayed, and degrades gracefully without failing the page or caching transient failures.
+- **OT Security — New & Unverified OT Relationship Tables (`OtSecurityService`, `ot/index.blade.php`):**
+  - Added a **New OT Communication Relationships** table listing confirmed `newOtPairs` with source, destination, protocol/port (and industrial protocol label), average bitrate, LibreNMS device/PTR names, and Global IP Investigator links.
+  - Listed `unverifiedOtPairs` (where historical checks failed or baseline data was unavailable) in a separate **Unverified OT Pairs** table so unverified candidates are never mixed with confirmed new relationships.
+  - Normalized protocol labels on OT pairs and ensured all IPs in `newOtPairs`, `unverifiedOtPairs`, and `remoteAccessAlerts` are enriched via `IpEnricher`.
+- **OT Security — Honest Unconfigured-Zone States & External IP Badges (`OtSecurityService`, `ot/index.blade.php`):**
+  - When `ot_zones` is not configured, Matrix policy violations, OT ↔ Internet flows, and Remote access to OT KPIs and cards display **Not evaluated** with a direct link to Akvorado Settings instead of misleading `0` / `"No violations"` states.
+  - Renamed **Observed OT assets** to **Endpoints using OT ports** when zones are not configured, and marked publicly routable IP addresses with an **External** badge (`OtSecurityService::isPublicIp()`).
+
 ## v0.34.6
 
 > **Important upgrade notice:** On Akvorado installations using the default `console.dimensions-limit` (50), **OT Security** and **Firewall Readiness** (as well as Dependency Mapping and switch-level anomaly port lookups) sent `limit` values above 50, which Akvorado rejected with an HTTP error — causing **OT Security** and **Firewall Readiness** to silently display empty results or `0 violations`. **Please re-check your OT Security and Firewall Readiness pages after updating to `v0.34.6`.**
