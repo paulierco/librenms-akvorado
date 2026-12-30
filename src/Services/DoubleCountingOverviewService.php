@@ -24,6 +24,9 @@ if (! class_exists(AutoDoubleCountingService::class, false) && is_file(__DIR__.'
 if (! class_exists(HostCell::class, false) && is_file(__DIR__.'/HostCell.php')) {
     require_once __DIR__.'/HostCell.php';
 }
+if (! class_exists(ExporterResolver::class, false) && is_file(__DIR__.'/ExporterResolver.php')) {
+    require_once __DIR__.'/ExporterResolver.php';
+}
 
 /**
  * Pure, testable backend service for the admin-only Double Counting Overview page
@@ -37,10 +40,15 @@ final class DoubleCountingOverviewService
     public const STALE_RUN_SECONDS = 10800; // 3 hours
     public const DEFAULT_PER_PAGE = 50;
 
+    private readonly ExporterResolver $resolver;
+
     public function __construct(
         private readonly AutoDetectionStore $store,
         private readonly ?PluginManagerInterface $plugins = null,
-    ) {}
+        ?ExporterResolver $resolver = null,
+    ) {
+        $this->resolver = $resolver ?? new ExporterResolver();
+    }
 
     /**
      * Build the full admin overview payload strictly from saved LibreNMS data (0 Akvorado queries).
@@ -350,11 +358,73 @@ final class DoubleCountingOverviewService
         }
 
         if ($action === 'check_again') {
-            $saved = $this->store->loadDevices($ids);
-            $dirty = [];
+            $manualModes = $this->loadManualModes();
+            $devMap = $devicesById;
+            if ($devMap === null && class_exists(Device::class)) {
+                try {
+                    $loaded = Device::query()
+                        ->whereIn('device_id', $ids)
+                        ->get(['device_id', 'hostname', 'display', 'sysName', 'ip', 'os', 'hardware', 'version', 'disabled']);
+                    $devMap = [];
+                    foreach ($loaded as $d) {
+                        if ($d instanceof Device) {
+                            $devMap[(int) $d->device_id] = $d;
+                        }
+                    }
+                } catch (\Throwable) {
+                    $devMap = [];
+                }
+            }
+
+            $queuedIds = [];
+            $skippedManual = 0;
+            $skippedNoExporter = 0;
             foreach ($ids as $did) {
+                if (array_key_exists($did, $manualModes)) {
+                    $skippedManual++;
+                    continue;
+                }
+                $devObj = is_array($devMap) ? ($devMap[$did] ?? null) : null;
+                if ($devObj instanceof Device) {
+                    $resolved = $this->resolver->resolve($devObj);
+                    if ($resolved === null || empty($resolved['ip'])) {
+                        $skippedNoExporter++;
+                        continue;
+                    }
+                }
+                $queuedIds[] = $did;
+            }
+
+            $skipParts = [];
+            if ($skippedManual > 0) {
+                $skipParts[] = $skippedManual.' set by hand';
+            }
+            if ($skippedNoExporter > 0) {
+                $skipParts[] = $skippedNoExporter.' without an exporter address';
+            }
+            $skippedTotal = $skippedManual + $skippedNoExporter;
+
+            if ($queuedIds === []) {
+                $skipMsg = $skippedTotal > 0
+                    ? sprintf('No devices were queued. Skipped %d device(s): %s.', $skippedTotal, implode(', ', $skipParts))
+                    : 'No eligible devices were queued.';
+
+                return [
+                    'ok' => false,
+                    'affected' => 0,
+                    'changed' => 0,
+                    'skippedManual' => $skippedManual,
+                    'skippedNoExporter' => $skippedNoExporter,
+                    'message' => $skipMsg,
+                ];
+            }
+
+            $saved = $this->store->loadDevices($queuedIds);
+            $dirty = [];
+            foreach ($queuedIds as $did) {
+                // Never invent scan_class="both" for a device that was never scanned.
                 $rec = $saved[$did] ?? [
-                    'scan_class' => AutoDoubleCountingService::SCAN_BOTH,
+                    'scan_class' => null,
                     'status' => AutoDoubleCountingService::STATUS_WAITING,
                     'auto_mode' => RecordMode::ALL,
                     'source' => AutoDoubleCountingService::SOURCE_NONE,
@@ -364,17 +434,28 @@ final class DoubleCountingOverviewService
                 $rec['pending_mode'] = null;
                 $rec['pending_at'] = null;
                 $rec['pending_reason'] = null;
+                $rec['failed_attempts'] = 0;
+                $rec['last_failed_at'] = null;
+                $rec['next_retry_at'] = null;
+                $rec['fail_reason'] = '';
                 $rec['status'] = AutoDoubleCountingService::STATUS_WAITING;
                 $rec['reason'] = 'Manual recheck requested by administrator; queued for next scheduled run.';
                 $dirty[$did] = $rec;
             }
             $this->store->saveDevices($dirty);
 
+            $msg = sprintf('Queued %d device(s) for a fresh double-counting check on the next run.', count($queuedIds));
+            if ($skippedTotal > 0) {
+                $msg .= sprintf(' Skipped %d device(s): %s.', $skippedTotal, implode(', ', $skipParts));
+            }
+
             return [
                 'ok' => true,
-                'affected' => count($ids),
-                'changed' => count($ids),
-                'message' => sprintf('Queued %d device(s) for a fresh double-counting check on the next run.', count($ids)),
+                'affected' => count($queuedIds),
+                'changed' => count($queuedIds),
+                'skippedManual' => $skippedManual,
+                'skippedNoExporter' => $skippedNoExporter,
+                'message' => $msg,
             ];
         }
 

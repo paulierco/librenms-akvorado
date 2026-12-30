@@ -311,6 +311,7 @@ final class AutoDoubleCountingService
                     $rec['pending_mode'] = null;
                     $rec['pending_at'] = null;
                     $rec['pending_reason'] = null;
+                    $rec['force_recheck'] = false;
                     $rec['cooldown_until'] = $nowTs + self::COOLDOWN_SECONDS;
                     $rec['changed_at'] = $nowTs;
                     unset($newAutoModes[$did]);
@@ -331,6 +332,7 @@ final class AutoDoubleCountingService
                         $rec['pending_mode'] = null;
                         $rec['pending_at'] = null;
                         $rec['pending_reason'] = null;
+                        $rec['force_recheck'] = false;
                         if (($rec['source'] ?? self::SOURCE_NONE) === self::SOURCE_NONE) {
                             $rec['reason'] = 'Hourly scan observed entering records only — no double counting.';
                         }
@@ -339,16 +341,21 @@ final class AutoDoubleCountingService
                         $rec['pending_mode'] = null;
                         $rec['pending_at'] = null;
                         $rec['pending_reason'] = null;
+                        $rec['force_recheck'] = false;
                         if (($rec['source'] ?? self::SOURCE_NONE) === self::SOURCE_NONE) {
                             $rec['reason'] = 'Hourly scan observed leaving records only — no double counting.';
                         }
                     } elseif ($scanClass === self::SCAN_NO_DATA) {
                         $rec['status'] = self::STATUS_NO_DATA;
+                        $rec['force_recheck'] = false;
                         $rec['reason'] = 'No flows observed in the last 60 minutes.';
                     } elseif ($scanClass === self::SCAN_BOTH && empty($rec['last_check_at']) && ! in_array((string) ($rec['status'] ?? ''), [self::STATUS_COOLDOWN, self::STATUS_CHECK_FAILED], true)) {
                         $rec['status'] = self::STATUS_WAITING;
                         $rec['reason'] = 'Both entering and leaving records observed; waiting for detailed check.';
                     }
+                } elseif (in_array($scanClass, [self::SCAN_ENTERING_ONLY, self::SCAN_LEAVING_ONLY, self::SCAN_NO_DATA], true)) {
+                    // Final scan answer while already on a non-default automatic mode clears force_recheck.
+                    $rec['force_recheck'] = false;
                 }
             } elseif (! $isManual && $scanClass === self::SCAN_UNKNOWN && empty($rec['last_check_at'])) {
                 $rec['status'] = self::STATUS_UNKNOWN;

@@ -658,6 +658,119 @@ $r4_2 = $svc4->run(['nowTs' => $T0 + 10800, 'pauseMs' => 0, 'devices' => $devs4,
 $auto4_2 = RecordMode::parseAutoMap($backing4->dbRow['auto_exporter_record_modes'] ?? '{}');
 $check($auto4_2 === [1 => 'leaving', 2 => 'leaving', 3 => 'leaving', 4 => 'leaving', 5 => 'leaving'], 'Point 4 Run 2: all 5 devices return to Leaving only across bulk, device page, settings page, reset, and import (got '.json_encode($auto4_2).')');
 
+// =============================================================================
+// POINT 5: "CHECK AGAIN"
+//   - Clears force_recheck on final scan answers (entering_only, leaving_only, no_data)
+//   - Keeps force_recheck on "unknown" scan
+//   - Never invents scan_class="both" for a device that was never scanned
+//   - Does NOT queue devices set by hand or without an exporter address; reports skip counts & reasons
+// =============================================================================
+v0400_reset_env([
+    'akvorado-flow.auto_match_management_ip' => false,
+    'akvorado-flow.exporter_map' => '{"1":"198.51.100.1","2":"198.51.100.2","3":"198.51.100.3","4":"198.51.100.4","5":"198.51.100.5","7":"198.51.100.7"}',
+    'akvorado-flow.exporter_record_modes' => '{"5":"all"}',
+]);
+$backing5 = new SharedSettingsBacking();
+$backing5->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => false,
+    'exporter_map' => '{"1":"198.51.100.1","2":"198.51.100.2","3":"198.51.100.3","4":"198.51.100.4","5":"198.51.100.5","7":"198.51.100.7"}',
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{"5":"all"}',
+    'auto_exporter_record_modes' => '{}',
+];
+Plugin::$backing = $backing5;
+$pm5 = new RealisticPluginManager($backing5);
+
+$devs5 = [
+    new Device(['device_id' => 1, 'hostname' => 'p5-ent', 'ip' => '198.51.100.1']),
+    new Device(['device_id' => 2, 'hostname' => 'p5-lv', 'ip' => '198.51.100.2']),
+    new Device(['device_id' => 3, 'hostname' => 'p5-nodata', 'ip' => '198.51.100.3']),
+    new Device(['device_id' => 4, 'hostname' => 'p5-neverscanned', 'ip' => '198.51.100.4']),
+    new Device(['device_id' => 5, 'hostname' => 'p5-manual', 'ip' => '198.51.100.5']),
+    new Device(['device_id' => 6, 'hostname' => 'p5-server-no-exporter', 'ip' => '198.51.100.6']),
+    new Device(['device_id' => 7, 'hostname' => 'p5-unknown', 'ip' => '198.51.100.7']),
+];
+$devs5ById = [];
+foreach ($devs5 as $d5) {
+    $devs5ById[$d5->device_id] = $d5;
+}
+Device::$records = $devs5;
+$store5 = AutoDetectionStore::inMemory();
+// Only devices 1, 2, 3, 7 have existing records; device 4 was NEVER scanned.
+$store5->saveDevices([
+    1 => ['scan_class' => 'entering_only', 'status' => 'fine', 'auto_mode' => 'all', 'source' => 'none'],
+    2 => ['scan_class' => 'leaving_only', 'status' => 'fine', 'auto_mode' => 'all', 'source' => 'none'],
+    3 => ['scan_class' => 'no_data', 'status' => 'no_data', 'auto_mode' => 'all', 'source' => 'none'],
+    7 => ['scan_class' => 'both', 'status' => 'waiting', 'auto_mode' => 'all', 'source' => 'none'],
+]);
+
+$ov5 = new DoubleCountingOverviewService($store5, $pm5);
+$caRes = $ov5->applyBulkAction('check_again', [1, 2, 3, 4, 5, 6, 7], $devs5ById);
+$recs5Pre = $store5->loadAllDevices();
+
+$check(($caRes['affected'] ?? 0) === 5, 'Point 5: check_again queues only the 5 eligible devices, skipping manual #5 and unmapped #6 (got '.($caRes['affected'] ?? -1).')');
+$check(
+    str_contains(strtolower((string) $caRes['message']), 'skip')
+    && str_contains(strtolower((string) $caRes['message']), 'hand')
+    && str_contains(strtolower((string) $caRes['message']), 'exporter'),
+    'Point 5: check_again message reports skipped counts and reasons (got: '.$caRes['message'].')'
+);
+$check(! isset($recs5Pre[5]) || empty($recs5Pre[5]['force_recheck']), 'Point 5: manual device #5 is NOT queued by check_again');
+$check(! isset($recs5Pre[6]) || empty($recs5Pre[6]['force_recheck']), 'Point 5: device #6 without exporter address is NOT queued by check_again');
+$check(($recs5Pre[4]['scan_class'] ?? null) === null, 'Point 5: never-scanned device #4 does NOT have scan_class="both" invented (got '.var_export($recs5Pre[4]['scan_class'] ?? null, true).')');
+
+// Now run a scan: #1 entering_only, #2 leaving_only, #3 no_data, #4 entering_only; #7 is in a truncated ("Other" > 0) response -> unknown!
+Http::$handler = static function (string $m, string $url, array $payload): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $dims = (array) ($payload['dimensions'] ?? []);
+    $pts = (int) ($payload['points'] ?? 12);
+    if ($dims === ['ExporterAddress']) {
+        if (($payload['units'] ?? '') === 'fps') {
+            return new Response(200, v0400_make_line_payload(['198.51.100.1' => 1.0, '198.51.100.2' => 1.0, '198.51.100.4' => 1.0], $sTs, $eTs, $pts));
+        }
+        if (str_contains($filter, 'InIfName != ""')) {
+            // #1, #4 entering_only; #2 not present; #3 not present; #7 omitted with Other > 0 -> #7 unknown!
+            // Wait: if Other > 0, any absent IP becomes unknown. To isolate #7 as unknown while keeping #1/#2/#3/#4 exact,
+            // include #2 and #3 explicitly as 0.0 and omit #7 with Other > 0!
+            return new Response(200, v0400_make_line_payload([
+                '198.51.100.1' => 50_000_000.0,
+                '198.51.100.2' => 0.0,
+                '198.51.100.3' => 0.0,
+                '198.51.100.4' => 30_000_000.0,
+                '198.51.100.5' => 0.0,
+                'Other' => 10_000_000.0,
+            ], $sTs, $eTs, $pts));
+        }
+
+        return new Response(200, v0400_make_line_payload([
+            '198.51.100.1' => 0.0,
+            '198.51.100.2' => 40_000_000.0,
+            '198.51.100.3' => 0.0,
+            '198.51.100.4' => 0.0,
+            '198.51.100.5' => 0.0,
+            'Other' => 10_000_000.0,
+        ], $sTs, $eTs, $pts));
+    }
+
+    return new Response(200, v0400_make_line_payload([], $sTs, $eTs, $pts));
+};
+$svc5 = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store5, $pm5);
+$svc5->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => $devs5]);
+$recs5Post = $store5->loadAllDevices();
+
+$check(empty($recs5Post[1]['force_recheck']) && ($recs5Post[1]['status'] ?? '') === 'fine', 'Point 5: entering_only clears force_recheck and exits waiting');
+$check(empty($recs5Post[2]['force_recheck']) && ($recs5Post[2]['status'] ?? '') === 'fine', 'Point 5: leaving_only clears force_recheck and exits waiting');
+$check(empty($recs5Post[3]['force_recheck']) && ($recs5Post[3]['status'] ?? '') === 'no_data', 'Point 5: no_data clears force_recheck and exits waiting');
+$check(empty($recs5Post[4]['force_recheck']) && ($recs5Post[4]['status'] ?? '') === 'fine', 'Point 5: never-scanned device clears force_recheck once scanned entering_only');
+$check(! empty($recs5Post[7]['force_recheck']) && ($recs5Post[7]['scan_class'] ?? '') === 'unknown', 'Point 5: unknown scan KEEPS force_recheck=true');
+
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
     exit(1);
