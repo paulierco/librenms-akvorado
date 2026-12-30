@@ -784,7 +784,7 @@ final class LagAnalysisService
             'correlationNote' => $correlation,
             'ipDevices' => $ipDevices,
             'recordMode' => $recordMode,
-            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
         ];
     }

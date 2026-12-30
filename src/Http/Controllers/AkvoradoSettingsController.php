@@ -13,6 +13,7 @@ use InvalidArgumentException;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
+use LibreNMS\Plugins\AkvoradoFlow\Services\AutoDetectionStore;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver;
 use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
@@ -59,16 +60,34 @@ final class AkvoradoSettingsController
                     return ['ok' => false, 'conflict' => false, 'error' => $e->getMessage()];
                 }
 
+                $oldManual = RecordMode::parseMap((string) ($existing['exporter_record_modes'] ?? config('akvorado-flow.exporter_record_modes', '{}')));
+                $newManual = RecordMode::parseMap((string) ($sanitized['exporter_record_modes'] ?? '{}'));
+                $autoMap = RecordMode::parseAutoMap((string) ($sanitized['auto_exporter_record_modes'] ?? '{}'));
+                $returnedToAuto = [];
+                foreach ($newManual as $mDid => $_mMode) {
+                    unset($autoMap[$mDid]);
+                }
+                foreach ($oldManual as $mDid => $_mMode) {
+                    if (! array_key_exists($mDid, $newManual)) {
+                        unset($autoMap[$mDid]);
+                        $returnedToAuto[] = (int) $mDid;
+                    }
+                }
+                $sanitized['auto_exporter_record_modes'] = RecordMode::encodeAutoMap($autoMap);
+
                 PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $sanitized, $plugins);
                 config([
                     'akvorado-flow.custom_port_names' => (string) ($sanitized['custom_port_names'] ?? ''),
                     'akvorado-flow.community_port_names' => (bool) ($sanitized['community_port_names'] ?? false),
                     'akvorado-flow.exporter_record_modes' => (string) ($sanitized['exporter_record_modes'] ?? '{}'),
+                    'akvorado-flow.auto_detect_double_counting' => (bool) ($sanitized['auto_detect_double_counting'] ?? false),
+                    'akvorado-flow.auto_detect_limit_per_run' => (int) ($sanitized['auto_detect_limit_per_run'] ?? 100),
+                    'akvorado-flow.auto_exporter_record_modes' => (string) ($sanitized['auto_exporter_record_modes'] ?? '{}'),
                     'akvorado-flow.mcp_enabled' => (bool) ($sanitized['mcp_enabled'] ?? false),
                 ]);
                 PortNameResolver::resetCache();
 
-                return ['ok' => true, 'url' => (string) ($sanitized['url'] ?? config('akvorado-flow.url', ''))];
+                return ['ok' => true, 'url' => (string) ($sanitized['url'] ?? config('akvorado-flow.url', '')), 'returnedToAuto' => $returnedToAuto];
             });
         } catch (RuntimeException $e) {
             return redirect()->back()->withInput()->with('akv_settings_error', $e->getMessage());
@@ -81,6 +100,14 @@ final class AkvoradoSettingsController
             }
 
             return $resp;
+        }
+
+        if (! empty($outcome['returnedToAuto']) && is_array($outcome['returnedToAuto']) && class_exists(AutoDetectionStore::class)) {
+            try {
+                (new AutoDetectionStore())->resetForAutomaticReturn($outcome['returnedToAuto']);
+            } catch (\Throwable) {
+                // Non-fatal: AutoDoubleCountingService::run() also reconciles stale records against settings.
+            }
         }
 
         $this->flushConfigCaches((string) ($outcome['url'] ?? ''));
@@ -272,26 +299,55 @@ final class AkvoradoSettingsController
             return $this->portNameResponse($request, false, 'A valid LibreNMS device ID is required.', 422);
         }
         $rawMode = is_scalar($request->input('record_mode')) ? strtolower(trim((string) $request->input('record_mode'))) : '';
-        if (! RecordMode::isValid($rawMode)) {
-            return $this->portNameResponse($request, false, 'Traffic records mode must be "all", "leaving", or "entering".', 422);
+        if (! RecordMode::isValidSelection($rawMode)) {
+            return $this->portNameResponse($request, false, 'Traffic records mode must be "auto", "all", "leaving", or "entering".', 422);
         }
-        $mode = RecordMode::normalize($rawMode);
+        $mode = RecordMode::normalizeSelection($rawMode);
 
+        $returnedToAuto = false;
         try {
-            PluginSettings::withSettingsLock(static function () use ($plugins, $deviceId, $mode): void {
+            PluginSettings::withSettingsLock(static function () use ($plugins, $deviceId, $mode, &$returnedToAuto): void {
                 $existing = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $plugins);
                 $currentRaw = array_key_exists('exporter_record_modes', $existing)
                     ? (string) $existing['exporter_record_modes']
                     : (string) config('akvorado-flow.exporter_record_modes', '{}');
+                $currentAutoRaw = array_key_exists('auto_exporter_record_modes', $existing)
+                    ? (string) $existing['auto_exporter_record_modes']
+                    : (string) config('akvorado-flow.auto_exporter_record_modes', '{}');
+                $oldManualMap = RecordMode::parseMap($currentRaw);
+                $autoMap = RecordMode::parseAutoMap($currentAutoRaw);
                 $updatedRaw = RecordMode::setModeInMap($currentRaw, (int) $deviceId, $mode);
                 $existing['exporter_record_modes'] = $updatedRaw;
+
+                // Strip any stored automatic mode when setting a manual override or returning
+                // from a manual override to Automatic so fresh confirming checks run cleanly.
+                if ($mode !== RecordMode::AUTO || array_key_exists((int) $deviceId, $oldManualMap)) {
+                    unset($autoMap[(int) $deviceId]);
+                    if ($mode === RecordMode::AUTO && array_key_exists((int) $deviceId, $oldManualMap)) {
+                        $returnedToAuto = true;
+                    }
+                }
+                $updatedAutoRaw = RecordMode::encodeAutoMap($autoMap);
+                $existing['auto_exporter_record_modes'] = $updatedAutoRaw;
+
                 PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $existing, $plugins);
-                config(['akvorado-flow.exporter_record_modes' => $updatedRaw]);
+                config([
+                    'akvorado-flow.exporter_record_modes' => $updatedRaw,
+                    'akvorado-flow.auto_exporter_record_modes' => $updatedAutoRaw,
+                ]);
             });
         } catch (InvalidArgumentException $e) {
             return $this->portNameResponse($request, false, $e->getMessage(), 422);
         } catch (RuntimeException $e) {
             return $this->portNameResponse($request, false, $e->getMessage(), 503);
+        }
+
+        if ($returnedToAuto && class_exists(AutoDetectionStore::class)) {
+            try {
+                (new AutoDetectionStore())->resetForAutomaticReturn([(int) $deviceId]);
+            } catch (\Throwable) {
+                // Non-fatal: AutoDoubleCountingService::run() also reconciles stale records against settings.
+            }
         }
 
         return $this->portNameResponse(
@@ -328,6 +384,9 @@ final class AkvoradoSettingsController
                     'akvorado-flow.custom_port_names' => '',
                     'akvorado-flow.community_port_names' => false,
                     'akvorado-flow.exporter_record_modes' => '{}',
+                    'akvorado-flow.auto_detect_double_counting' => function_exists('env') ? (bool) env('AKVORADO_FLOW_AUTO_DETECT_DOUBLE_COUNTING', false) : false,
+                    'akvorado-flow.auto_detect_limit_per_run' => function_exists('env') ? max(1, min(500, (int) env('AKVORADO_FLOW_AUTO_DETECT_LIMIT_PER_RUN', 100))) : 100,
+                    'akvorado-flow.auto_exporter_record_modes' => '{}',
                     'akvorado-flow.mcp_enabled' => function_exists('env') ? (bool) env('AKVORADO_FLOW_MCP_ENABLED', false) : false,
                 ]);
                 PortNameResolver::resetCache();

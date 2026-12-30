@@ -40,7 +40,11 @@
         </a>
     @endforeach
     @if($akvCanAdmin)
-        <a href="{{ route('plugin.settings', ['plugin' => 'akvorado-flow']) }}" class="akv-subnav-link {{ $akvActive === 'settings' ? 'is-active' : '' }}" style="margin-left:auto">
+        <a href="{{ route('akvorado.double-counting') }}" class="akv-subnav-link {{ $akvActive === 'double-counting' ? 'is-active' : '' }}" style="margin-left:auto">
+            <i class="fa fa-balance-scale" aria-hidden="true"></i>
+            <span>Double Counting</span>
+        </a>
+        <a href="{{ route('plugin.settings', ['plugin' => 'akvorado-flow']) }}" class="akv-subnav-link {{ $akvActive === 'settings' ? 'is-active' : '' }}">
             <i class="fa fa-cog" aria-hidden="true"></i>
             <span>Settings</span>
         </a>

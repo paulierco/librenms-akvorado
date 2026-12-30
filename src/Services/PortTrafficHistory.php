@@ -39,7 +39,7 @@ final class PortTrafficHistory
                 'end' => $end->getTimestamp(),
                 'exporterMapped' => $ip !== null,
                 'recordMode' => $recordMode,
-                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
                 'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
                 'outUnavailableReason' => $samples['outUnavailableReason'] ?? null,
             ];
@@ -79,7 +79,7 @@ final class PortTrafficHistory
                 'start' => $start->getTimestamp(), 'end' => $end->getTimestamp(),
                 'exporterMapped' => $ip !== null, 'ambiguous' => $ambiguous, 'portLabels' => array_column($ports, 'label'),
                 'recordMode' => $recordMode,
-                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
                 'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
                 'outUnavailableNotes' => $outUnavailableNotes,
             ];

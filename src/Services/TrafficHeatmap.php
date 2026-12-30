@@ -96,7 +96,7 @@ final class TrafficHeatmap
                 'state' => 'out_unavailable',
                 'outUnavailableReason' => $portScope['outUnavailableReason'],
                 'recordMode' => $recordMode,
-                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
                 'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
             ];
         }
@@ -110,7 +110,7 @@ final class TrafficHeatmap
         $key = 'akvorado-traffic-heatmap-v1:'.hash('sha256', json_encode([config('akvorado-flow.url'), $query], JSON_THROW_ON_ERROR));
         $meta = [
             'recordMode' => $recordMode,
-            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
             'outUnavailableReason' => $portScope['outUnavailableReason'],
         ];

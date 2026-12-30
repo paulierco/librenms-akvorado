@@ -23,6 +23,12 @@ use Illuminate\Support\Facades\Log;
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
+if (! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php')) {
+    require_once __DIR__.'/LagMembers.php';
+}
+if (! class_exists(DoubleCountingCheckService::class, false) && is_file(__DIR__.'/DoubleCountingCheckService.php')) {
+    require_once __DIR__.'/DoubleCountingCheckService.php';
+}
 
 final class ExporterHealthService
 {
@@ -427,6 +433,222 @@ final class ExporterHealthService
         ];
     }
 
+    /**
+     * Batch-compute per-device operational SNMP bitrate (in + out, bps) in 3 fixed SQL queries:
+     *  1. Discover aggregate ports whose members are known in `ports_stack` (active rows with
+     *     non-deleted member ports; `ethernetCsmacd` members for named virtual LAGs).
+     *  2. Sum all operational physical ports in SQL (`GROUP BY device_id`), excluding
+     *     `DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES` and `ieee8023adLag`.
+     *  3. Add only operational aggregate ports (`LagMembers::isLagPort`) whose members are
+     *     NOT known in `ports_stack`, preventing LAG + member double counting.
+     *
+     * @param list<int> $deviceIds
+     * @return array<int,float> Map of device_id => total SNMP bitrate in bps
+     */
+    public static function fetchDeviceSnmpBps(array $deviceIds): array
+    {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $deviceIds),
+            static fn (int $id): bool => $id > 0
+        )));
+        if ($ids === []) {
+            return [];
+        }
+
+        $hasDbTable = class_exists(DB::class) && (method_exists(DB::class, 'table') || method_exists(DB::class, '__callStatic'));
+        if (! $hasDbTable) {
+            return self::fetchDeviceSnmpBpsViaEloquent($ids);
+        }
+
+        $snmpRatesByDevice = [];
+        try {
+            // Query 1: active ports_stack rows with non-deleted member ports.
+            /** @var array<int,true> $knownLagAnyMember */
+            $knownLagAnyMember = [];
+            /** @var array<int,true> $knownLagEthMember */
+            $knownLagEthMember = [];
+            try {
+                $stackRows = DB::table('ports_stack')
+                    ->join('ports', static function ($join): void {
+                        $join->on('ports.port_id', '=', 'ports_stack.high_port_id')
+                            ->on('ports.device_id', '=', 'ports_stack.device_id')
+                            ->where('ports.deleted', 0);
+                    })
+                    ->whereIn('ports_stack.device_id', $ids)
+                    ->whereIn('ports_stack.ifStackStatus', ['active', '1'])
+                    ->where('ports_stack.low_port_id', '>', 0)
+                    ->where('ports_stack.high_port_id', '>', 0)
+                    ->whereColumn('ports_stack.high_port_id', '!=', 'ports_stack.low_port_id')
+                    ->select('ports_stack.low_port_id', 'ports.ifType')
+                    ->distinct()
+                    ->get();
+                foreach ($stackRows as $sRow) {
+                    $lowId = (int) ($sRow->low_port_id ?? 0);
+                    if ($lowId <= 0) {
+                        continue;
+                    }
+                    $knownLagAnyMember[$lowId] = true;
+                    $mType = is_string($sRow->ifType ?? null) ? trim($sRow->ifType) : '';
+                    if ($mType === 'ethernetCsmacd') {
+                        $knownLagEthMember[$lowId] = true;
+                    }
+                }
+            } catch (\Throwable) {
+                // If ports_stack is unavailable, treat membership as unknown rather than failing the page.
+            }
+
+            // Query 2: sum operational physical ports in SQL (excluding non-physical types and ieee8023adLag).
+            $excludedPhysicalTypes = array_values(array_unique(array_merge(
+                ['ieee8023adLag'],
+                DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES
+            )));
+            $physSums = DB::table('ports')
+                ->whereIn('device_id', $ids)
+                ->where('deleted', 0)
+                ->where('ifOperStatus', 'up')
+                ->where(static function ($q) use ($excludedPhysicalTypes): void {
+                    $q->whereNull('ifType')
+                        ->orWhere('ifType', '')
+                        ->orWhereNotIn('ifType', $excludedPhysicalTypes);
+                })
+                ->select('device_id', DB::raw('SUM(COALESCE(ifInOctets_rate, 0) + COALESCE(ifOutOctets_rate, 0)) * 8 AS total_bps'))
+                ->groupBy('device_id')
+                ->pluck('total_bps', 'device_id')
+                ->all();
+            foreach ($physSums as $devId => $bps) {
+                $snmpRatesByDevice[(int) $devId] = max(0.0, (float) $bps);
+            }
+
+            // Query 3: operational aggregate candidates (ieee8023adLag + Cisco/HP named virtual LAGs).
+            // Only add aggregates whose members are NOT known in ports_stack.
+            $lagRows = DB::table('ports')
+                ->whereIn('device_id', $ids)
+                ->where('deleted', 0)
+                ->where('ifOperStatus', 'up')
+                ->where(static function ($q): void {
+                    $q->where('ifType', 'ieee8023adLag')
+                        ->orWhere(static function ($q2): void {
+                            $q2->whereIn('ifType', ['propVirtual', 'propMultiplexor'])
+                                ->where(static function ($q3): void {
+                                    $q3->where('ifName', 'like', 'Po%')
+                                        ->orWhere('ifName', 'like', 'Port-channel%')
+                                        ->orWhere('ifName', 'like', 'Trk%');
+                                });
+                        });
+                })
+                ->select('device_id', 'port_id', 'ifName', 'ifType', 'ifInOctets_rate', 'ifOutOctets_rate')
+                ->get();
+            foreach ($lagRows as $lagRow) {
+                if (! LagMembers::isLagPort($lagRow)) {
+                    continue;
+                }
+                $pid = (int) ($lagRow->port_id ?? 0);
+                $did = (int) ($lagRow->device_id ?? 0);
+                $type = is_string($lagRow->ifType ?? null) ? trim($lagRow->ifType) : '';
+                if ($did <= 0 || $pid <= 0) {
+                    continue;
+                }
+                $membersKnown = $type === 'ieee8023adLag'
+                    ? isset($knownLagAnyMember[$pid])
+                    : isset($knownLagEthMember[$pid]);
+                if ($membersKnown) {
+                    continue; // Physical members are already included in Query 2.
+                }
+                $inRate = max(0.0, (float) ($lagRow->ifInOctets_rate ?? 0.0));
+                $outRate = max(0.0, (float) ($lagRow->ifOutOctets_rate ?? 0.0));
+                $snmpRatesByDevice[$did] = ($snmpRatesByDevice[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+            }
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return $snmpRatesByDevice;
+    }
+
+    /**
+     * Eloquent fallback used only when the DB query-builder facade is unavailable
+     * (e.g. lightweight unit-test doubles that stub Port::query() without DB::table()).
+     * Applies the exact same non-physical and known-member LAG exclusion rules.
+     *
+     * @param list<int> $ids
+     * @return array<int,float>
+     */
+    private static function fetchDeviceSnmpBpsViaEloquent(array $ids): array
+    {
+        if (! class_exists(Port::class)) {
+            return [];
+        }
+        try {
+            $ports = Port::query()
+                ->whereIn('device_id', $ids)
+                ->where('deleted', 0)
+                ->where('ifOperStatus', 'up')
+                ->get(['port_id', 'device_id', 'ifName', 'ifType', 'ifInOctets_rate', 'ifOutOctets_rate']);
+
+            $portTypeById = [];
+            foreach ($ports as $p) {
+                $pid = (int) ($p->port_id ?? 0);
+                if ($pid > 0) {
+                    $portTypeById[$pid] = is_string($p->ifType ?? null) ? trim($p->ifType) : '';
+                }
+            }
+
+            $knownLagAnyMember = [];
+            $knownLagEthMember = [];
+            if (class_exists(\App\Models\PortStack::class)) {
+                try {
+                    $stackRows = \App\Models\PortStack::query()
+                        ->whereIn('device_id', $ids)
+                        ->get(['high_port_id', 'low_port_id', 'ifStackStatus']);
+                    foreach ($stackRows as $sr) {
+                        $st = strtolower(trim((string) ($sr->ifStackStatus ?? '')));
+                        if ($st !== '' && $st !== 'active' && $st !== '1') {
+                            continue;
+                        }
+                        $lowId = (int) ($sr->low_port_id ?? 0);
+                        $highId = (int) ($sr->high_port_id ?? 0);
+                        if ($lowId <= 0 || $highId <= 0 || $lowId === $highId || ! isset($portTypeById[$highId])) {
+                            continue;
+                        }
+                        $knownLagAnyMember[$lowId] = true;
+                        if ($portTypeById[$highId] === 'ethernetCsmacd') {
+                            $knownLagEthMember[$lowId] = true;
+                        }
+                    }
+                } catch (\Throwable) {
+                }
+            }
+
+            $snmpRatesByDevice = [];
+            foreach ($ports as $p) {
+                $did = (int) ($p->device_id ?? 0);
+                $pid = (int) ($p->port_id ?? 0);
+                if ($did <= 0) {
+                    continue;
+                }
+                $type = is_string($p->ifType ?? null) ? trim($p->ifType) : '';
+                $isLag = LagMembers::isLagPort($p);
+                if ($isLag) {
+                    $membersKnown = $type === 'ieee8023adLag'
+                        ? isset($knownLagAnyMember[$pid])
+                        : isset($knownLagEthMember[$pid]);
+                    if ($membersKnown) {
+                        continue;
+                    }
+                } elseif ($type !== '' && in_array($type, DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES, true)) {
+                    continue;
+                }
+                $inRate = max(0.0, (float) ($p->ifInOctets_rate ?? 0.0));
+                $outRate = max(0.0, (float) ($p->ifOutOctets_rate ?? 0.0));
+                $snmpRatesByDevice[$did] = ($snmpRatesByDevice[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+            }
+
+            return $snmpRatesByDevice;
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
     /** Format an age in seconds as a concise human string (e.g. "3 sec ago", "4 min ago"). */
     public static function formatAge(?int $seconds): string
     {
@@ -553,26 +775,10 @@ final class ExporterHealthService
             ->limit(2000)
             ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'status', 'os', 'type', 'location_id']);
 
-        // 3. Batch-fetch aggregate SNMP interface bitrate per device (1 SQL query).
+        // 3. Batch-fetch aggregate SNMP interface bitrate per device in a fixed number of SQL queries,
+        //    excluding aggregate ports whose members are known in ports_stack and non-physical ports.
         $deviceIds = $devices->pluck('device_id')->map(static fn ($id): int => (int) $id)->all();
-        $snmpRatesByDevice = [];
-        try {
-            if ($deviceIds !== [] && class_exists(Port::class)) {
-                $portSums = Port::query()
-                    ->whereIn('device_id', $deviceIds)
-                    ->where('deleted', 0)
-                    ->where('ifOperStatus', 'up')
-                    ->select('device_id', DB::raw('SUM(COALESCE(ifInOctets_rate, 0) + COALESCE(ifOutOctets_rate, 0)) * 8 AS total_bps'))
-                    ->groupBy('device_id')
-                    ->pluck('total_bps', 'device_id')
-                    ->all();
-                foreach ($portSums as $devId => $bps) {
-                    $snmpRatesByDevice[(int) $devId] = max(0.0, (float) $bps);
-                }
-            }
-        } catch (\Throwable) {
-            $snmpRatesByDevice = [];
-        }
+        $snmpRatesByDevice = self::fetchDeviceSnmpBps($deviceIds);
 
         // 4. Fetch entering-only exporter bitrates ONLY when at least one scoped device uses "entering"
         // (leaving-only reuses the existing `unknown_in` (InIfName = "") query with zero extra calls).

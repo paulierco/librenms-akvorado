@@ -43,6 +43,8 @@ final class DoubleCountingCheckService
     public const MATCH_HIGH_PCT = 110.0;
     public const MAY_BELONG_TO_LAG_ENTERING_PCT = 10.0;
     public const WINDOW_MINUTES = 60;
+    public const QUIET_WINDOW_MINUTES = 1440; // 24 hours fallback for quiet switches
+    public const MIN_QUIET_FLOW_RECORDS = 1000.0; // lower-bound flow record count in 24h window
 
     public const INTER_UNIT_CERTAIN = 'certain';
     public const INTER_UNIT_POSSIBLE = 'possible';
@@ -54,7 +56,7 @@ final class DoubleCountingCheckService
     private const HA_FIREWALL_OSES = ['fortigate', 'panos'];
 
     /** Non-physical IF-MIB interface types excluded from whole-switch physical SNMP sums (LAGs are excluded via LagMembers::isLagPort()). */
-    private const NON_PHYSICAL_IF_TYPES = [
+    public const NON_PHYSICAL_IF_TYPES = [
         'softwareLoopback',
         'l2vlan',
         'l3ipvlan',
@@ -225,7 +227,7 @@ final class DoubleCountingCheckService
      * - If both Leaving only and Entering only match (and Entering is not blocked),
      *   recommend "Leaving only" and state that both fit.
      *
-     * @param list<array{ifName:string,snmpBps:float,allBps:float,leavingBps:float,enteringBps:float,mayBelongToLag?:bool}> $rows
+     * @param list<array{ifName:string,snmpBps:float,allBps:float,leavingBps:float,enteringBps:float,mayBelongToLag?:bool,flowRecords?:?float}> $rows
      * @param ?array{complete:bool,snmpBps:float,allBps:float,leavingBps:float,enteringBps:float,incompleteReason?:?string} $wholeSwitch
      * @return array{
      *     recommendedMode:?string,
@@ -233,18 +235,26 @@ final class DoubleCountingCheckService
      *     reason:string,
      *     bothFit:bool,
      *     enteringBlockedByUnknownLag:bool,
-     *     qualifyingCount:int
+     *     qualifyingCount:int,
+     *     cleanNoDoubleCounting:bool
      * }
      */
     public static function evaluateRecommendation(
         array $rows,
         bool $hasUnknownLagMembership = false,
-        ?array $wholeSwitch = null
+        ?array $wholeSwitch = null,
+        bool $quietWindow = false,
+        float $minFlowRecords = self::MIN_QUIET_FLOW_RECORDS
     ): array {
         $qualifying = [];
         foreach ($rows as $row) {
             $snmp = (float) ($row['snmpBps'] ?? 0.0);
-            if ($snmp >= self::MIN_SNMP_BPS) {
+            if ($quietWindow) {
+                $records = (float) ($row['flowRecords'] ?? 0.0);
+                if ($snmp > 0.0 && $records >= $minFlowRecords) {
+                    $qualifying[] = $row;
+                }
+            } elseif ($snmp >= self::MIN_SNMP_BPS) {
                 $qualifying[] = $row;
             }
         }
@@ -262,6 +272,7 @@ final class DoubleCountingCheckService
                 'bothFit' => false,
                 'enteringBlockedByUnknownLag' => false,
                 'qualifyingCount' => $qCount,
+                'cleanNoDoubleCounting' => false,
             ];
         }
 
@@ -292,6 +303,7 @@ final class DoubleCountingCheckService
                 'bothFit' => false,
                 'enteringBlockedByUnknownLag' => false,
                 'qualifyingCount' => $qCount,
+                'cleanNoDoubleCounting' => true,
             ];
         }
 
@@ -307,6 +319,7 @@ final class DoubleCountingCheckService
                 'bothFit' => false,
                 'enteringBlockedByUnknownLag' => false,
                 'qualifyingCount' => $qCount,
+                'cleanNoDoubleCounting' => false,
             ];
         }
 
@@ -314,16 +327,25 @@ final class DoubleCountingCheckService
             return [
                 'recommendedMode' => null,
                 'headline' => 'No clear recommendation',
-                'reason' => sprintf(
-                    'Whole-switch All records is %.0f%% of outgoing SNMP, but at least %d ports or LAGs with 10 Mbps or more outgoing SNMP are required for a recommendation (%d qualified in the last %d minutes).',
-                    $wholeAllPct,
-                    self::MIN_QUALIFYING_PORTS,
-                    $qCount,
-                    self::WINDOW_MINUTES
-                ),
+                'reason' => $quietWindow
+                    ? sprintf(
+                        'Whole-switch All records is %.0f%% of outgoing SNMP, but at least %d ports or LAGs with %s or more flow records in the last 24 hours are required (%d qualified).',
+                        $wholeAllPct,
+                        self::MIN_QUALIFYING_PORTS,
+                        number_format($minFlowRecords, 0),
+                        $qCount
+                    )
+                    : sprintf(
+                        'Whole-switch All records is %.0f%% of outgoing SNMP, but at least %d ports or LAGs with 10 Mbps or more outgoing SNMP are required for a recommendation (%d qualified in the last %d minutes).',
+                        $wholeAllPct,
+                        self::MIN_QUALIFYING_PORTS,
+                        $qCount,
+                        self::WINDOW_MINUTES
+                    ),
                 'bothFit' => false,
                 'enteringBlockedByUnknownLag' => false,
                 'qualifyingCount' => $qCount,
+                'cleanNoDoubleCounting' => false,
             ];
         }
 
@@ -353,6 +375,7 @@ final class DoubleCountingCheckService
                     'bothFit' => false,
                     'enteringBlockedByUnknownLag' => true,
                     'qualifyingCount' => $qCount,
+                    'cleanNoDoubleCounting' => false,
                 ];
             }
 
@@ -367,6 +390,7 @@ final class DoubleCountingCheckService
                 'bothFit' => true,
                 'enteringBlockedByUnknownLag' => false,
                 'qualifyingCount' => $qCount,
+                'cleanNoDoubleCounting' => false,
             ];
         }
 
@@ -382,6 +406,7 @@ final class DoubleCountingCheckService
                 'bothFit' => false,
                 'enteringBlockedByUnknownLag' => false,
                 'qualifyingCount' => $qCount,
+                'cleanNoDoubleCounting' => false,
             ];
         }
 
@@ -394,6 +419,7 @@ final class DoubleCountingCheckService
                     'bothFit' => false,
                     'enteringBlockedByUnknownLag' => true,
                     'qualifyingCount' => $qCount,
+                    'cleanNoDoubleCounting' => false,
                 ];
             }
 
@@ -408,6 +434,7 @@ final class DoubleCountingCheckService
                 'bothFit' => false,
                 'enteringBlockedByUnknownLag' => false,
                 'qualifyingCount' => $qCount,
+                'cleanNoDoubleCounting' => false,
             ];
         }
 
@@ -422,22 +449,80 @@ final class DoubleCountingCheckService
             'bothFit' => false,
             'enteringBlockedByUnknownLag' => false,
             'qualifyingCount' => $qCount,
+            'cleanNoDoubleCounting' => false,
         ];
     }
 
     /**
-     * Run the on-demand 60-minute double-counting comparison for one exporter device.
+     * Run the double-counting comparison for one exporter device (60 minutes by default, with
+     * optional 24-hour quiet-switch fallback when fewer than 3 ports reached 10 Mbps in 60m).
+     * Always measures all three modes regardless of the device's currently active record mode.
      *
+     * @param ?list<Port> $preloadedPorts Optional preloaded non-deleted ports for batch runs
      * @return array<string,mixed>
      */
-    public function checkDevice(Device $device): array
-    {
+    public function checkDevice(
+        Device $device,
+        ?int $nowTs = null,
+        bool $allow24hFallback = false,
+        ?float $minFlowRecords24h = null,
+        ?array $preloadedPorts = null
+    ): array {
+        $endTs = $nowTs ?? time();
+        $minRecords = $minFlowRecords24h ?? self::MIN_QUIET_FLOW_RECORDS;
+
+        $res60 = $this->checkDeviceWindow($device, $endTs, self::WINDOW_MINUTES, false, $minRecords, $preloadedPorts);
+        if (
+            ! $allow24hFallback
+            || empty($res60['ok'])
+            || empty($res60['historyAvailable'])
+            || ($res60['recommendedMode'] ?? null) !== null
+            || ! empty($res60['cleanNoDoubleCounting'])
+            || (int) ($res60['qualifyingCount'] ?? 0) >= self::MIN_QUALIFYING_PORTS
+        ) {
+            $res60['used24hFallback'] = false;
+            $res60['tooQuiet'] = empty($res60['cleanNoDoubleCounting'])
+                && ($res60['recommendedMode'] ?? null) === null
+                && (int) ($res60['qualifyingCount'] ?? 0) < self::MIN_QUALIFYING_PORTS;
+
+            return $res60;
+        }
+
+        // Quiet switch (< 3 ports with 10 Mbps in the last hour): re-evaluate over 24 hours
+        // using the exact same 90-110% rules and a >= 1,000 flow-record port qualification rule.
+        $res24 = $this->checkDeviceWindow($device, $endTs, self::QUIET_WINDOW_MINUTES, true, $minRecords, $preloadedPorts);
+        $res24['queryCount'] = (int) ($res60['queryCount'] ?? 0) + (int) ($res24['queryCount'] ?? 0);
+        $res24['rrdReads'] = (int) ($res60['rrdReads'] ?? 0) + (int) ($res24['rrdReads'] ?? 0);
+        $res24['used24hFallback'] = true;
+        $res24['tooQuiet'] = ! empty($res24['ok'])
+            && empty($res24['cleanNoDoubleCounting'])
+            && ($res24['recommendedMode'] ?? null) === null
+            && (int) ($res24['qualifyingCount'] ?? 0) < self::MIN_QUALIFYING_PORTS;
+
+        return $res24;
+    }
+
+    /**
+     * Core single-window comparison (60 minutes or 24 hours).
+     *
+     * @param ?list<Port> $preloadedPorts
+     * @return array<string,mixed>
+     */
+    private function checkDeviceWindow(
+        Device $device,
+        int $endTs,
+        int $windowMinutes,
+        bool $quietWindow,
+        float $minFlowRecords,
+        ?array $preloadedPorts = null
+    ): array {
         $currentMode = RecordMode::forDevice($device);
-        $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-        $endTs = $now->getTimestamp();
-        $startTs = $endTs - (self::WINDOW_MINUTES * 60);
+        $now = (new \DateTimeImmutable('@'.$endTs))->setTimezone(new \DateTimeZone('UTC'));
+        $windowSeconds = $windowMinutes * 60;
+        $startTs = $endTs - $windowSeconds;
         $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
         $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
+        $seriesPoints = $quietWindow ? 24 : 12;
 
         $resolved = $this->resolver->resolve($device);
         if ($resolved === null || empty($resolved['ip'])) {
@@ -446,6 +531,7 @@ final class DoubleCountingCheckService
                 'historyAvailable' => false,
                 'currentMode' => $currentMode,
                 'recommendedMode' => null,
+                'cleanNoDoubleCounting' => false,
                 'headline' => 'Exporter unmapped',
                 'message' => 'No Akvorado exporter address is mapped for this device.',
                 'reason' => 'Map this device to an Akvorado exporter before running the check.',
@@ -453,16 +539,20 @@ final class DoubleCountingCheckService
                 'rows' => [],
                 'skippedUnknownLags' => [],
                 'hasUnknownLagMembership' => false,
-                'windowMinutes' => self::WINDOW_MINUTES,
+                'windowMinutes' => $windowMinutes,
+                'queryCount' => 0,
+                'rrdReads' => 0,
                 'generatedAt' => $now->format('Y-m-d H:i').' UTC',
             ];
         }
         $exporterIp = (string) $resolved['ip'];
 
         // 1. Load active non-deleted ports and verified LAG membership from ports_stack.
-        $portsCollection = $device->ports()
-            ->where('deleted', 0)
-            ->get(['port_id', 'device_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias', 'ifType', 'ifOperStatus', 'ifOutOctets_rate', 'ifInOctets_rate']);
+        $portsCollection = $preloadedPorts !== null
+            ? $preloadedPorts
+            : $device->ports()
+                ->where('deleted', 0)
+                ->get(['port_id', 'device_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias', 'ifType', 'ifOperStatus', 'ifOutOctets_rate', 'ifInOctets_rate']);
         $allPorts = [];
         $physicalPorts = [];
         $nameCounts = [];
@@ -556,9 +646,11 @@ final class DoubleCountingCheckService
             $totalPollOutRate += max(0.0, (float) ($p->ifOutOctets_rate ?? 0.0));
         }
 
+        $rrdReads = 0;
         foreach ($portsToRead as $p) {
             $pid = (int) $p->port_id;
-            $rrd = LagAnalysisService::readPortHistoricalRrd($p, $startTs, $endTs, 12);
+            $rrdReads++;
+            $rrd = LagAnalysisService::readPortHistoricalRrd($p, $startTs, $endTs, $seriesPoints);
             if ($rrd['out_bps'] === null) {
                 $rrdOutByPortId[$pid] = null;
                 $portsWithoutHistory++;
@@ -675,14 +767,17 @@ final class DoubleCountingCheckService
                 'historyAvailable' => false,
                 'currentMode' => $currentMode,
                 'recommendedMode' => null,
+                'cleanNoDoubleCounting' => false,
                 'headline' => 'SNMP history unavailable',
-                'message' => '60-minute historical outgoing SNMP data (RRD) is not available for this device\'s ports, so no double-counting recommendation can be made.',
+                'message' => sprintf('%d-minute historical outgoing SNMP data (RRD) is not available for this device\'s ports, so no double-counting recommendation can be made.', $windowMinutes),
                 'reason' => 'Historical RRD series were empty or unreadable; the latest SNMP poll is not substituted.',
                 'wholeSwitch' => null,
                 'rows' => [],
                 'skippedUnknownLags' => $skippedUnknownLags,
                 'hasUnknownLagMembership' => $hasUnknownLagMembership,
-                'windowMinutes' => self::WINDOW_MINUTES,
+                'windowMinutes' => $windowMinutes,
+                'queryCount' => 0,
+                'rrdReads' => $rrdReads,
                 'generatedAt' => $now->format('Y-m-d H:i').' UTC',
             ];
         }
@@ -691,19 +786,29 @@ final class DoubleCountingCheckService
         // Prefetch up to 12 busiest candidates in the same pool so up to 5 flow-observed
         // ports/LAGs can be compared even if busy chassis links have zero flow records.
         $prefetchCandidates = array_slice($candidates, 0, self::MAX_CANDIDATE_PREFETCH);
+        $prefetchIfSet = [];
+        foreach ($prefetchCandidates as $pc) {
+            foreach ($pc['flowInterfaces'] as $ifn) {
+                $prefetchIfSet[$ifn] = true;
+            }
+        }
 
-        // Identify every physical port with >= 1 Mbps outgoing SNMP (60m RRD) to check whether
-        // Akvorado observed any record with this port as InIfName or OutIfName.
+        // Identify every physical port with >= 1 Mbps outgoing SNMP (plus prefetched quiet candidates
+        // when running a 24h quiet-switch check) to check whether Akvorado observed any record with
+        // this port as InIfName or OutIfName.
         $presenceCheckPorts = [];
         $presenceIfNames = [];
         foreach ($portsToRead as $p) {
             $pid = (int) $p->port_id;
             $outBps = $rrdOutByPortId[$pid] ?? null;
-            if ($outBps === null || $outBps < self::MIN_PRESENCE_CHECK_SNMP_BPS) {
+            if ($outBps === null) {
                 continue;
             }
             $ifName = trim((string) ($p->ifName ?? ''));
             if ($ifName === '' || ! FlowQuery::validInterfaceName($ifName) || ($nameCounts[$ifName] ?? 0) !== 1) {
+                continue;
+            }
+            if ($outBps < self::MIN_PRESENCE_CHECK_SNMP_BPS && ! ($quietWindow && isset($prefetchIfSet[$ifName]) && $outBps > 0.0)) {
                 continue;
             }
             $presenceCheckPorts[$ifName] = $p;
@@ -714,6 +819,8 @@ final class DoubleCountingCheckService
         // 3. Issue bounded pooled L2 bitrate queries in one parallel pool:
         //    - 3 whole-switch queries (all, leaving, entering) with OutIfName != ""
         //    - Per-interface queries for the prefetched busy ports/LAGs (all, leaving, entering)
+        //    - For 24h quiet-switch checks: per-interface flow rate (`fps`) using Akvorado's normal
+        //      summary table (never forcing the raw table) as a lower bound on flow record counts
         //    - Batched InIfName / OutIfName presence checks for all physical ports >= 1 Mbps
         $neededIfs = [];
         foreach ($prefetchCandidates as $cand) {
@@ -737,7 +844,7 @@ final class DoubleCountingCheckService
                     'limit' => 1,
                     'limitType' => 'avg',
                     'units' => 'l2bps',
-                    'points' => 12,
+                    'points' => $seriesPoints,
                     'bidirectional' => false,
                 ],
             ],
@@ -751,7 +858,7 @@ final class DoubleCountingCheckService
                     'limit' => 1,
                     'limitType' => 'avg',
                     'units' => 'l2bps',
-                    'points' => 12,
+                    'points' => $seriesPoints,
                     'bidirectional' => false,
                 ],
             ],
@@ -765,7 +872,7 @@ final class DoubleCountingCheckService
                     'limit' => 1,
                     'limitType' => 'avg',
                     'units' => 'l2bps',
-                    'points' => 12,
+                    'points' => $seriesPoints,
                     'bidirectional' => false,
                 ],
             ],
@@ -795,7 +902,28 @@ final class DoubleCountingCheckService
                         'limit' => $limit,
                         'limitType' => 'avg',
                         'units' => 'l2bps',
-                        'points' => 12,
+                        'points' => $seriesPoints,
+                        'bidirectional' => false,
+                    ],
+                ];
+            }
+            if ($quietWindow) {
+                // Akvorado summary tables combine flow records into consolidated rows, and Akvorado's
+                // graph/line handler casts each bucket's COUNT(*)/interval to an integer (`int(xps)`).
+                // Requesting 5-minute buckets (points=288 -> flows_5m0s, still a consolidated summary
+                // table, never raw flows) avoids zeroing out quiet bursts below 3,600 rows/hour while
+                // keeping the result a conservative lower bound on received flow records.
+                $requests['fps_'.$chunkIdx] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $startIso,
+                        'end' => $endIso,
+                        'filter' => 'ExporterAddress = '.$exporterIp.' AND '.$outClause,
+                        'dimensions' => ['OutIfName'],
+                        'limit' => $limit,
+                        'limitType' => 'avg',
+                        'units' => 'fps',
+                        'points' => 288,
                         'bidirectional' => false,
                     ],
                 ];
@@ -830,11 +958,12 @@ final class DoubleCountingCheckService
             }
         }
 
-        $rates = ['all' => [], 'leaving' => [], 'entering' => []];
+        $rates = ['all' => [], 'leaving' => [], 'entering' => [], 'fps' => []];
         $wholeRates = ['all' => 0.0, 'leaving' => 0.0, 'entering' => 0.0];
         /** @var array<string,array<string,?bool>> $presenceDir */
         $presenceDir = ['in' => [], 'out' => []];
         $presenceIncomplete = false;
+        $fpsUnsupported = false;
         try {
             $responses = $this->client->postPool($requests);
             foreach ($requests as $reqKey => $_spec) {
@@ -867,6 +996,13 @@ final class DoubleCountingCheckService
 
                 if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
                     $err = is_array($res) && isset($res['error']) && $res['error'] instanceof \Throwable ? $res['error'] : null;
+                    if (str_starts_with($reqKey, 'fps_') && $err !== null && str_contains($err->getMessage(), '(HTTP 400)')) {
+                        // Older Akvorado (e.g. v2.0.0) rejects units="fps" with HTTP 400. Do not
+                        // treat this as a server outage; keep flowRecords=null so ports do not
+                        // falsely qualify without verified >= 1,000 flow records.
+                        $fpsUnsupported = true;
+                        continue;
+                    }
                     Log::warning('Akvorado plugin: double-counting check query failed', [
                         'query' => $reqKey,
                         'exception_type' => $err !== null ? get_class($err) : 'RuntimeException',
@@ -877,14 +1013,17 @@ final class DoubleCountingCheckService
                         'historyAvailable' => true,
                         'currentMode' => $currentMode,
                         'recommendedMode' => null,
+                        'cleanNoDoubleCounting' => false,
                         'headline' => 'Akvorado check failed',
-                        'message' => 'Akvorado could not complete the 60-minute L2 bitrate comparison. No recommendation was made.',
+                        'message' => sprintf('Akvorado could not complete the %d-minute L2 bitrate comparison. No recommendation was made.', $windowMinutes),
                         'reason' => 'One or more Akvorado queries failed during the check.',
                         'wholeSwitch' => null,
                         'rows' => [],
                         'skippedUnknownLags' => $skippedUnknownLags,
                         'hasUnknownLagMembership' => $hasUnknownLagMembership,
-                        'windowMinutes' => self::WINDOW_MINUTES,
+                        'windowMinutes' => $windowMinutes,
+                        'queryCount' => count($requests),
+                        'rrdReads' => $rrdReads,
                         'generatedAt' => $now->format('Y-m-d H:i').' UTC',
                     ];
                 }
@@ -906,6 +1045,7 @@ final class DoubleCountingCheckService
                 'historyAvailable' => true,
                 'currentMode' => $currentMode,
                 'recommendedMode' => null,
+                'cleanNoDoubleCounting' => false,
                 'headline' => 'Akvorado check failed',
                 'message' => 'Could not reach Akvorado to run the double-counting check. No recommendation was made.',
                 'reason' => 'Akvorado query pool failed.',
@@ -913,7 +1053,9 @@ final class DoubleCountingCheckService
                 'rows' => [],
                 'skippedUnknownLags' => $skippedUnknownLags,
                 'hasUnknownLagMembership' => $hasUnknownLagMembership,
-                'windowMinutes' => self::WINDOW_MINUTES,
+                'windowMinutes' => $windowMinutes,
+                'queryCount' => count($requests),
+                'rrdReads' => $rrdReads,
                 'generatedAt' => $now->format('Y-m-d H:i').' UTC',
             ];
         }
@@ -1025,11 +1167,16 @@ final class DoubleCountingCheckService
             $allBps = 0.0;
             $leavingBps = 0.0;
             $enteringBps = 0.0;
+            $avgFps = 0.0;
             foreach ($cand['flowInterfaces'] as $ifn) {
                 $allBps += (float) ($rates['all'][$ifn] ?? 0.0);
                 $leavingBps += (float) ($rates['leaving'][$ifn] ?? 0.0);
                 $enteringBps += (float) ($rates['entering'][$ifn] ?? 0.0);
+                if ($quietWindow) {
+                    $avgFps += (float) ($rates['fps'][$ifn] ?? 0.0);
+                }
             }
+            $flowRecordsLowerBound = ($quietWindow && ! $fpsUnsupported) ? ($avgFps * (float) $windowSeconds) : null;
             $snmp = (float) $cand['snmpBps'];
             $pct = static fn (float $v): ?float => $snmp > 0.0 ? round(100.0 * $v / $snmp, 1) : null;
             $enteringPct = $pct($enteringBps);
@@ -1050,7 +1197,10 @@ final class DoubleCountingCheckService
                 'ifAlias' => $cand['ifAlias'],
                 'memberIfNames' => $cand['memberIfNames'],
                 'snmpBps' => $snmp,
-                'qualifies' => $snmp >= self::MIN_SNMP_BPS,
+                'flowRecords' => $flowRecordsLowerBound,
+                'qualifies' => $quietWindow
+                    ? ($snmp > 0.0 && $flowRecordsLowerBound !== null && $flowRecordsLowerBound >= $minFlowRecords)
+                    : ($snmp >= self::MIN_SNMP_BPS),
                 'mayBelongToLag' => $mayBelongToLag,
                 'allBps' => $allBps,
                 'allPct' => $pct($allBps),
@@ -1061,7 +1211,10 @@ final class DoubleCountingCheckService
             ];
         }
 
-        $eval = self::evaluateRecommendation($rows, $hasUnknownLagMembership, $wholeSwitch);
+        $eval = self::evaluateRecommendation($rows, $hasUnknownLagMembership, $wholeSwitch, $quietWindow, $minFlowRecords);
+        if ($quietWindow && $fpsUnsupported && $eval['recommendedMode'] === null && ! $eval['cleanNoDoubleCounting']) {
+            $eval['reason'] = 'This Akvorado version does not support fps flow-record counts required for the 24-hour quiet-switch check.';
+        }
 
         return [
             'ok' => true,
@@ -1070,6 +1223,7 @@ final class DoubleCountingCheckService
             'currentMode' => $currentMode,
             'recommendedMode' => $eval['recommendedMode'],
             'recommendedLabel' => $eval['recommendedMode'] !== null ? RecordMode::label($eval['recommendedMode']) : null,
+            'cleanNoDoubleCounting' => $eval['cleanNoDoubleCounting'],
             'headline' => $eval['headline'],
             'reason' => $eval['reason'],
             'bothFit' => $eval['bothFit'],
@@ -1093,8 +1247,9 @@ final class DoubleCountingCheckService
                     implode(', ', $skippedUnknownLags)
                 )
                 : null,
-            'windowMinutes' => self::WINDOW_MINUTES,
+            'windowMinutes' => $windowMinutes,
             'queryCount' => count($requests),
+            'rrdReads' => $rrdReads,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }

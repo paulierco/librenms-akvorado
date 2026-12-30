@@ -248,7 +248,7 @@ final class IncidentTimelineService
             'windowEnd' => gmdate('Y-m-d H:i', $endTs).' UTC',
             'events' => $timeline,
             'recordMode' => $recordMode,
-            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
         ];
     }

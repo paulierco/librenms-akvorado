@@ -1545,7 +1545,7 @@ final class AnomalyDetectionService
             'partialFailure' => $hasPartialFailure,
             'cacheHit' => $cacheHit,
             'recordMode' => $recordMode,
-            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];

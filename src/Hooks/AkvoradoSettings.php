@@ -51,6 +51,8 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
         $effective['ot_security_enabled'] = PluginSettings::isOtSecurityEnabled($effective);
         $effective['firewall_readiness_enabled'] = PluginSettings::isFirewallReadinessEnabled($effective);
         $effective['mcp_enabled'] = PluginSettings::isMcpEnabled($effective);
+        $effective['auto_detect_double_counting'] = PluginSettings::isAutoDetectEnabled($effective);
+        $effective['auto_detect_limit_per_run'] = PluginSettings::autoDetectLimitPerRun($effective);
 
         $mcpAvailable = McpAvailability::isInstalled();
         $mcpUnavailableReason = McpAvailability::unavailableReason();

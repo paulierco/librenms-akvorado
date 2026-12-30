@@ -374,6 +374,38 @@
             </div>
         </div>
 
+        <div class="panel panel-default" id="akv-auto-dcc-settings">
+            <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <strong>Automatic Double-Counting Detection</strong>
+                <a href="{{ route('akvorado.double-counting') }}" class="btn btn-default btn-xs">
+                    <i class="fa fa-balance-scale" aria-hidden="true"></i> Open Double Counting Overview
+                </a>
+            </div>
+            <div class="panel-body">
+                <div class="row">
+                    <div class="col-sm-7">
+                        <div class="checkbox" style="margin-top:0">
+                            <label>
+                                <input type="hidden" name="settings[auto_detect_double_counting]" value="0">
+                                <input type="checkbox" id="akv-set-auto-dcc" name="settings[auto_detect_double_counting]" value="1" @checked($checked('auto_detect_double_counting', false))>
+                                Detect double counting automatically <small class="text-muted"><code>AKVORADO_FLOW_AUTO_DETECT_DOUBLE_COUNTING</code></small>
+                            </label>
+                        </div>
+                        <p class="help-block" style="margin-top:4px;margin-bottom:0">
+                            Off by default. When enabled, LibreNMS’s own scheduler scans exporters hourly, runs detailed SNMP vs. Akvorado checks on switches sending both entering and leaving records, requires two confirming checks at least 1 hour apart before changing a mode, and immediately reverts if a switch stops sending the chosen record type. Manual per-exporter modes always win. Turning this off pauses scheduled queries and makes automatic results inactive without deleting saved history.
+                        </p>
+                    </div>
+                    <div class="col-sm-5">
+                        <div class="form-group" style="margin-bottom:0">
+                            <label for="akv-set-auto-dcc-limit">Detailed checks per hourly run (1–500) <small class="text-muted"><code>AKVORADO_FLOW_AUTO_DETECT_LIMIT_PER_RUN</code></small></label>
+                            <input id="akv-set-auto-dcc-limit" type="number" min="1" max="500" class="form-control" name="settings[auto_detect_limit_per_run]" value="{{ $val('auto_detect_limit_per_run', 100) }}" />
+                            <p class="help-block" style="margin-bottom:0">Caps how many exporters run full SNMP + Akvorado checks per hourly run (oldest first).</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div class="panel panel-default">
             <div class="panel-heading"><strong>Retention &amp; Historical Time Limits</strong></div>
             <div class="panel-body">
@@ -483,12 +515,13 @@
         <div class="panel-body">
             <p class="help-block" style="margin-top:0">
                 Switches that send both an entering and a leaving sFlow record for the same traffic can double-count totals.
-                Use <strong>Flow diagnostics → Check for double counting</strong> on a device’s Akvorado tab to measure against 60-minute SNMP history and choose <strong>All records</strong> (default), <strong>Leaving only</strong> (<code>InIfName = ""</code>), or <strong>Entering only</strong> (<code>InIfName != ""</code>). Saving the main settings form above preserves these per-exporter overrides.
+                Each exporter defaults to <strong>Automatic</strong> (uses automatic detection when enabled, otherwise <strong>All records</strong>). Choosing <strong>All records</strong>, <strong>Leaving only</strong> (<code>InIfName = ""</code>), or <strong>Entering only</strong> (<code>InIfName != ""</code>) by hand always wins and is never changed automatically. Saving the main settings form above preserves both manual overrides and automatic results.
+                <a href="{{ route('akvorado.double-counting') }}">Manage all exporters in Double Counting Overview →</a>
             </p>
             @if(count($recordModeDevices) > 0)
                 <div class="table-responsive">
                     <table class="table table-condensed table-striped" style="margin-bottom:0;font-size:12px">
-                        <thead><tr><th>Device</th><th>Current setting</th><th>Change</th></tr></thead>
+                        <thead><tr><th>Device</th><th>Manual setting</th><th>Change</th></tr></thead>
                         <tbody>
                             @foreach($recordModeDevices as $rmd)
                                 <tr>
@@ -499,7 +532,7 @@
                                             @csrf
                                             <input type="hidden" name="device_id" value="{{ $rmd['device_id'] }}">
                                             <select name="record_mode" class="form-control input-sm" aria-label="Traffic records to count for {{ $rmd['name'] }}">
-                                                @foreach(\LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::options() as $mVal => $mLbl)
+                                                @foreach(\LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::selectionOptions() as $mVal => $mLbl)
                                                     <option value="{{ $mVal }}" @selected($rmd['mode'] === $mVal)>{{ $mLbl }}</option>
                                                 @endforeach
                                             </select>
@@ -512,7 +545,7 @@
                     </table>
                 </div>
             @else
-                <p class="text-muted" style="margin:0;font-size:12px">All exporters currently use the default (<strong>All records</strong>).</p>
+                <p class="text-muted" style="margin:0;font-size:12px">No manual per-exporter overrides saved (all exporters are on <strong>Automatic</strong>).</p>
             @endif
         </div>
     </div>

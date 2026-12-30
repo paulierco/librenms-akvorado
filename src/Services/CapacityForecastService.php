@@ -288,7 +288,7 @@ final class CapacityForecastService
             'requestedDays' => $days,
             'dataSource' => $dataSource,
             'recordMode' => $recordMode,
-            'recordCountingLabel' => $dataSource === 'akvorado' ? RecordMode::countingLabel($recordMode) : null,
+            'recordCountingLabel' => $dataSource === 'akvorado' ? RecordMode::countingLabelForDevice($device, $recordMode) : null,
             'recordCountingTooltip' => $dataSource === 'akvorado' ? RecordMode::countingTooltip($recordMode) : null,
             'generatedAt' => gmdate('Y-m-d H:i').' UTC',
         ];
