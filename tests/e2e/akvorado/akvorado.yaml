@@ -22,6 +22,10 @@ clickhouse:
   asns:
     64496: Example Test AS
 
+schema:
+  enabled:
+    - IPTos
+
 inlet: !include "inlet.yaml"
 outlet: !include "outlet.yaml"
 console: !include "console.yaml"

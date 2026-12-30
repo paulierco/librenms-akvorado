@@ -25,7 +25,7 @@ import urllib.request
 from typing import Any
 
 
-TOLERANCE_PCT = 2.0
+TOLERANCE_PCT = 0.5
 ZERO_METRIC_RE = re.compile(
     r"(?<![0-9.])0(?:\.0+)?\s*(?:[KMGTP]?bps|pps|fps|B|KB|MB|GB|TB)\b",
     re.IGNORECASE,
@@ -518,6 +518,95 @@ def extract_mcp_structured(body: Any) -> dict[str, Any]:
     raise CheckFailure(f"MCP result has no structured JSON content: {res!r}")
 
 
+def akvorado_raw_true_average(akv_data: dict[str, Any], expected_end_ts: int) -> float:
+    """Compute true average from a raw Akvorado graph/line response (handling N+1 boundary bucket)."""
+    times = akv_data.get("t") or []
+    pts = akv_data.get("points") or []
+    totals = akv_data.get("total") or []
+    avgs = akv_data.get("average") or []
+
+    parsed_ts: list[int] = []
+    for item in times:
+        if isinstance(item, (int, float)):
+            v = int(item)
+            if v > 100_000_000_000:
+                v //= 1000
+            parsed_ts.append(v)
+        elif isinstance(item, str):
+            s = item.strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            try:
+                from datetime import datetime
+                parsed_ts.append(int(datetime.fromisoformat(s).timestamp()))
+            except ValueError:
+                pass
+
+    has_extra = False
+    step = 0
+    if len(parsed_ts) >= 2 and parsed_ts[1] > parsed_ts[0]:
+        step = parsed_ts[1] - parsed_ts[0]
+        if parsed_ts[-1] >= expected_end_ts:
+            has_extra = True
+
+    if isinstance(totals, list) and totals and isinstance(totals[0], (int, float)) and step > 0 and len(parsed_ts) >= 2:
+        real_buckets = (len(parsed_ts) - 1) if has_extra else len(parsed_ts)
+        return float(totals[0]) / float(step * real_buckets)
+    if isinstance(pts, list) and pts and isinstance(pts[0], list) and pts[0]:
+        numeric_pts = [float(v) for v in pts[0] if isinstance(v, (int, float))]
+        if numeric_pts:
+            denom = (len(numeric_pts) - 1) if (has_extra and len(numeric_pts) > 1) else len(numeric_pts)
+            return sum(numeric_pts) / float(denom)
+    if isinstance(avgs, list) and avgs and isinstance(avgs[0], (int, float)):
+        return float(avgs[0])
+    raise CheckFailure(f"Missing average/points/total in Akvorado response: {json.dumps(akv_data)[:300]}")
+
+
+def extract_table_cell_bps(html_body: str, row_needle: str, col_idx: int, table_class: str | None = None) -> float:
+    parsed = parse_html_metrics(html_body)
+    for tbl in parsed.tables:
+        if table_class and table_class not in tbl["classes"]:
+            continue
+        for row in tbl["rows"]:
+            if len(row) > col_idx and row_needle.lower() in row[0].lower():
+                return parse_bitrate_to_bps(row[col_idx])
+    raise CheckFailure(f"Could not find row {row_needle!r} col {col_idx} (class={table_class!r})")
+
+
+def extract_global_row_bps(html_body: str, needle: str) -> float:
+    cleaned = strip_non_visible_html(html_body)
+    for m in re.finditer(r'<div\s+class="akv-global-row"[^>]*>(.*?)</div>\s*(?=<div\s+class="akv-global-row"|</div>)', cleaned, re.IGNORECASE | re.DOTALL):
+        block = visible_html_text(m.group(1))
+        if needle.lower() in block.lower():
+            return parse_bitrate_to_bps(block)
+    # Fallback: scan text lines around needle
+    vis = visible_html_text(html_body)
+    idx = vis.lower().find(needle.lower())
+    if idx != -1:
+        return parse_bitrate_to_bps(vis[idx : idx + 220])
+    raise CheckFailure(f"Could not find Top talkers row bitrate for {needle!r}")
+
+
+def extract_qos_cs0_bps(html_body: str) -> float:
+    vis = visible_html_text(html_body)
+    m = re.search(
+        r"Best Effort\s*[—–-]\s*CS0.*?\(([0-9]+(?:\.[0-9]+)?\s*[KMGTP]?bps)\)",
+        vis,
+        re.IGNORECASE,
+    )
+    if not m:
+        raise CheckFailure(f"QoS Best Effort — CS0 bitrate not found in visible HTML: {vis[:400]!r}")
+    return parse_bitrate_to_bps(m.group(1))
+
+
+def extract_ip_inv_outbound_bps(html_body: str) -> float:
+    vis = visible_html_text(html_body)
+    m = re.search(r"↑\s*([0-9]+(?:\.[0-9]+)?\s*[KMGTP]?bps)", vis, re.IGNORECASE)
+    if not m:
+        raise CheckFailure(f"IP Investigator outbound bitrate not found in visible HTML: {vis[:400]!r}")
+    return parse_bitrate_to_bps(m.group(1))
+
+
 def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     with open(args.manifest, encoding="utf-8") as fh:
         manifest = json.load(fh)
@@ -526,6 +615,37 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
 
     results: list[dict[str, Any]] = []
     traffic_report: list[dict[str, Any]] = []
+    page_accuracy: list[dict[str, Any]] = []
+    accuracy_failures: list[str] = []
+
+    def check_accuracy(label: str, actual: float, expected: float, unit: str = "bps") -> float:
+        diff = pct_diff(actual, expected)
+        ok = abs(diff) <= TOLERANCE_PCT
+        row = {
+            "page": label,
+            "expected": round(expected, 2),
+            "actual": round(actual, 2),
+            "diff_pct": round(diff, 2),
+            "unit": unit,
+            "ok": ok,
+        }
+        page_accuracy.append(row)
+        tag = "PASS" if ok else "FAIL"
+        if unit == "bps":
+            print(
+                f"{tag} Accuracy {label}: shown={actual/1e6:.2f} Mbps, expected={expected/1e6:.2f} Mbps, diff={diff:+.2f}% (limit ±{TOLERANCE_PCT}%)",
+                flush=True,
+            )
+        else:
+            print(
+                f"{tag} Accuracy {label}: shown={actual:,.0f}, expected={expected:,.0f}, diff={diff:+.2f}% (limit ±{TOLERANCE_PCT}%)",
+                flush=True,
+            )
+        if not ok:
+            accuracy_failures.append(
+                f"{label}: actual={actual:,.2f}, expected={expected:,.2f}, diff={diff:+.2f}% (limit ±{TOLERANCE_PCT}%)"
+            )
+        return diff
 
     def record(name: str, ok: bool, detail: str) -> None:
         tag = "PASS" if ok else "FAIL"
@@ -569,18 +689,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     )
     if code != 200 or not isinstance(akv_data, dict):
         record("A2 InIfName empty pre-check", False, f"HTTP {code}, body={raw[:300]}")
-    avg_list = akv_data.get("average")
-    if isinstance(avg_list, list) and avg_list:
-        akv_avg_bps = float(avg_list[0])
-    else:
-        pts = akv_data.get("points")
-        if isinstance(pts, list) and pts and isinstance(pts[0], list) and pts[0]:
-            numeric_pts = [float(v) for v in pts[0] if isinstance(v, (int, float))]
-            if not numeric_pts:
-                record("A2 InIfName empty pre-check", False, f"No numeric points in Akvorado response: {raw[:300]}")
-            akv_avg_bps = sum(numeric_pts) / len(numeric_pts)
-        else:
-            record("A2 InIfName empty pre-check", False, f"Missing average/points in Akvorado response: {raw[:300]}")
+    akv_avg_bps = akvorado_raw_true_average(akv_data, fixed_end)
 
     akv_bytes = akv_avg_bps * win_sec / 8.0
     expected_s2_leaving = float(manifest["switches"]["S2"]["leaving_l3_bytes"])
@@ -642,7 +751,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     record("A4 #1 All 8 pages open cleanly", True, f"All {len(a4_pages)} pages returned HTTP 200 with zero PHP errors/warnings in {log_path}")
 
     # -------------------------------------------------------------------------
-    # A4 #2: S1 totals equal traffic sent (within 2%)
+    # A4 #2: S1 totals equal traffic sent (within 0.5%)
     # -------------------------------------------------------------------------
     st_r, s1_rest, raw_s1 = http_json(
         f"{args.librenms_url}/api/v1/akvorado/traffic?device_id={s1['device_id']}&start={fixed_start}&end={fixed_end}",
@@ -653,15 +762,96 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     s1_avg_bps = float(s1_rest["data"]["line"]["avg"])
     s1_shown_bytes = s1_avg_bps * win_sec / 8.0
     s1_sent_bytes = float(manifest["switches"]["S1"]["all_l3_bytes"])
-    s1_diff = assert_within_pct(s1_shown_bytes, s1_sent_bytes, TOLERANCE_PCT, "A4 #2 S1 L3 total bytes")
+    s1_expected_10m_bps = s1_sent_bytes * 8.0 / float(win_sec)
+    s1_diff = check_accuracy("Device page (S1 10m fixed)", s1_avg_bps, s1_expected_10m_bps)
     s1_page_bps = extract_page_kpi_bps(page_bodies["Device page"], "Average")
-    assert_within_pct(s1_page_bps, s1_avg_bps, 0.5, "A4 #2 S1 page KPI vs REST avg")
+    assert_within_pct(s1_page_bps, s1_avg_bps, 0.2, "A4 #2 S1 page KPI vs REST avg")
     traffic_report.append({
         "switch": "S1 (ingress only)", "mode": "All records",
         "sent_bytes": int(s1_sent_bytes), "shown_bytes": int(round(s1_shown_bytes)),
         "diff_pct": round(s1_diff, 2), "avg_bps": round(s1_avg_bps, 1),
     })
-    record("A4 #2 S1 totals match sent", True, f"sent={s1_sent_bytes:,.0f} L3B, shown={s1_shown_bytes:,.0f} L3B ({s1_diff:+.2f}%)")
+
+    # -------------------------------------------------------------------------
+    # Item 12: Compare Exporters, Exporter Health, Top talkers, QoS, IP Investigator
+    #          and Double-counting check against exact sent traffic (within 0.5%)
+    # -------------------------------------------------------------------------
+    s1_expected_60m_l3_bps = s1_sent_bytes * 8.0 / 3600.0
+    s1_sent_l2_bytes = float(manifest["switches"]["S1"]["all_l2_bytes"])
+    s1_expected_60m_l2_bps = s1_sent_l2_bytes * 8.0 / 3600.0
+
+    # Exporters (/plugin/akvorado/exporters — points=5, 60m window)
+    exporters_s1_bps = extract_table_cell_bps(page_bodies["Exporters"], "s1-ingress.example.net", 6, "table")
+    check_accuracy("Exporters (S1 60m, 5 pts)", exporters_s1_bps, s1_expected_60m_l3_bps)
+
+    # Exporter Health (/plugin/akvorado/health + REST /api/v1/akvorado/exporters — points=60, 60m window)
+    health_s1_page_bps = extract_table_cell_bps(page_bodies["Exporter Health"], "s1-ingress.example.net", 4, "akv-hlth-table")
+    check_accuracy("Exporter Health page (S1 60m, 60 pts)", health_s1_page_bps, s1_expected_60m_l3_bps)
+    st_eh, eh_rest, raw_eh = http_json(
+        f"{args.librenms_url}/api/v1/akvorado/exporters",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    if st_eh != 200 or not isinstance(eh_rest, dict):
+        accuracy_failures.append(f"REST /exporters returned HTTP {st_eh}: {raw_eh[:200]}")
+    else:
+        eh_rows = [r for r in (eh_rest.get("data", {}).get("rows") or []) if r.get("hostname") == "s1-ingress.example.net"]
+        if not eh_rows or eh_rows[0].get("bitrate_bps") is None:
+            accuracy_failures.append("REST /exporters missing bitrate_bps for s1-ingress.example.net")
+        else:
+            check_accuracy("Exporter Health REST (S1 60m)", float(eh_rows[0]["bitrate_bps"]), s1_expected_60m_l3_bps)
+
+    # Top talkers (/plugin/akvorado/top-talkers + REST /api/v1/akvorado/top-talkers — points=60, 60m window)
+    tt_s1_page_bps = extract_global_row_bps(page_bodies["Top talkers"], "s1-ingress.example.net")
+    check_accuracy("Top talkers page — Exporter S1 (60m, 60 pts)", tt_s1_page_bps, s1_expected_60m_l3_bps)
+    st_tt, tt_rest, raw_tt = http_json(
+        f"{args.librenms_url}/api/v1/akvorado/top-talkers?period=60",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    if st_tt != 200 or not isinstance(tt_rest, dict):
+        accuracy_failures.append(f"REST /top-talkers returned HTTP {st_tt}: {raw_tt[:200]}")
+    else:
+        tt_exps = [r for r in (tt_rest.get("data", {}).get("exporters") or []) if r.get("label") == "192.0.2.11"]
+        tt_srcs = [r for r in (tt_rest.get("data", {}).get("rankings") or []) if r.get("label") == "198.51.100.11"]
+        if tt_exps:
+            check_accuracy("Top talkers REST — Exporter S1 (60m)", float(tt_exps[0]["value"]), s1_expected_60m_l3_bps)
+        else:
+            accuracy_failures.append("REST /top-talkers missing exporter 192.0.2.11")
+        if tt_srcs:
+            check_accuracy("Top talkers REST — SrcAddr 198.51.100.11 (60m)", float(tt_srcs[0]["value"]), s1_expected_60m_l3_bps)
+        else:
+            accuracy_failures.append("REST /top-talkers missing SrcAddr 198.51.100.11")
+
+    # QoS (/device/{s1}/akvorado?section=qos&period=60 — points=24, 60m window)
+    st_qos, body_qos, _ = admin_sess.get(f"/device/{s1['device_id']}/akvorado?section=qos&period=60")
+    if st_qos != 200:
+        accuracy_failures.append(f"QoS page returned HTTP {st_qos}")
+    else:
+        try:
+            qos_cs0_bps = extract_qos_cs0_bps(body_qos)
+            check_accuracy("QoS page — CS0 (S1 60m, 24 pts)", qos_cs0_bps, s1_expected_60m_l3_bps)
+        except CheckFailure as qerr:
+            print(f"FAIL Accuracy QoS page — CS0 (S1 60m, 24 pts): {qerr}", flush=True)
+            accuracy_failures.append(f"QoS page (S1 60m): {qerr}")
+
+    # IP Investigator (/plugin/akvorado/ip-investigator + REST /api/v1/akvorado/ip-investigation — points=60, 60m window)
+    ip_inv_out_page_bps = extract_ip_inv_outbound_bps(page_bodies["IP Investigator"])
+    check_accuracy("IP Investigator page — Outbound (60m, 60 pts)", ip_inv_out_page_bps, s1_expected_60m_l3_bps)
+    st_ipi, ipi_rest, raw_ipi = http_json(
+        f"{args.librenms_url}/api/v1/akvorado/ip-investigation?target=198.51.100.11&period=60",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    if st_ipi != 200 or not isinstance(ipi_rest, dict):
+        accuracy_failures.append(f"REST /ip-investigation returned HTTP {st_ipi}: {raw_ipi[:200]}")
+    else:
+        ipi_data = ipi_rest.get("data") or {}
+        check_accuracy("IP Investigator REST — Outbound (60m)", float(ipi_data.get("outboundAvg") or 0.0), s1_expected_60m_l3_bps)
+        obs_exps = [e for e in (ipi_data.get("observingExporters") or []) if e.get("ip") == "192.0.2.11"]
+        if obs_exps:
+            check_accuracy("IP Investigator REST — Observing exporter S1 (60m)", float(obs_exps[0]["value"]), s1_expected_60m_l3_bps)
+        else:
+            accuracy_failures.append("IP Investigator REST missing observing exporter 192.0.2.11")
+        dest_sum = sum(float(d.get("bps") or 0.0) for d in (ipi_data.get("destinations") or []))
+        check_accuracy("IP Investigator REST — Destinations sum (60m)", dest_sum, s1_expected_60m_l3_bps)
 
     # -------------------------------------------------------------------------
     # A4 #3: S2 with All records (~2x), Leaving only (1x), Entering only (1x)
@@ -684,9 +874,10 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
             raise CheckFailure(f"S2 REST ({mode_label}) HTTP {st_api}: {api_raw[:250]}")
         avg_bps = float(api_d["data"]["line"]["avg"])
         shown_bytes = avg_bps * win_sec / 8.0
-        diff = assert_within_pct(shown_bytes, expected_bytes, TOLERANCE_PCT, f"A4 #3 S2 ({mode_label})")
+        expected_bps = expected_bytes * 8.0 / float(win_sec)
+        diff = check_accuracy(f"S2 {mode_label} (10m fixed)", avg_bps, expected_bps)
         page_bps = extract_page_kpi_bps(body_p, "Average")
-        assert_within_pct(page_bps, avg_bps, 0.5, f"A4 #3 S2 ({mode_label}) page KPI vs REST")
+        assert_within_pct(page_bps, avg_bps, 0.2, f"A4 #3 S2 ({mode_label}) page KPI vs REST")
         traffic_report.append({
             "switch": "S2 (double records)", "mode": mode_label,
             "sent_bytes": int(s2_true_bytes), "shown_bytes": int(round(shown_bytes)),
@@ -706,7 +897,6 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
 
     # Restore S2 to All records
     set_record_mode(admin_sess, int(s2["device_id"]), "all")
-    record("A4 #3 S2 All (~2x) / Leaving (1x) / Entering (1x)", True, "S2 All=2x, Leaving=1x, Entering=1x all within ±2% of sent bytes")
 
     # -------------------------------------------------------------------------
     # A4 #4: Double-counting check recommends Leaving only for S2, clean for S1
@@ -717,6 +907,8 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     st_dc1, body_dc1, _ = admin_sess.get(f"/device/{s1['device_id']}/akvorado?section=diagnostics&check_double_counting=1")
     if st_dc1 != 200 or "double counting was not detected" not in visible_html_text(body_dc1).lower():
         record("A4 #4 Double-counting check S1", False, f"HTTP {st_dc1}; expected 'double counting was not detected'")
+    dc1_whole_all_bps = extract_table_cell_bps(body_dc1, "Whole switch", 2)
+    check_accuracy("Double-counting check (S1 Whole switch L2, 12 pts)", dc1_whole_all_bps, s1_expected_60m_l2_bps)
     record("A4 #4 Double-counting check", True, "S2 recommends 'Leaving only'; S1 reports 'double counting was not detected'")
 
     # -------------------------------------------------------------------------
@@ -742,12 +934,22 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     s3_out_bps = float(s3_rest["data"]["traffic_out"]["avg"])
     s3_shown_bytes = s3_out_bps * win_sec / 8.0
     s3_sent_bytes = float(manifest["switches"]["S3"]["all_l3_bytes"])
-    s3_diff = assert_within_pct(s3_shown_bytes, s3_sent_bytes, TOLERANCE_PCT, "A4 #5 S3 LAG Out L3 total")
+    s3_expected_10m_bps = s3_sent_bytes * 8.0 / float(win_sec)
+    s3_diff = check_accuracy("S3 LAG Out (10m fixed)", s3_out_bps, s3_expected_10m_bps)
     traffic_report.append({
         "switch": "S3 (LAG 0/4 + members)", "mode": "LAG members included",
         "sent_bytes": int(s3_sent_bytes), "shown_bytes": int(round(s3_shown_bytes)),
         "diff_pct": round(s3_diff, 2), "avg_bps": round(s3_out_bps, 1),
     })
+
+    # Fail now if any accuracy check exceeded ±0.5% (after printing all pages for comparison).
+    if accuracy_failures:
+        record(
+            "Accuracy (±0.5% across all pages)",
+            False,
+            f"{len(accuracy_failures)} page(s) outside ±{TOLERANCE_PCT}%: " + " | ".join(accuracy_failures),
+        )
+    record("A4 #2/#3/#12 All pages match sent traffic (±0.5%)", True, f"All {len(page_accuracy)} accuracy checks within ±{TOLERANCE_PCT}%")
 
     # Same test WITHOUT ports_stack rows: must show original names and NO guessed "LAG 4"
     docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "set-s3-stack", "0"])
@@ -985,7 +1187,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_path, log_offset), "A4 #2-#8")
     record("A4 #8 Restricted user isolation", True, "S1-only user cannot see S2 or S3 across web pages, REST API, or MCP")
 
-    return {"results": results, "traffic_report": traffic_report}
+    return {"results": results, "traffic_report": traffic_report, "page_accuracy": page_accuracy}
 
 
 def run_stopped_phase(args: argparse.Namespace) -> dict[str, Any]:
