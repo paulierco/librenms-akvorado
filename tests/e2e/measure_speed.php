@@ -41,15 +41,6 @@ if ($cacheMode === 'cold') {
     Cache::flush();
 }
 
-// Reset throttle buckets so repeated measurements never hit 429
-try {
-    $limiter = $app->make(Illuminate\Cache\RateLimiter::class);
-    if ($cacheMode === 'cold' && method_exists($limiter, 'clear')) {
-        // Cache::flush() already clears redis-backed rate limiters.
-    }
-} catch (Throwable) {
-}
-
 $dbQueries = 0;
 DB::listen(static function () use (&$dbQueries): void {
     $dbQueries++;
@@ -62,6 +53,35 @@ Event::listen(RequestSending::class, static function (RequestSending $event) use
         $akvoradoRequests++;
     }
 });
+
+/**
+ * Decode JSON-RPC MCP response, supporting both plain application/json and SSE data: frames.
+ *
+ * @return ?array<string,mixed>
+ */
+function parseMcpResponse(string $raw): ?array
+{
+    $trimmed = trim($raw);
+    if ($trimmed === '') {
+        return null;
+    }
+    if (str_starts_with($trimmed, 'event:') || str_starts_with($trimmed, 'data:')) {
+        foreach (preg_split('/\r?\n/', $trimmed) ?: [] as $line) {
+            if (str_starts_with($line, 'data:')) {
+                $payload = trim(substr($line, 5));
+                if ($payload !== '') {
+                    $decoded = json_decode($payload, true);
+                    if (is_array($decoded)) {
+                        return $decoded;
+                    }
+                }
+            }
+        }
+    }
+    $decoded = json_decode($trimmed, true);
+
+    return is_array($decoded) ? $decoded : null;
+}
 
 if ($mode === 'web') {
     $user = User::query()->where('username', $arg2)->firstOrFail();
@@ -78,6 +98,11 @@ if ($mode === 'web') {
     $status = $response->getStatusCode();
     $kernel->terminate($request, $response);
 
+    if ($status < 200 || $status >= 300) {
+        fwrite(STDERR, sprintf("Web speed measurement failed for %s: HTTP %d\n", $arg3, $status));
+        exit(1);
+    }
+
     echo json_encode([
         'status' => $status,
         'akvorado_requests' => $akvoradoRequests,
@@ -85,26 +110,49 @@ if ($mode === 'web') {
         'load_ms' => $elapsedMs,
         'bytes' => strlen((string) $response->getContent()),
     ], JSON_THROW_ON_ERROR)."\n";
-    exit($status >= 200 && $status < 300 ? 0 : 1);
+    exit(0);
 }
 
 if ($mode === 'mcp') {
     $token = $arg2;
-    $body = $arg3;
+    $rawBody = $arg3;
+    $decodedReq = json_decode($rawBody, true);
+    if (! is_array($decodedReq) || ! is_string($decodedReq['method'] ?? null) || $decodedReq['method'] === '') {
+        fwrite(STDERR, "Invalid MCP JSON-RPC request body passed to measure_speed.php\n");
+        exit(1);
+    }
+
+    $mcpMethod = (string) $decodedReq['method'];
+    $params = is_array($decodedReq['params'] ?? null) ? $decodedReq['params'] : [];
+    $meta = is_array($params['_meta'] ?? null) ? $params['_meta'] : [];
+    $meta['io.modelcontextprotocol/protocolVersion'] = '2026-07-28';
+    if (! array_key_exists('io.modelcontextprotocol/clientCapabilities', $meta)) {
+        $meta['io.modelcontextprotocol/clientCapabilities'] = (object) [];
+    }
+    $params['_meta'] = $meta;
+    $decodedReq['params'] = $params;
+    $body = json_encode($decodedReq, JSON_THROW_ON_ERROR);
+
+    $server = [
+        'HTTP_HOST' => '127.0.0.1:18000',
+        'HTTP_ORIGIN' => 'http://127.0.0.1:18000',
+        'HTTP_AUTHORIZATION' => 'Bearer '.$token,
+        'HTTP_ACCEPT' => 'application/json, text/event-stream',
+        'HTTP_MCP_PROTOCOL_VERSION' => '2026-07-28',
+        'HTTP_MCP_METHOD' => $mcpMethod,
+        'CONTENT_TYPE' => 'application/json',
+    ];
+    if ($mcpMethod === 'tools/call' && is_string($params['name'] ?? null) && $params['name'] !== '') {
+        $server['HTTP_MCP_NAME'] = $params['name'];
+    }
+
     $request = Request::create(
         '/api/v1/akvorado/mcp',
         'POST',
         [],
         [],
         [],
-        [
-            'HTTP_HOST' => '127.0.0.1:18000',
-            'HTTP_ORIGIN' => 'http://127.0.0.1:18000',
-            'HTTP_AUTHORIZATION' => 'Bearer '.$token,
-            'HTTP_ACCEPT' => 'application/json, text/event-stream',
-            'HTTP_MCP_PROTOCOL_VERSION' => '2026-07-28',
-            'CONTENT_TYPE' => 'application/json',
-        ],
+        $server,
         $body
     );
 
@@ -115,15 +163,35 @@ if ($mode === 'mcp') {
     $content = (string) $response->getContent();
     $kernel->terminate($request, $response);
 
+    $parsedResp = parseMcpResponse($content);
+    $hasError = $status < 200
+        || $status >= 300
+        || ! is_array($parsedResp)
+        || (array_key_exists('error', $parsedResp) && $parsedResp['error'] !== null)
+        || ! isset($parsedResp['result'])
+        || ! empty($parsedResp['result']['isError']);
+
+    if ($hasError) {
+        fwrite(
+            STDERR,
+            sprintf(
+                "MCP speed measurement failed (HTTP %d, method=%s): %s\n",
+                $status,
+                $mcpMethod,
+                substr($content, 0, 500)
+            )
+        );
+        exit(1);
+    }
+
     echo json_encode([
         'status' => $status,
         'akvorado_requests' => $akvoradoRequests,
         'db_queries' => $dbQueries,
         'load_ms' => $elapsedMs,
         'bytes' => strlen($content),
-        'preview' => substr($content, 0, 240),
     ], JSON_THROW_ON_ERROR)."\n";
-    exit($status >= 200 && $status < 300 ? 0 : 1);
+    exit(0);
 }
 
 fwrite(STDERR, "Usage: measure_speed.php {web|mcp} ...\n");

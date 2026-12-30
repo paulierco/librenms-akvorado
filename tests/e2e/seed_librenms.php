@@ -184,6 +184,7 @@ try {
                 $dev->os = $os;
                 $dev->type = 'network';
                 $dev->status = 1;
+                $dev->status_reason = '';
                 $dev->disabled = 0;
                 $dev->ignore = 0;
                 $dev->location_id = $location->id;
@@ -202,7 +203,8 @@ try {
             ];
 
             // S2: double records (80 Mbps real = 3x 20 Mbps standalone + LAG 0/4 with 2x 10 Mbps members)
-            $s2 = $createDevice('s2-double.example.net', '192.0.2.12', 'aos8', 's2-double.example.net');
+            // LibreNMS uses os='aos7' for Alcatel-Lucent OmniSwitch AOS 7 and AOS 8.
+            $s2 = $createDevice('s2-double.example.net', '192.0.2.12', 'aos7', 's2-double.example.net');
             $s2Ports = [
                 '1/1/1' => createOrUpdatePort($s2, ['ifIndex' => 201, 'ifName' => '1/1/1', 'ifDescr' => 'S2 Access 1', 'ifType' => 'ethernetCsmacd', 'ifSpeed' => 10_000_000_000, 'inBps' => 0.0, 'outBps' => 20_000_000.0]),
                 '1/1/2' => createOrUpdatePort($s2, ['ifIndex' => 202, 'ifName' => '1/1/2', 'ifDescr' => 'S2 Access 2', 'ifType' => 'ethernetCsmacd', 'ifSpeed' => 10_000_000_000, 'inBps' => 0.0, 'outBps' => 20_000_000.0]),
@@ -217,7 +219,9 @@ try {
                 $row = new PortStack();
                 $row->device_id = $s2->device_id;
                 $row->high_port_id = $s2Ports[$mName]->port_id; // member
+                $row->high_ifIndex = $s2Ports[$mName]->ifIndex;
                 $row->low_port_id = $s2Ports['0/4']->port_id;    // LAG
+                $row->low_ifIndex = $s2Ports['0/4']->ifIndex;
                 $row->ifStackStatus = 'active';
                 $row->save();
             }
@@ -235,7 +239,9 @@ try {
                 $row = new PortStack();
                 $row->device_id = $s3->device_id;
                 $row->high_port_id = $s3Ports[$mName]->port_id; // member
+                $row->high_ifIndex = $s3Ports[$mName]->ifIndex;
                 $row->low_port_id = $s3Ports['0/4']->port_id;    // LAG
+                $row->low_ifIndex = $s3Ports['0/4']->ifIndex;
                 $row->ifStackStatus = 'active';
                 $row->save();
             }
@@ -382,7 +388,9 @@ try {
                     $row = new PortStack();
                     $row->device_id = $s3->device_id;
                     $row->high_port_id = $m->port_id; // member
+                    $row->high_ifIndex = $m->ifIndex;
                     $row->low_port_id = $lag->port_id; // LAG
+                    $row->low_ifIndex = $lag->ifIndex;
                     $row->ifStackStatus = 'active';
                     $row->save();
                 }
@@ -395,6 +403,21 @@ try {
         case 'flush-cache': {
             Cache::flush();
             echo json_encode(['ok' => true], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'write-log-probe': {
+            $marker = (string) ($argv[2] ?? '');
+            if ($marker === '') {
+                throw new InvalidArgumentException('Usage: write-log-probe <marker>');
+            }
+            Illuminate\Support\Facades\Log::info($marker);
+            echo json_encode([
+                'ok' => true,
+                'marker' => $marker,
+                'channel' => config('logging.default'),
+                'path' => config('logging.channels.single.path'),
+            ], JSON_THROW_ON_ERROR)."\n";
             break;
         }
 
@@ -418,6 +441,7 @@ try {
                     $dev->os = 'generic';
                     $dev->type = 'network';
                     $dev->status = 1;
+                    $dev->status_reason = '';
                     $dev->disabled = 0;
                     $dev->ignore = 0;
                     $dev->location_id = $locId;

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import html as html_lib
+from html.parser import HTMLParser
 import http.cookiejar
 import json
 import os
@@ -25,15 +26,14 @@ from typing import Any
 
 
 TOLERANCE_PCT = 2.0
+ZERO_METRIC_RE = re.compile(
+    r"(?<![0-9.])0(?:\.0+)?\s*(?:[KMGTP]?bps|pps|fps|B|KB|MB|GB|TB)\b",
+    re.IGNORECASE,
+)
 
 
 class CheckFailure(AssertionError):
     pass
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 class LibreNmsHttpSession:
@@ -182,6 +182,142 @@ def _try_parse_json(txt: str) -> Any:
         return None
 
 
+def strip_non_visible_html(html_body: str) -> str:
+    """Remove HTML comments, <script>...</script>, and <style>...</style> blocks."""
+    cleaned = re.sub(r"<!--.*?-->", " ", html_body, flags=re.DOTALL)
+    cleaned = re.sub(r"<script\b[^>]*>.*?</script>", " ", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<style\b[^>]*>.*?</style>", " ", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    return cleaned
+
+
+def visible_html_text(html_body: str) -> str:
+    cleaned = strip_non_visible_html(html_body)
+    text = re.sub(r"<[^>]+>", " ", cleaned)
+    text = html_lib.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+class _MetricAndTableParser(HTMLParser):
+    """Extract KPI card text and table tbody rows from cleaned HTML."""
+
+    KPI_CLASSES = ("akv-stat-value", "akv-stat-val", "akv-ov-kpi-val", "akv-inv-kpi-val")
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.kpi_values: list[tuple[str, str]] = []
+        self.tables: list[dict[str, Any]] = []
+        self._kpi_stack: list[tuple[str, int, list[str]]] = []
+        self._depth = 0
+        self._table_stack: list[dict[str, Any]] = []
+        self._in_tbody = False
+        self._current_row: list[str] | None = None
+        self._current_cell: list[str] | None = None
+        self._cell_depth = 0
+        self._section_stack: list[tuple[str, int, list[str]]] = []
+        self.sections: dict[str, list[str]] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._depth += 1
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(attr_map.get("class", "").split())
+
+        for kcls in self.KPI_CLASSES:
+            if kcls in classes:
+                self._kpi_stack.append((kcls, self._depth, []))
+                break
+
+        sec_attr = attr_map.get("data-akv-section", "").strip()
+        if sec_attr:
+            self._section_stack.append((sec_attr, self._depth, []))
+
+        if tag == "table":
+            tbl = {"classes": classes, "rows": []}
+            self._table_stack.append(tbl)
+            self.tables.append(tbl)
+        elif tag == "tbody" and self._table_stack:
+            self._in_tbody = True
+        elif tag == "tr" and self._table_stack and self._in_tbody:
+            self._current_row = []
+        elif tag == "td" and self._current_row is not None and self._current_cell is None:
+            self._current_cell = []
+            self._cell_depth = self._depth
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._kpi_stack and self._kpi_stack[-1][1] == self._depth:
+            kcls, _, parts = self._kpi_stack.pop()
+            text = re.sub(r"\s+", " ", "".join(parts)).strip()
+            self.kpi_values.append((kcls, text))
+
+        if self._section_stack and self._section_stack[-1][1] == self._depth:
+            sec_attr, _, parts = self._section_stack.pop()
+            text = re.sub(r"\s+", " ", "".join(parts)).strip()
+            self.sections.setdefault(sec_attr, []).append(text)
+
+        if tag == "td" and self._current_cell is not None and self._depth == self._cell_depth:
+            assert self._current_row is not None
+            self._current_row.append(re.sub(r"\s+", " ", "".join(self._current_cell)).strip())
+            self._current_cell = None
+        elif tag == "tr" and self._current_row is not None:
+            if self._table_stack and self._current_row:
+                self._table_stack[-1]["rows"].append(self._current_row)
+            self._current_row = None
+        elif tag == "tbody":
+            self._in_tbody = False
+        elif tag == "table" and self._table_stack:
+            self._table_stack.pop()
+
+        self._depth = max(0, self._depth - 1)
+
+    def handle_data(self, data: str) -> None:
+        for entry in self._kpi_stack:
+            entry[2].append(data)
+        for entry in self._section_stack:
+            entry[2].append(data)
+        if self._current_cell is not None:
+            self._current_cell.append(data)
+
+
+def parse_html_metrics(html_body: str) -> _MetricAndTableParser:
+    parser = _MetricAndTableParser()
+    parser.feed(strip_non_visible_html(html_body))
+    parser.close()
+    return parser
+
+
+def assert_no_fake_zero_metrics(label: str, html_body: str) -> None:
+    parsed = parse_html_metrics(html_body)
+
+    for kcls, text in parsed.kpi_values:
+        if ZERO_METRIC_RE.search(text):
+            raise CheckFailure(
+                f"A4 #9 {label} showed fake zero KPI {text!r} inside .{kcls} with Akvorado stopped"
+            )
+
+    if label == "Exporter Health":
+        hlth_tables = [t for t in parsed.tables if "akv-hlth-table" in t["classes"]]
+        if not hlth_tables or not hlth_tables[0]["rows"]:
+            raise CheckFailure("A4 #9 Exporter Health table (.akv-hlth-table) had no rows to inspect")
+        for row in hlth_tables[0]["rows"]:
+            if len(row) >= 5:
+                bitrate_cell = row[4]
+                if ZERO_METRIC_RE.search(bitrate_cell):
+                    raise CheckFailure(
+                        f"A4 #9 Exporter Health showed fake zero bitrate {bitrate_cell!r} for row {row[0]!r} with Akvorado stopped"
+                    )
+
+    if label == "Exporters":
+        exp_tables = [t for t in parsed.tables if "table" in t["classes"] and t["rows"]]
+        if not exp_tables:
+            raise CheckFailure("A4 #9 Exporters table had no rows to inspect")
+        for row in exp_tables[0]["rows"]:
+            if len(row) >= 7:
+                bitrate_cell = row[6]
+                if ZERO_METRIC_RE.search(bitrate_cell):
+                    raise CheckFailure(
+                        f"A4 #9 Exporters showed fake zero bitrate {bitrate_cell!r} for row {row[0]!r} with Akvorado stopped"
+                    )
+
+
 def parse_bitrate_to_bps(text: str) -> float:
     m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGTP]?bps)", text, re.IGNORECASE)
     if not m:
@@ -200,18 +336,17 @@ def parse_bitrate_to_bps(text: str) -> float:
 
 
 def extract_page_kpi_bps(html_body: str, label: str) -> float:
-    # Matches stat cards like <div class="akv-stat-label">Average ...</div><div class="akv-stat-val">123.45 Mbps</div>
+    cleaned = strip_non_visible_html(html_body)
     pat = re.compile(
         rf"{re.escape(label)}[^<]*</[^>]+>\s*<[^>]+>\s*([0-9]+(?:\.[0-9]+)?\s*[KMGTP]?bps)",
         re.IGNORECASE | re.DOTALL,
     )
-    m = pat.search(html_body)
+    m = pat.search(cleaned)
     if not m:
-        # Fallback: locate label then next bitrate value within 300 chars
-        idx = html_body.lower().find(label.lower())
+        idx = cleaned.lower().find(label.lower())
         if idx == -1:
             raise CheckFailure(f"KPI label {label!r} not found in HTML")
-        snippet = html_body[idx : idx + 400]
+        snippet = cleaned[idx : idx + 400]
         return parse_bitrate_to_bps(snippet)
     return parse_bitrate_to_bps(m.group(1))
 
@@ -242,17 +377,62 @@ def docker_exec(compose_file: str, project: str, service: str, cmd: list[str], u
     return proc.stdout
 
 
-def read_librenms_log_size(compose_file: str, project: str) -> int:
-    out = docker_exec(compose_file, project, "librenms", ["sh", "-c", "wc -c < /data/logs/librenms.log 2>/dev/null || echo 0"])
-    return int(out.strip() or "0")
-
-
-def read_librenms_log_since(compose_file: str, project: str, offset: int) -> str:
-    out = docker_exec(
-        compose_file, project, "librenms",
-        ["sh", "-c", f"tail -c +{offset + 1} /data/logs/librenms.log 2>/dev/null || true"],
+def verify_librenms_log_active(compose_file: str, project: str) -> str:
+    """Write a probe through LibreNMS's logger and confirm it appears in the log file we inspect."""
+    marker = f"akvorado-e2e-log-probe-{int(time.time())}-{os.getpid()}"
+    probe_raw = docker_exec(
+        compose_file,
+        project,
+        "librenms",
+        ["php", "/src/e2e/seed_librenms.php", "write-log-probe", marker],
     )
-    return out
+    probe_info = _try_parse_json(probe_raw)
+    if not isinstance(probe_info, dict) or probe_info.get("ok") is not True:
+        raise CheckFailure(f"write-log-probe failed: {probe_raw[:300]}")
+
+    candidates: list[str] = []
+    configured_path = probe_info.get("path")
+    if isinstance(configured_path, str) and configured_path.strip():
+        candidates.append(configured_path.strip())
+    for fallback in ("/data/logs/librenms.log", "/opt/librenms/logs/librenms.log"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+
+    for candidate in candidates:
+        check_proc = subprocess.run(
+            [
+                "docker", "compose", "-f", compose_file, "-p", project,
+                "exec", "-T", "--user", "librenms", "librenms",
+                "sh", "-c", f'test -f "$1" && tail -c 65536 "$1"', "--", candidate,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if check_proc.returncode == 0 and marker in check_proc.stdout:
+            return candidate
+
+    raise CheckFailure(
+        f"LibreNMS log probe {marker!r} did not appear in any checked log file: {candidates!r}"
+    )
+
+
+def read_librenms_log_size(compose_file: str, project: str, log_path: str) -> int:
+    out = docker_exec(
+        compose_file,
+        project,
+        "librenms",
+        ["sh", "-c", 'test -f "$1" && wc -c < "$1"', "--", log_path],
+    )
+    return int(out.strip())
+
+
+def read_librenms_log_since(compose_file: str, project: str, log_path: str, offset: int) -> str:
+    return docker_exec(
+        compose_file,
+        project,
+        "librenms",
+        ["sh", "-c", 'test -f "$1" && tail -c +"$2" "$1"', "--", log_path, str(offset + 1)],
+    )
 
 
 def assert_no_php_errors(log_chunk: str, context: str) -> None:
@@ -268,6 +448,19 @@ def assert_no_php_errors(log_chunk: str, context: str) -> None:
         raise CheckFailure(f"PHP errors/warnings found in librenms.log during {context}:\n{sample}")
 
 
+def set_record_mode(admin_sess: LibreNmsHttpSession, device_id: int, mode: str) -> None:
+    st_m, body_m, _ = admin_sess.post_form(
+        "/plugin/akvorado/exporter-record-mode",
+        {"device_id": str(device_id), "record_mode": mode},
+        accept_json=True,
+    )
+    parsed = _try_parse_json(body_m)
+    if st_m != 200 or not isinstance(parsed, dict) or parsed.get("ok") is not True:
+        raise CheckFailure(
+            f"POST /plugin/akvorado/exporter-record-mode (record_mode={mode}) failed: HTTP {st_m}, body={body_m[:300]}"
+        )
+
+
 def mcp_call(
     base_url: str,
     token: str,
@@ -276,26 +469,43 @@ def mcp_call(
     protocol_version: str = "2026-07-28",
     req_id: int = 1,
 ) -> tuple[int, Any, str]:
+    req_params: dict[str, Any] = dict(params) if params is not None else {}
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": protocol_version,
+        "Origin": base_url.rstrip("/"),
+    }
+    if protocol_version == "2026-07-28":
+        meta = dict(req_params.get("_meta") or {})
+        meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"
+        meta.setdefault("io.modelcontextprotocol/clientCapabilities", {})
+        req_params["_meta"] = meta
+        headers["Mcp-Method"] = method
+        if method == "tools/call" and isinstance(req_params.get("name"), str):
+            headers["Mcp-Name"] = req_params["name"]
+
     payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
-    if params is not None:
-        payload["params"] = params
+    if params is not None or req_params:
+        payload["params"] = req_params
     return http_json(
         base_url.rstrip("/") + "/api/v1/akvorado/mcp",
         method="POST",
         body_obj=payload,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": protocol_version,
-            "Origin": base_url.rstrip("/"),
-        },
+        headers=headers,
     )
 
 
 def extract_mcp_structured(body: Any) -> dict[str, Any]:
-    if not isinstance(body, dict) or "result" not in body:
-        raise CheckFailure(f"Invalid MCP JSON-RPC response: {body!r}")
+    if not isinstance(body, dict):
+        raise CheckFailure(f"Invalid MCP JSON-RPC response (non-object): {body!r}")
+    if "error" in body and body["error"] is not None:
+        raise CheckFailure(f"MCP JSON-RPC returned error: {body['error']!r}")
+    if "result" not in body or not isinstance(body["result"], dict):
+        raise CheckFailure(f"Invalid MCP JSON-RPC response (missing result): {body!r}")
     res = body["result"]
+    if res.get("isError"):
+        raise CheckFailure(f"MCP tool returned isError=true: {res!r}")
     if isinstance(res.get("structuredContent"), dict):
         return res["structuredContent"]
     content = res.get("content", [])
@@ -322,6 +532,10 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         results.append({"name": name, "ok": ok, "detail": detail})
         if not ok:
             raise CheckFailure(f"{name}: {detail}")
+
+    # Verify the LibreNMS log file exists and actually receives Laravel log lines before checking it
+    log_path = verify_librenms_log_active(args.compose_file, args.project)
+    record("Log file verification", True, f"Verified active LibreNMS log at {log_path}")
 
     fixed_start = int(manifest["fixed_start_ts"])
     fixed_end = int(manifest["fixed_end_ts"])
@@ -352,9 +566,21 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
             "points": 60,
         },
     )
-    if code != 200 or not isinstance(akv_data, dict) or not akv_data.get("average"):
+    if code != 200 or not isinstance(akv_data, dict):
         record("A2 InIfName empty pre-check", False, f"HTTP {code}, body={raw[:300]}")
-    akv_avg_bps = float(akv_data["average"][0])
+    avg_list = akv_data.get("average")
+    if isinstance(avg_list, list) and avg_list:
+        akv_avg_bps = float(avg_list[0])
+    else:
+        pts = akv_data.get("points")
+        if isinstance(pts, list) and pts and isinstance(pts[0], list) and pts[0]:
+            numeric_pts = [float(v) for v in pts[0] if isinstance(v, (int, float))]
+            if not numeric_pts:
+                record("A2 InIfName empty pre-check", False, f"No numeric points in Akvorado response: {raw[:300]}")
+            akv_avg_bps = sum(numeric_pts) / len(numeric_pts)
+        else:
+            record("A2 InIfName empty pre-check", False, f"Missing average/points in Akvorado response: {raw[:300]}")
+
     akv_bytes = akv_avg_bps * win_sec / 8.0
     expected_s2_leaving = float(manifest["switches"]["S2"]["leaving_l3_bytes"])
     diff_pre = assert_within_pct(akv_bytes, expected_s2_leaving, TOLERANCE_PCT, "A2 Akvorado InIfName='' leaving total")
@@ -379,27 +605,40 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     # -------------------------------------------------------------------------
     # A4 #1: All 8 pages open HTTP 200 with zero PHP errors/warnings in logs
     # -------------------------------------------------------------------------
-    log_offset = read_librenms_log_size(args.compose_file, args.project)
+    log_offset = read_librenms_log_size(args.compose_file, args.project, log_path)
     a4_pages = [
-        ("Device page", f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}", "s1-ingress.example.net"),
-        ("Top talkers", "/plugin/akvorado/top-talkers", "Top Talkers"),
-        ("Conversations (device)", f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}&tab=conversations", "198.51.100.11"),
-        ("Exporter Health", "/plugin/akvorado/health", "Exporter Health"),
-        ("Exporters", "/plugin/akvorado/exporters", "s1-ingress.example.net"),
-        ("Site Overview", "/plugin/akvorado/overview", "E2E Lab"),
-        ("IP Investigator", f"/plugin/akvorado/ip-investigator?q=198.51.100.11&start={fixed_start}&end={fixed_end}", "198.51.100.11"),
-        ("Flow diagnostics", f"/device/{s1['device_id']}/akvorado?section=diagnostics", "Flow diagnostics"),
+        ("Device page", f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}", ["s1-ingress.example.net"]),
+        ("Top talkers", "/plugin/akvorado/top-talkers", ["Top Talkers"]),
+        ("Conversations (device)", f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}&section=flows", ["Top conversations", "Conversation explorer", "198.51.100.11"]),
+        ("Exporter Health", "/plugin/akvorado/health", ["Exporter Health"]),
+        ("Exporters", "/plugin/akvorado/exporters", ["s1-ingress.example.net"]),
+        ("Site Overview", "/plugin/akvorado/overview", ["E2E Lab"]),
+        ("IP Investigator", "/plugin/akvorado/ip-investigator?target=198.51.100.11&period=60", ["198.51.100.11", "Est. traffic volume"]),
+        ("Flow diagnostics", f"/device/{s1['device_id']}/akvorado?section=diagnostics", ["Flow diagnostics"]),
     ]
     page_bodies: dict[str, str] = {}
-    for label, path, marker in a4_pages:
-        st, body, elapsed = admin_sess.get(path)
+    for label, path, markers in a4_pages:
+        st, body, _ = admin_sess.get(path)
         if st != 200:
             record(f"A4 #1 {label}", False, f"GET {path} returned HTTP {st}")
-        if marker.lower() not in body.lower():
-            record(f"A4 #1 {label}", False, f"GET {path} missing marker {marker!r}")
+        vis = visible_html_text(body)
+        for marker in markers:
+            if marker.lower() not in vis.lower():
+                record(f"A4 #1 {label}", False, f"GET {path} missing visible marker {marker!r}")
         page_bodies[label] = body
-    assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_offset), "A4 #1 pages")
-    record("A4 #1 All 8 pages open cleanly", True, f"All {len(a4_pages)} pages returned HTTP 200 with zero PHP errors/warnings in librenms.log")
+
+    # Verify Conversations URL really activates section=flows (not ignored like tab=conversations)
+    if 'data-akv-initial-section="traffic"' not in page_bodies["Device page"]:
+        record("A4 #1 Device page default section", False, 'Expected data-akv-initial-section="traffic" on default Device page')
+    if 'data-akv-initial-section="flows"' not in page_bodies["Conversations (device)"]:
+        record("A4 #1 Conversations section=flows", False, 'Expected data-akv-initial-section="flows" on Conversations URL')
+    conv_parsed = parse_html_metrics(page_bodies["Conversations (device)"])
+    flows_text = " ".join(conv_parsed.sections.get("flows", []))
+    if "Top conversations" not in flows_text or "198.51.100.11" not in flows_text or "203.0.113.11" not in flows_text:
+        record("A4 #1 Conversations content", False, f"Conversations data-akv-section='flows' missing expected flow rows: {flows_text[:250]}")
+
+    assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_path, log_offset), "A4 #1 pages")
+    record("A4 #1 All 8 pages open cleanly", True, f"All {len(a4_pages)} pages returned HTTP 200 with zero PHP errors/warnings in {log_path}")
 
     # -------------------------------------------------------------------------
     # A4 #2: S1 totals equal traffic sent (within 2%)
@@ -434,8 +673,8 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         st_p, body_p, _ = admin_sess.get(f"/device/{s2['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
         if st_p != 200:
             raise CheckFailure(f"S2 page ({mode_label}) HTTP {st_p}")
-        if expected_badge and expected_badge not in body_p:
-            raise CheckFailure(f"S2 page ({mode_label}) missing badge {expected_badge!r}")
+        if expected_badge and expected_badge not in visible_html_text(body_p):
+            raise CheckFailure(f"S2 page ({mode_label}) missing visible badge {expected_badge!r}")
         st_api, api_d, api_raw = http_json(
             f"{args.librenms_url}/api/v1/akvorado/traffic?device_id={s2['device_id']}&start={fixed_start}&end={fixed_end}",
             headers={"Authorization": f"Bearer {admin_token}"},
@@ -456,36 +695,26 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     # All records (should be ~2x real traffic)
     measure_s2("All records", s2_all_expected, None)
 
-    # Switch to Leaving only via real HTTP POST
-    st_m, _, _ = admin_sess.post_form(
-        "/plugin/akvorado/exporter-record-mode",
-        {"device_id": str(s2["device_id"]), "mode": "leaving"},
-    )
-    if st_m not in (200, 302):
-        record("A4 #3 S2 Leaving only", False, f"POST exporter-record-mode(leaving) returned HTTP {st_m}")
+    # Switch to Leaving only via real HTTP POST with record_mode + JSON verification
+    set_record_mode(admin_sess, int(s2["device_id"]), "leaving")
     measure_s2("Leaving only", s2_true_bytes, "Counting traffic leaving the switch")
 
-    # Switch to Entering only via real HTTP POST
-    st_m2, _, _ = admin_sess.post_form(
-        "/plugin/akvorado/exporter-record-mode",
-        {"device_id": str(s2["device_id"]), "mode": "entering"},
-    )
-    if st_m2 not in (200, 302):
-        record("A4 #3 S2 Entering only", False, f"POST exporter-record-mode(entering) returned HTTP {st_m2}")
+    # Switch to Entering only via real HTTP POST with record_mode + JSON verification
+    set_record_mode(admin_sess, int(s2["device_id"]), "entering")
     measure_s2("Entering only", s2_entering_expected, "Counting traffic entering the switch")
 
-    # Restore S2 to Leaving only (recommended) or All records
-    admin_sess.post_form("/plugin/akvorado/exporter-record-mode", {"device_id": str(s2["device_id"]), "mode": "all"})
+    # Restore S2 to All records
+    set_record_mode(admin_sess, int(s2["device_id"]), "all")
     record("A4 #3 S2 All (~2x) / Leaving (1x) / Entering (1x)", True, "S2 All=2x, Leaving=1x, Entering=1x all within ±2% of sent bytes")
 
     # -------------------------------------------------------------------------
     # A4 #4: Double-counting check recommends Leaving only for S2, clean for S1
     # -------------------------------------------------------------------------
     st_dc2, body_dc2, _ = admin_sess.get(f"/device/{s2['device_id']}/akvorado?section=diagnostics&check_double_counting=1")
-    if st_dc2 != 200 or "Recommend: Leaving only" not in body_dc2:
+    if st_dc2 != 200 or "Recommend: Leaving only" not in visible_html_text(body_dc2):
         record("A4 #4 Double-counting check S2", False, f"HTTP {st_dc2}; expected 'Recommend: Leaving only'")
     st_dc1, body_dc1, _ = admin_sess.get(f"/device/{s1['device_id']}/akvorado?section=diagnostics&check_double_counting=1")
-    if st_dc1 != 200 or "double counting was not detected" not in body_dc1.lower():
+    if st_dc1 != 200 or "double counting was not detected" not in visible_html_text(body_dc1).lower():
         record("A4 #4 Double-counting check S1", False, f"HTTP {st_dc1}; expected 'double counting was not detected'")
     record("A4 #4 Double-counting check", True, "S2 recommends 'Leaving only'; S1 reports 'double counting was not detected'")
 
@@ -494,12 +723,13 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     # -------------------------------------------------------------------------
     s3_lag_pid = s3["ports"]["0/4"]
     st_s3, body_s3, _ = admin_sess.get(f"/device/{s3['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
-    if st_s3 != 200 or "LAG 4" not in body_s3:
+    if st_s3 != 200 or "LAG 4" not in visible_html_text(body_s3):
         record("A4 #5 S3 LAG display", False, f"HTTP {st_s3}; expected 'LAG 4' on S3 device page")
     st_s3p, body_s3p, _ = admin_sess.get(
         f"/device/{s3['device_id']}/akvorado?port={s3_lag_pid}&lag_members=1&start={fixed_start}&end={fixed_end}"
     )
-    if st_s3p != 200 or "1/1/23" not in body_s3p or "2/1/23" not in body_s3p:
+    vis_s3p = visible_html_text(body_s3p)
+    if st_s3p != 200 or "1/1/23" not in vis_s3p or "2/1/23" not in vis_s3p:
         record("A4 #5 S3 LAG members", False, f"HTTP {st_s3p}; expected 1/1/23 and 2/1/23 members on S3 LAG page")
 
     st_s3r, s3_rest, raw_s3 = http_json(
@@ -522,14 +752,15 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "set-s3-stack", "0"])
     try:
         st_s3_no, body_s3_no, _ = admin_sess.get(f"/device/{s3['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
-        if st_s3_no != 200 or "LAG 4" in body_s3_no:
+        vis_s3_no = visible_html_text(body_s3_no)
+        if st_s3_no != 200 or "LAG 4" in vis_s3_no:
             record("A4 #5 S3 without ports_stack", False, f"HTTP {st_s3_no}; guessed 'LAG 4' appeared without ports_stack")
-        if "1/1/23" not in body_s3_no or "2/1/23" not in body_s3_no:
+        if "1/1/23" not in vis_s3_no or "2/1/23" not in vis_s3_no:
             record("A4 #5 S3 without ports_stack", False, "Original port names 1/1/23 / 2/1/23 missing without ports_stack")
         st_s3p_no, body_s3p_no, _ = admin_sess.get(
             f"/device/{s3['device_id']}/akvorado?port={s3_lag_pid}&start={fixed_start}&end={fixed_end}"
         )
-        if st_s3p_no != 200 or "No LAG-member mapping is available" not in body_s3p_no:
+        if st_s3p_no != 200 or "No LAG-member mapping is available" not in visible_html_text(body_s3p_no):
             record("A4 #5 S3 LAG port without ports_stack", False, "Expected unknown LAG notice when ports_stack removed")
     finally:
         docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "set-s3-stack", "1"])
@@ -544,10 +775,11 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         {"protocol": "TCP", "port": "8443", "name": "E2E-Custom-App"},
         accept_json=True,
     )
-    if st_add != 200:
+    add_json = _try_parse_json(body_add)
+    if st_add != 200 or not isinstance(add_json, dict) or add_json.get("ok") is not True:
         record("A4 #6 Add port name", False, f"HTTP {st_add}: {body_add[:250]}")
     _, pg_after_add, _ = admin_sess.get(f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
-    if "E2E-Custom-App" not in pg_after_add:
+    if "E2E-Custom-App" not in visible_html_text(pg_after_add):
         record("A4 #6 Add port name", False, "E2E-Custom-App did not appear immediately on S1 device page")
 
     st_ren, body_ren, _ = admin_sess.post_form(
@@ -561,10 +793,12 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         },
         accept_json=True,
     )
-    if st_ren != 200:
+    ren_json = _try_parse_json(body_ren)
+    if st_ren != 200 or not isinstance(ren_json, dict) or ren_json.get("ok") is not True:
         record("A4 #6 Rename port name", False, f"HTTP {st_ren}: {body_ren[:250]}")
     _, pg_after_ren, _ = admin_sess.get(f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
-    if "E2E-Renamed-App" not in pg_after_ren or "E2E-Custom-App" in pg_after_ren:
+    vis_after_ren = visible_html_text(pg_after_ren)
+    if "E2E-Renamed-App" not in vis_after_ren or "E2E-Custom-App" in vis_after_ren:
         record("A4 #6 Rename port name", False, "E2E-Renamed-App not reflected immediately on S1 device page")
 
     st_del, body_del, _ = admin_sess.post_form(
@@ -577,17 +811,18 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         },
         accept_json=True,
     )
-    if st_del != 200:
+    del_json = _try_parse_json(body_del)
+    if st_del != 200 or not isinstance(del_json, dict) or del_json.get("ok") is not True:
         record("A4 #6 Remove port name", False, f"HTTP {st_del}: {body_del[:250]}")
     _, pg_after_del, _ = admin_sess.get(f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
-    if "E2E-Renamed-App" in pg_after_del:
+    if "E2E-Renamed-App" in visible_html_text(pg_after_del):
         record("A4 #6 Remove port name", False, "E2E-Renamed-App still shown after deletion")
     record("A4 #6 Custom port name add/rename/remove", True, "Add, rename, and remove reflected immediately on cached pages")
 
     # -------------------------------------------------------------------------
     # A4 #7: REST and MCP return the same numbers as the pages
     # -------------------------------------------------------------------------
-    # Confirm MCP is 404 by default (mcp_enabled=false)
+    # Confirm MCP returns 404 by default (mcp_enabled=false)
     st_off, _, _ = mcp_call(args.librenms_url, admin_token, "tools/list", {})
     if st_off != 404:
         record("A4 #7 MCP disabled by default", False, f"Expected HTTP 404 with mcp_enabled=false, got {st_off}")
@@ -627,9 +862,9 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     if st_mt != 200:
         record("A4 #7 MCP get_traffic", False, f"HTTP {st_mt}: {raw_mt[:300]}")
     mcp_traffic = extract_mcp_structured(body_mt)
-    mcp_s1_avg = float(mcp_traffic["device_traffic"]["avg_l3_bps"])
-    assert_within_pct(mcp_s1_avg, s1_avg_bps, 0.1, "A4 #7 MCP vs REST S1 avg_l3_bps")
-    assert_within_pct(mcp_s1_avg, s1_page_bps, 0.5, "A4 #7 MCP vs Page S1 avg_l3_bps")
+    mcp_s1_avg = float(mcp_traffic["device_traffic"]["avg_bps"])
+    assert_within_pct(mcp_s1_avg, s1_avg_bps, 0.1, "A4 #7 MCP vs REST S1 avg_bps")
+    assert_within_pct(mcp_s1_avg, s1_page_bps, 0.5, "A4 #7 MCP vs Page S1 avg_bps")
 
     # Stateless 2026-07-28 get_conversations vs REST
     st_mc, body_mc, raw_mc = mcp_call(
@@ -670,7 +905,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     forbidden_tokens = ("s2-double.example.net", "s3-lag.example.net", "192.0.2.12", "192.0.2.13")
 
     st_ok1, body_ok1, _ = s1_sess.get(f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
-    if st_ok1 != 200 or "s1-ingress.example.net" not in body_ok1:
+    if st_ok1 != 200 or "s1-ingress.example.net" not in visible_html_text(body_ok1):
         record("A4 #8 Restricted user S1 access", False, f"S1-only user could not open S1 page (HTTP {st_ok1})")
 
     for forbidden_dev in (s2, s3):
@@ -683,7 +918,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         "/plugin/akvorado/top-talkers",
         "/plugin/akvorado/health",
         "/plugin/akvorado/exporters",
-        f"/plugin/akvorado/ip-investigator?q=198.51.100.12&start={fixed_start}&end={fixed_end}",
+        "/plugin/akvorado/ip-investigator?target=198.51.100.12&period=60",
     ):
         st_f, body_f, _ = s1_sess.get(fleet_path)
         if st_f != 200:
@@ -703,7 +938,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     for rest_fleet in (
         "/api/v1/akvorado/exporters",
         "/api/v1/akvorado/top-talkers",
-        f"/api/v1/akvorado/ip-investigation?q=198.51.100.12&start={fixed_start}&end={fixed_end}",
+        "/api/v1/akvorado/ip-investigation?target=198.51.100.12&period=60",
     ):
         st_rf, _, raw_rf = http_json(args.librenms_url + rest_fleet, headers={"Authorization": f"Bearer {restricted_token}"})
         if st_rf != 200:
@@ -718,29 +953,35 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     )
     if st_mf != 200:
         record("A4 #8 Restricted MCP find", False, f"HTTP {st_mf}: {raw_mf[:250]}")
+    extract_mcp_structured(body_mf)
     for tok in forbidden_tokens:
         if tok in raw_mf:
             record("A4 #8 Restricted MCP leak", False, f"Leak of {tok!r} in MCP find_devices_and_ports")
-    _, body_m_s2, raw_m_s2 = mcp_call(
+    st_m_s2, body_m_s2, raw_m_s2 = mcp_call(
         args.librenms_url, restricted_token, "tools/call",
         {"name": "get_traffic", "arguments": {"device_id": s2["device_id"]}},
     )
-    _, body_m_999, raw_m_999 = mcp_call(
+    st_m_999, body_m_999, raw_m_999 = mcp_call(
         args.librenms_url, restricted_token, "tools/call",
         {"name": "get_traffic", "arguments": {"device_id": 999999}},
     )
+    if st_m_s2 != 200 or st_m_999 != 200:
+        record("A4 #8 Restricted MCP deny HTTP", False, f"Expected HTTP 200 JSON-RPC tool error, got S2={st_m_s2}, 999999={st_m_999}")
     msg_s2 = json.dumps(body_m_s2.get("result", {}).get("content", [])) if isinstance(body_m_s2, dict) else raw_m_s2
     msg_999 = json.dumps(body_m_999.get("result", {}).get("content", [])) if isinstance(body_m_999, dict) else raw_m_999
     if not body_m_s2.get("result", {}).get("isError") or msg_s2 != msg_999:
         record("A4 #8 Restricted MCP uniform error", False, f"Forbidden S2 error ({msg_s2}) != nonexistent error ({msg_999})")
-    _, _, raw_mh = mcp_call(
+    st_mh, body_mh, raw_mh = mcp_call(
         args.librenms_url, restricted_token, "tools/call", {"name": "get_exporter_health", "arguments": {}}
     )
+    if st_mh != 200:
+        record("A4 #8 Restricted MCP health", False, f"HTTP {st_mh}: {raw_mh[:250]}")
+    extract_mcp_structured(body_mh)
     for tok in forbidden_tokens:
         if tok in raw_mh:
             record("A4 #8 Restricted MCP health leak", False, f"Leak of {tok!r} in MCP get_exporter_health")
 
-    assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_offset), "A4 #2-#8")
+    assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_path, log_offset), "A4 #2-#8")
     record("A4 #8 Restricted user isolation", True, "S1-only user cannot see S2 or S3 across web pages, REST API, or MCP")
 
     return {"results": results, "traffic_report": traffic_report}
@@ -756,38 +997,85 @@ def run_stopped_phase(args: argparse.Namespace) -> dict[str, Any]:
     fixed_start = int(manifest["fixed_start_ts"])
     fixed_end = int(manifest["fixed_end_ts"])
 
+    log_path = verify_librenms_log_active(args.compose_file, args.project)
     admin_sess = LibreNmsHttpSession(args.librenms_url)
     admin_sess.login("e2e-admin", args.admin_password)
 
-    log_offset = read_librenms_log_size(args.compose_file, args.project)
-    pages = [
-        ("Device page", f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}"),
-        ("Top talkers", "/plugin/akvorado/top-talkers"),
-        ("Exporter Health", "/plugin/akvorado/health"),
-        ("Exporters", "/plugin/akvorado/exporters"),
-        ("Site Overview", "/plugin/akvorado/overview"),
-        ("IP Investigator", f"/plugin/akvorado/ip-investigator?q=198.51.100.11&start={fixed_start}&end={fixed_end}"),
-        ("Flow diagnostics", f"/device/{s1['device_id']}/akvorado?section=diagnostics"),
+    log_offset = read_librenms_log_size(args.compose_file, args.project, log_path)
+
+    # Each entry: (label, path, list_of_required_groups) where EVERY group is a tuple
+    # of acceptable exact visible phrases (at least one phrase per group must appear
+    # AFTER stripping <script>, <style>, and HTML comments).
+    pages: list[tuple[str, str, list[tuple[str, ...]]]] = [
+        (
+            "Device page",
+            f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}",
+            [("Akvorado traffic query failed",)],
+        ),
+        (
+            "Conversations (device)",
+            f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}&section=flows",
+            [("Akvorado traffic query failed",)],
+        ),
+        (
+            "Top talkers",
+            "/plugin/akvorado/top-talkers",
+            [(
+                "Akvorado did not return data for this network-wide query.",
+                "Could not reach Akvorado for network-wide traffic analytics.",
+            )],
+        ),
+        (
+            "Exporter Health",
+            "/plugin/akvorado/health",
+            [("Akvorado collector unavailable: Could not reach the Akvorado Console API.",)],
+        ),
+        (
+            "Exporters",
+            "/plugin/akvorado/exporters",
+            [
+                ("Akvorado exporter inventory unavailable; status is unknown.",),
+                ("Recent flow activity could not be measured; current export status is unknown.",),
+            ],
+        ),
+        (
+            "Site Overview",
+            "/plugin/akvorado/overview",
+            [("Akvorado collector unavailable: Could not reach the Akvorado Console API",)],
+        ),
+        (
+            "IP Investigator",
+            "/plugin/akvorado/ip-investigator?target=198.51.100.11&period=60",
+            [(
+                "Akvorado did not return data for this investigation.",
+                "Could not reach Akvorado for this investigation.",
+            )],
+        ),
+        (
+            "Flow diagnostics",
+            f"/device/{s1['device_id']}/akvorado?section=diagnostics",
+            [("Query failed or returned an unusable response",)],
+        ),
     ]
-    error_markers = ("unavailable", "unreachable", "could not", "failed", "error", "timed out", "unverified", "not reachable", "offline")
 
     timings: list[str] = []
-    for label, path in pages:
+    for label, path, required_groups in pages:
         st, body, elapsed = admin_sess.get(path, timeout=20.0)
         if st != 200:
             raise CheckFailure(f"A4 #9 {label} returned HTTP {st} with Akvorado stopped")
         if elapsed >= 15.0:
             raise CheckFailure(f"A4 #9 {label} took {elapsed:.2f}s (must be < 15s)")
-        lower = body.lower()
-        if not any(m in lower for m in error_markers):
-            raise CheckFailure(f"A4 #9 {label} did not show a clear unavailable/error message with Akvorado stopped")
-        # Never show 0 bps in a main KPI stat card as if it were a real measurement
-        if re.search(r'<div[^>]*class="[^"]*akv-stat-val[^"]*"[^>]*>\s*0(?:\.00)?\s*bps\s*<', body, re.IGNORECASE):
-            raise CheckFailure(f"A4 #9 {label} showed fake '0 bps' KPI with Akvorado stopped")
+        vis = visible_html_text(body)
+        for group in required_groups:
+            if not any(phrase in vis for phrase in group):
+                raise CheckFailure(
+                    f"A4 #9 {label} missing exact visible error message {group!r} (stripped <script>/<style>/comments)"
+                )
+        assert_no_fake_zero_metrics(label, body)
         timings.append(f"{label}={elapsed:.2f}s")
 
-    assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_offset), "akvorado-stopped")
-    print("PASS A4 #9 Akvorado stopped (<15s, clear error, no fake 0): " + ", ".join(timings), flush=True)
+    assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_path, log_offset), "akvorado-stopped")
+    print("PASS A4 #9 Akvorado stopped (<15s, exact visible errors, no fake 0): " + ", ".join(timings), flush=True)
     return {"timings": timings}
 
 

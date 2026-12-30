@@ -210,11 +210,11 @@ dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.37.0
 SEED_JSON="${WORK_DIR}/seed_info.json"
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php seed "$ADMIN_PASSWORD" "$RESTRICTED_PASSWORD" > "$SEED_JSON"
 
-S1_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["devices"]["S1"]["device_id"])' "$SEED_JSON")"
-S2_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["devices"]["S2"]["device_id"])' "$SEED_JSON")"
-S3_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["devices"]["S3"]["device_id"])' "$SEED_JSON")"
-ADMIN_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["users"]["admin"]["token"])' "$SEED_JSON")"
-RESTRICTED_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["users"]["restricted"]["token"])' "$SEED_JSON")"
+S1_ID="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" devices.S1.device_id)"
+S2_ID="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" devices.S2.device_id)"
+S3_ID="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" devices.S3.device_id)"
+ADMIN_TOKEN="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" users.admin.token)"
+RESTRICTED_TOKEN="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" users.restricted.token)"
 
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-v0370-settings "$S2_ID"
 
@@ -228,8 +228,8 @@ sleep 2
 
 # 6. Wait until fixed_end_ts + 125s so every bucket in [fixed_start_ts, fixed_end_ts] is completed
 #    and FlowFormatter treats the fixed window as historical (and ClickHouse has flushed all rows).
-FIXED_START="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fixed_start_ts"])' "$MANIFEST_JSON")"
-FIXED_END="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fixed_end_ts"])' "$MANIFEST_JSON")"
+FIXED_START="$(python3 "${SCRIPT_DIR}/report.py" json-field "$MANIFEST_JSON" fixed_start_ts)"
+FIXED_END="$(python3 "${SCRIPT_DIR}/report.py" json-field "$MANIFEST_JSON" fixed_end_ts)"
 READY_AT=$(( FIXED_END + 125 ))
 NOW_TS="$(date +%s)"
 if [ "$NOW_TS" -lt "$READY_AT" ]; then
@@ -258,23 +258,7 @@ fi
 # 8. A6 Speed report (measure only, change nothing): every A4 page (cold + warm cache)
 #    PLUS MCP find_devices_and_ports with 200 devices / 10,000 ports.
 SPEED_MD="${WORK_DIR}/speed_report.md"
-{
-  echo "### Real E2E Traffic Verification (LibreNMS \`${E2E_LIBRENMS_TAG}\` + Akvorado \`${E2E_AKVORADO_IMAGE##*:}\`)"
-  echo ""
-  echo "| Switch | Record mode | Sent L3 bytes | Shown L3 bytes | Diff | Shown avg L3 |"
-  echo "|---|---|---:|---:|---:|---:|"
-  python3 -c '
-import json, sys
-r = json.load(open(sys.argv[1]))
-for row in r.get("traffic_report", []):
-    print(f"| {row[\"switch\"]} | {row[\"mode\"]} | {row[\"sent_bytes\"]:,} | {row[\"shown_bytes\"]:,} | {row[\"diff_pct\"]:+.2f}% | {row[\"avg_bps\"]/1e6:.2f} Mbps |")
-' "$REPORT_JSON"
-  echo ""
-  echo "### A6 Speed Report (measure only — empty cache vs warm cache)"
-  echo ""
-  echo "| Page / Tool | Empty cache: Akvorado reqs | Empty cache: DB queries | Empty cache: Load time | Warm cache: Akvorado reqs | Warm cache: DB queries | Warm cache: Load time |"
-  echo "|---|---:|---:|---:|---:|---:|---:|"
-} > "$SPEED_MD"
+python3 "${SCRIPT_DIR}/report.py" traffic-header "$REPORT_JSON" "${E2E_LIBRENMS_TAG}" "${E2E_AKVORADO_IMAGE##*:}" > "$SPEED_MD"
 
 measure_page() {
   local label="$1"
@@ -282,43 +266,31 @@ measure_page() {
   local cold warm
   cold="$(dc exec -T --user librenms librenms php /src/e2e/measure_speed.php web e2e-admin "$uri" cold)"
   warm="$(dc exec -T --user librenms librenms php /src/e2e/measure_speed.php web e2e-admin "$uri" warm)"
-  python3 -c '
-import json, sys
-label, c, w = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
-print(f"| {label} | {c[\"akvorado_requests\"]} | {c[\"db_queries\"]} | {c[\"load_ms\"]} ms | {w[\"akvorado_requests\"]} | {w[\"db_queries\"]} | {w[\"load_ms\"]} ms |")
-' "$label" "$cold" "$warm" >> "$SPEED_MD"
+  python3 "${SCRIPT_DIR}/report.py" speed-row "$label" "$cold" "$warm" >> "$SPEED_MD"
 }
 
 measure_page "Device page (S1)" "/device/${S1_ID}/akvorado?start=${FIXED_START}&end=${FIXED_END}"
 measure_page "Top talkers (global)" "/plugin/akvorado/top-talkers"
-measure_page "Conversations (S1)" "/device/${S1_ID}/akvorado?start=${FIXED_START}&end=${FIXED_END}&tab=conversations"
+measure_page "Conversations (S1)" "/device/${S1_ID}/akvorado?start=${FIXED_START}&end=${FIXED_END}&section=flows"
 measure_page "Exporter Health" "/plugin/akvorado/health"
 measure_page "Exporters" "/plugin/akvorado/exporters"
 measure_page "Site Overview" "/plugin/akvorado/overview"
-measure_page "IP Investigator" "/plugin/akvorado/ip-investigator?q=198.51.100.11&start=${FIXED_START}&end=${FIXED_END}"
+measure_page "IP Investigator" "/plugin/akvorado/ip-investigator?target=198.51.100.11&period=60"
 measure_page "Flow diagnostics (S1)" "/device/${S1_ID}/akvorado?section=diagnostics"
 
 # Measure MCP tool find_devices_and_ports with 200 devices and 10,000 ports (measure only!)
 echo "Seeding 200 devices / 10,000 ports for A6 MCP find_devices_and_ports measurement ..."
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php seed-scale
 
-MCP_FIND_QUERY='{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"find_devices_and_ports","arguments":{"query":"Uplink","limit":50}}}'
-MCP_FIND_ALL='{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"find_devices_and_ports","arguments":{"limit":50}}}'
+MCP_FIND_QUERY='{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"find_devices_and_ports","arguments":{"query":"Uplink","limit":25}}}'
+MCP_FIND_ALL='{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"find_devices_and_ports","arguments":{"limit":25}}}'
 
 mcp_q_cold="$(dc exec -T --user librenms librenms php /src/e2e/measure_speed.php mcp "$ADMIN_TOKEN" "$MCP_FIND_QUERY" cold)"
 mcp_q_warm="$(dc exec -T --user librenms librenms php /src/e2e/measure_speed.php mcp "$ADMIN_TOKEN" "$MCP_FIND_QUERY" warm)"
 mcp_a_cold="$(dc exec -T --user librenms librenms php /src/e2e/measure_speed.php mcp "$ADMIN_TOKEN" "$MCP_FIND_ALL" cold)"
 mcp_a_warm="$(dc exec -T --user librenms librenms php /src/e2e/measure_speed.php mcp "$ADMIN_TOKEN" "$MCP_FIND_ALL" warm)"
 
-python3 -c '
-import json, sys
-for label, cs, ws in [
-    ("MCP find_devices_and_ports (200 devs / 10k ports, query=\"Uplink\")", sys.argv[1], sys.argv[2]),
-    ("MCP find_devices_and_ports (200 devs / 10k ports, unfiltered)", sys.argv[3], sys.argv[4]),
-]:
-    c, w = json.loads(cs), json.loads(ws)
-    print(f"| {label} | {c[\"akvorado_requests\"]} | {c[\"db_queries\"]} | {c[\"load_ms\"]} ms | {w[\"akvorado_requests\"]} | {w[\"db_queries\"]} | {w[\"load_ms\"]} ms |")
-' "$mcp_q_cold" "$mcp_q_warm" "$mcp_a_cold" "$mcp_a_warm" >> "$SPEED_MD"
+python3 "${SCRIPT_DIR}/report.py" mcp-rows "$mcp_q_cold" "$mcp_q_warm" "$mcp_a_cold" "$mcp_a_warm" >> "$SPEED_MD"
 
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php cleanup-scale
 
