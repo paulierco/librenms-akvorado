@@ -152,11 +152,16 @@ wait_for_service_healthy() {
   local max_sec="$2"
   local deadline=$(( $(date +%s) + max_sec ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    local cid status
-    cid="$(dc ps -q "$svc" 2>/dev/null || true)"
+    local cid state health
+    cid="$(dc ps -a -q "$svc" 2>/dev/null || true)"
     if [ -n "$cid" ]; then
-      status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || true)"
-      if [ "$status" = "healthy" ]; then
+      state="$(docker inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || true)"
+      health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || true)"
+      if [ "$state" = "exited" ] || [ "$state" = "dead" ]; then
+        echo "ERROR: ${svc} exited unexpectedly (state=${state}, health=${health})" >&2
+        return 1
+      fi
+      if [ "$health" = "healthy" ]; then
         echo "HEALTHY: ${svc}"
         return 0
       fi

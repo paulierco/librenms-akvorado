@@ -178,7 +178,7 @@ try {
                     $dev = new Device();
                     $dev->hostname = $hostname;
                 }
-                $dev->ip = inet_pton($ip);
+                $dev->ip = $ip;
                 $dev->sysName = $sysName;
                 $dev->display = $sysName;
                 $dev->os = $os;
@@ -412,7 +412,7 @@ try {
                 if ($dev === null) {
                     $dev = new Device();
                     $dev->hostname = $host;
-                    $dev->ip = inet_pton($ip);
+                    $dev->ip = $ip;
                     $dev->sysName = $host;
                     $dev->display = $host;
                     $dev->os = 'generic';
