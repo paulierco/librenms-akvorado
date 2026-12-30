@@ -201,7 +201,7 @@ def visible_html_text(html_body: str) -> str:
 class _MetricAndTableParser(HTMLParser):
     """Extract KPI card text and table tbody rows from cleaned HTML."""
 
-    KPI_CLASSES = ("akv-stat-value", "akv-stat-val", "akv-ov-kpi-val", "akv-inv-kpi-val")
+    KPI_CLASSES = ("akv-stat-value", "akv-stat-val", "akv-ov-kpi-val", "akv-ov-val", "akv-inv-kpi-val")
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
