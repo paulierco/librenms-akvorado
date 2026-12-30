@@ -387,7 +387,8 @@ final class DoubleCountingOverviewService
         };
 
         $modeChanges = [];
-        PluginSettings::withSettingsLock(function () use ($ids, $targetSelection, &$modeChanges): void {
+        $returnedToAutoIds = [];
+        PluginSettings::withSettingsLock(function () use ($ids, $targetSelection, &$modeChanges, &$returnedToAutoIds): void {
             $fresh = $this->plugins !== null
                 ? PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $this->plugins)
                 : [];
@@ -405,12 +406,17 @@ final class DoubleCountingOverviewService
             $autoMap = RecordMode::parseAutoMap($autoRaw);
 
             foreach ($ids as $did) {
-                $oldEffective = array_key_exists($did, $manualMap)
+                $wasManual = array_key_exists($did, $manualMap);
+                $oldEffective = $wasManual
                     ? $manualMap[$did]
                     : ($autoEnabled ? ($autoMap[$did] ?? RecordMode::ALL) : RecordMode::ALL);
 
                 if ($targetSelection === RecordMode::AUTO) {
                     unset($manualMap[$did]);
+                    if ($wasManual) {
+                        unset($autoMap[$did]);
+                        $returnedToAutoIds[] = $did;
+                    }
                     $newEffective = $autoEnabled ? ($autoMap[$did] ?? RecordMode::ALL) : RecordMode::ALL;
                 } else {
                     $manualMap[$did] = $targetSelection;
@@ -436,6 +442,10 @@ final class DoubleCountingOverviewService
                 'akvorado-flow.auto_exporter_record_modes' => $encodedAuto,
             ]);
         });
+
+        if ($returnedToAutoIds !== []) {
+            $this->store->resetForAutomaticReturn($returnedToAutoIds);
+        }
 
         // Write LibreNMS Eventlog entry for each device whose effective mode changed.
         if ($modeChanges !== []) {

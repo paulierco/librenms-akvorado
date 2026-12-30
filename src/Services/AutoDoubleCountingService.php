@@ -170,12 +170,71 @@ final class AutoDoubleCountingService
             : $this->store->loadAllDevices();
         $runMeta = $this->store->loadRunMeta();
 
-        // Ensure saved records know their current auto_mode from persisted settings.
+        // Settings are the ONLY source of truth for active manual and automatic modes.
+        // Never trust a stale `auto_mode` from devices_attribs: reconcile every saved record
+        // against settings here so device page, settings page, bulk action, reset, and settings
+        // import all behave identically.
+        $dirtyRecords = [];
+        foreach ($savedRecords as $did => $sRec) {
+            $didInt = (int) $did;
+            $settingsAuto = RecordMode::normalize($autoModes[$didInt] ?? RecordMode::ALL);
+            $isManualNow = array_key_exists($didInt, $manualModes);
+            $wasManual = ! empty($sRec['was_manual']);
+            $prevRecordAuto = RecordMode::normalize($sRec['auto_mode'] ?? RecordMode::ALL);
+            $prevStatus = (string) ($sRec['status'] ?? '');
+
+            if ($isManualNow) {
+                $changedRec = false;
+                if (! $wasManual || $prevRecordAuto !== RecordMode::ALL || ! empty($sRec['pending_mode'])) {
+                    $sRec['was_manual'] = true;
+                    $sRec['auto_mode'] = RecordMode::ALL;
+                    $sRec['pending_mode'] = null;
+                    $sRec['pending_at'] = null;
+                    $sRec['pending_reason'] = null;
+                    $changedRec = true;
+                }
+                if ($changedRec) {
+                    $savedRecords[$didInt] = $sRec;
+                    $dirtyRecords[$didInt] = $sRec;
+                }
+                continue;
+            }
+
+            $returnedFromManualOrReset = $wasManual
+                || ($settingsAuto === RecordMode::ALL && (
+                    $prevRecordAuto !== RecordMode::ALL
+                    || $prevStatus === self::STATUS_MEASURED
+                    || $prevStatus === self::STATUS_SAME_MODEL
+                ));
+            if ($returnedFromManualOrReset) {
+                $sRec['was_manual'] = false;
+                $sRec['auto_mode'] = $settingsAuto;
+                $sRec['source'] = self::SOURCE_NONE;
+                $sRec['status'] = self::STATUS_WAITING;
+                $sRec['pending_mode'] = null;
+                $sRec['pending_at'] = null;
+                $sRec['pending_reason'] = null;
+                $sRec['cooldown_until'] = 0;
+                $sRec['last_check_at'] = null;
+                $sRec['failed_attempts'] = 0;
+                $sRec['last_failed_at'] = null;
+                $sRec['next_retry_at'] = null;
+                $sRec['fail_reason'] = '';
+                $sRec['force_recheck'] = true;
+                $sRec['reason'] = 'Returned to Automatic; waiting for fresh double-counting checks.';
+                $savedRecords[$didInt] = $sRec;
+                $dirtyRecords[$didInt] = $sRec;
+            } elseif ($prevRecordAuto !== $settingsAuto) {
+                $sRec['auto_mode'] = $settingsAuto;
+                $savedRecords[$didInt] = $sRec;
+                $dirtyRecords[$didInt] = $sRec;
+            }
+        }
         foreach ($autoModes as $did => $aMode) {
             if (! isset($savedRecords[$did])) {
                 $savedRecords[$did] = $this->emptyRecord();
+                $savedRecords[$did]['auto_mode'] = $aMode;
             }
-            $savedRecords[$did]['auto_mode'] = $aMode;
         }
 
         // 3. Hourly Quick Scan over mapped exporters (in groups <= dimensions-limit, max 2 concurrent).
@@ -201,7 +260,6 @@ final class AutoDoubleCountingService
             $maxSplitQueries
         );
 
-        $dirtyRecords = [];
         $safetyReturnChanges = [];
         $appliedSafetyChanges = [];
         $changes = [];
@@ -232,7 +290,7 @@ final class AutoDoubleCountingService
             $rec['scan_fps'] = $scan['fps'];
 
             $isManual = array_key_exists($did, $manualModes);
-            $currentAuto = $isManual ? RecordMode::ALL : RecordMode::normalize($newAutoModes[$did] ?? ($rec['auto_mode'] ?? RecordMode::ALL));
+            $currentAuto = $isManual ? RecordMode::ALL : RecordMode::normalize($newAutoModes[$did] ?? RecordMode::ALL);
 
             if (! $isManual && $scanClass !== self::SCAN_UNKNOWN) {
                 // SAFETY REVERT: automatic Leaving only + entering_only (no leaving records) -> revert to All.
@@ -401,7 +459,7 @@ final class AutoDoubleCountingService
             /** @var Device $dev */
             $dev = $item['device'];
             $rec = $savedRecords[$did] ?? $this->emptyRecord();
-            $currentAuto = RecordMode::normalize($newAutoModes[$did] ?? ($rec['auto_mode'] ?? RecordMode::ALL));
+            $currentAuto = RecordMode::normalize($newAutoModes[$did] ?? RecordMode::ALL);
 
             $preloaded = ($portsByDevice !== null && isset($portsByDevice[$did])) ? $portsByDevice[$did] : null;
             $tCheckStart = microtime(true);
@@ -564,7 +622,7 @@ final class AutoDoubleCountingService
         //      - ALL of those measured switches agree on the exact same result
         //      - marked source="same_model", never "measured"
         if ($quietCandidates !== [] && ! $abortedByError) {
-            $modelIndex = $this->buildMeasuredModelIndex($savedRecords);
+            $modelIndex = $this->buildMeasuredModelIndex($savedRecords, $newAutoModes);
             foreach ($quietCandidates as $did => $dev) {
                 $rec = $savedRecords[$did] ?? $this->emptyRecord();
                 if (($rec['scan_class'] ?? null) !== self::SCAN_BOTH) {
@@ -582,7 +640,7 @@ final class AutoDoubleCountingService
                     continue;
                 }
 
-                $currentAuto = RecordMode::normalize($newAutoModes[$did] ?? ($rec['auto_mode'] ?? RecordMode::ALL));
+                $currentAuto = RecordMode::normalize($newAutoModes[$did] ?? RecordMode::ALL);
                 $modelMode = $consensus['mode'];
                 $modelReason = sprintf(
                     'Same model consensus (%d measured switches of %s / %s / %s all use %s).',
@@ -1419,12 +1477,14 @@ final class AutoDoubleCountingService
 
     /**
      * Build map of `(os, hardware, version)` -> list of measured (device_id => mode) entries.
+     * Uses active settings (`$activeAutoModes`) as the sole source of truth for non-default modes.
      * Empty os, hardware, or version are NEVER indexed.
      *
      * @param array<int,array<string,mixed>> $savedRecords
+     * @param array<int,string> $activeAutoModes
      * @return array<string,array<int,string>>
      */
-    private function buildMeasuredModelIndex(array $savedRecords): array
+    private function buildMeasuredModelIndex(array $savedRecords, array $activeAutoModes): array
     {
         $index = [];
         foreach ($savedRecords as $did => $rec) {
@@ -1441,8 +1501,13 @@ final class AutoDoubleCountingService
             if ($os === '' || $hw === '' || $ver === '') {
                 continue;
             }
+            $didInt = (int) $did;
+            $effectiveMode = RecordMode::normalize($activeAutoModes[$didInt] ?? RecordMode::ALL);
+            if ($status === self::STATUS_MEASURED && $effectiveMode === RecordMode::ALL) {
+                continue; // Stale record whose mode was removed from settings
+            }
             $key = $os."\0".$hw."\0".$ver;
-            $index[$key][(int) $did] = RecordMode::normalize($rec['auto_mode'] ?? RecordMode::ALL);
+            $index[$key][$didInt] = $effectiveMode;
         }
 
         return $index;
@@ -1885,6 +1950,7 @@ final class AutoDoubleCountingService
             'cooldown_until' => 0,
             'force_recheck' => false,
             'changed_at' => null,
+            'was_manual' => false,
             'failed_attempts' => 0,
             'last_failed_at' => null,
             'next_retry_at' => null,

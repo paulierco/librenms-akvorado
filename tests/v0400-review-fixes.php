@@ -14,7 +14,9 @@ use App\Models\Device;
 use App\Models\Plugin;
 use App\Models\Port;
 use Illuminate\Http\Client\Response;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AutoDetectionStore;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AutoDoubleCountingService;
@@ -523,6 +525,138 @@ $store3Stop = AutoDetectionStore::inMemory();
 $svc3Stop = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store3Stop, $pm3);
 $r3Stop = $svc3Stop->run(['nowTs' => $T0, 'limit' => 1, 'pauseMs' => 0, 'devices' => $devs3, 'portsByDevice' => $ports3]);
 $check(! empty($r3Stop['stoppedEarly']) && (int) ($r3Stop['nextScanOffset'] ?? 0) === 1, 'Point 3: early stop after failed Group 0 sets nextScanOffset=1 (skips failed group; got '.($r3Stop['nextScanOffset'] ?? -1).')');
+
+// =============================================================================
+// POINT 4: FROM MANUAL BACK TO AUTOMATIC (ALL 5 PATHS)
+//   - Settings are the ONLY source for active automatic mode (never rec['auto_mode'])
+//   - Returning to Automatic clears old pending state, checks again next run, needs 2 checks
+//   - Tested across: bulk action, device page, settings page, settings reset, settings import
+// =============================================================================
+v0400_reset_env();
+$backing4 = new SharedSettingsBacking();
+$backing4->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{}',
+];
+Plugin::$backing = $backing4;
+$pm4 = new RealisticPluginManager($backing4);
+
+$devs4 = [];
+$ports4 = [];
+for ($i = 1; $i <= 5; $i++) {
+    $devs4[] = new Device([
+        'device_id' => $i,
+        'hostname' => 'p4-sw-'.$i.'.example.net',
+        'ip' => '198.51.100.'.(200 + $i),
+        'os' => 'aos7',
+        'hardware' => 'OS6900',
+        'version' => '8.9',
+    ]);
+    for ($p = 1; $p <= 3; $p++) {
+        $ports4[$i][] = new Port([
+            'port_id' => ($i * 10) + $p,
+            'device_id' => $i,
+            'ifIndex' => 100 + $p,
+            'ifName' => '1/1/'.$p,
+            'ifType' => 'ethernetCsmacd',
+            'ifOutOctets_rate' => 2_500_000.0,
+        ]);
+    }
+}
+Device::$records = $devs4;
+RrdSeriesReader::$handler = static fn (): array => ['in_bps' => 0.0, 'out_bps' => 20_000_000.0];
+Http::$handler = static function (string $m, string $url, array $payload): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $dims = (array) ($payload['dimensions'] ?? []);
+    $pts = (int) ($payload['points'] ?? 12);
+    if ($dims === ['ExporterAddress']) {
+        $map = [];
+        for ($i = 1; $i <= 5; $i++) {
+            $ip = '198.51.100.'.(200 + $i);
+            if (str_contains($filter, $ip)) {
+                $map[$ip] = ($payload['units'] ?? '') === 'fps' ? 1.0 : 60_000_000.0;
+            }
+        }
+
+        return new Response(200, v0400_make_line_payload($map, $sTs, $eTs, $pts));
+    }
+    if ($dims === []) {
+        $v = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 60_000_000.0 : 120_000_000.0;
+
+        return new Response(200, v0400_make_line_payload(['total' => $v], $sTs, $eTs, $pts));
+    }
+    $per = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 20_000_000.0 : 40_000_000.0;
+
+    return new Response(200, v0400_make_line_payload(['1/1/1' => $per, '1/1/2' => $per, '1/1/3' => $per], $sTs, $eTs, $pts));
+};
+
+$store4 = AutoDetectionStore::inMemory();
+$svc4 = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store4, $pm4);
+$ov4 = new DoubleCountingOverviewService($store4, $pm4);
+$settingsCtrl4 = new AkvoradoSettingsController();
+
+// Initial 2 runs: all 5 switches reach automatic "leaving"
+$svc4->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => $devs4, 'portsByDevice' => $ports4]);
+$svc4->run(['nowTs' => $T0 + 3600, 'pauseMs' => 0, 'devices' => $devs4, 'portsByDevice' => $ports4]);
+$check(count(RecordMode::parseAutoMap($backing4->dbRow['auto_exporter_record_modes'])) === 5, 'Point 4 setup: all 5 switches initially automatic Leaving only');
+
+// Path 1 (Bulk action): sw-1 -> manual All -> back to Automatic
+$ov4->applyBulkAction('set_all', [1]);
+$ov4->applyBulkAction('set_auto', [1]);
+
+// Path 2 (Device page): sw-2 -> manual All -> back to Automatic (also inject stale pending state to prove it gets cleared!)
+$settingsCtrl4->storeExporterRecordMode(new Request([], ['device_id' => 2, 'record_mode' => 'all'], true), $pm4);
+$rec2Stale = $store4->loadDevices([2])[2];
+$rec2Stale['pending_mode'] = 'leaving';
+$rec2Stale['pending_at'] = $T0 - 7200; // stale old pending check
+$store4->saveDevices([2 => $rec2Stale]);
+$settingsCtrl4->storeExporterRecordMode(new Request([], ['device_id' => 2, 'record_mode' => 'auto'], true), $pm4);
+
+// Path 3 (Settings page): sw-3 -> manual All via settings form -> back to Automatic via settings form
+$settingsCtrl4->update(new Request([], ['settings' => ['url' => 'https://akvorado.test', 'auto_match_management_ip' => '1', 'auto_detect_double_counting' => '1', 'exporter_record_modes' => '{"3":"all"}']]), $pm4);
+$settingsCtrl4->update(new Request([], ['settings' => ['url' => 'https://akvorado.test', 'auto_match_management_ip' => '1', 'auto_detect_double_counting' => '1', 'exporter_record_modes' => '{}']]), $pm4);
+
+// Path 4 (Settings reset): sw-4 gets reset when settings are reset (simulate only sw-4 remaining in auto_exporter_record_modes then reset + re-enable)
+// And Path 5 (Settings import): directly replace settings row wiping auto_exporter_record_modes (leaving stale rec['auto_mode']='leaving' + stale pending in store for sw-4 & sw-5!)
+$settingsCtrl4->reset($pm4);
+$backing4->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{}',
+];
+config([
+    'akvorado-flow.exporter_record_modes' => '{}',
+    'akvorado-flow.auto_exporter_record_modes' => '{}',
+    'akvorado-flow.auto_detect_double_counting' => true,
+]);
+// Inject stale pending state on sw-5 too (simulating imported settings without touching devices_attribs)
+$rec5Stale = $store4->loadDevices([5])[5];
+$rec5Stale['pending_mode'] = 'leaving';
+$rec5Stale['pending_at'] = $T0 - 7200;
+$store4->saveDevices([5 => $rec5Stale]);
+
+// Run 1 after returning to Automatic (T0 + 7200): MUST check all 5 immediately, clear stale pending, and apply ZERO modes yet (needs 2 agreeing checks!)
+$r4_1 = $svc4->run(['nowTs' => $T0 + 7200, 'pauseMs' => 0, 'devices' => $devs4, 'portsByDevice' => $ports4]);
+$auto4_1 = RecordMode::parseAutoMap($backing4->dbRow['auto_exporter_record_modes'] ?? '{}');
+$check((int) ($r4_1['detailedChecked'] ?? 0) === 5, 'Point 4 Run 1: all 5 devices returned to Automatic are rechecked in the next run (got '.($r4_1['detailedChecked'] ?? 0).')');
+$check($auto4_1 === [], 'Point 4 Run 1: stale pending state is cleared so 1st run does NOT immediately apply modes (got '.json_encode($auto4_1).')');
+
+// Run 2 (+1h, T0 + 10800): 2nd agreeing check -> ALL 5 reach Leaving only again!
+$r4_2 = $svc4->run(['nowTs' => $T0 + 10800, 'pauseMs' => 0, 'devices' => $devs4, 'portsByDevice' => $ports4]);
+$auto4_2 = RecordMode::parseAutoMap($backing4->dbRow['auto_exporter_record_modes'] ?? '{}');
+$check($auto4_2 === [1 => 'leaving', 2 => 'leaving', 3 => 'leaving', 4 => 'leaving', 5 => 'leaving'], 'Point 4 Run 2: all 5 devices return to Leaving only across bulk, device page, settings page, reset, and import (got '.json_encode($auto4_2).')');
 
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");

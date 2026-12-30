@@ -297,6 +297,50 @@ final class AutoDetectionStore
         });
     }
 
+    /**
+     * Clear old pending/measured state when devices return from a manual mode to Automatic
+     * so they are checked fresh in the next run and require two confirming checks.
+     *
+     * @param list<int> $deviceIds
+     */
+    public function resetForAutomaticReturn(array $deviceIds): void
+    {
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', $deviceIds),
+            static fn (int $id): bool => $id > 0
+        )));
+        if ($ids === []) {
+            return;
+        }
+        $existing = $this->loadDevices($ids);
+        $dirty = [];
+        foreach ($ids as $did) {
+            if (! isset($existing[$did])) {
+                continue;
+            }
+            $rec = $existing[$did];
+            $rec['was_manual'] = false;
+            $rec['auto_mode'] = RecordMode::ALL;
+            $rec['source'] = AutoDoubleCountingService::SOURCE_NONE;
+            $rec['status'] = AutoDoubleCountingService::STATUS_WAITING;
+            $rec['pending_mode'] = null;
+            $rec['pending_at'] = null;
+            $rec['pending_reason'] = null;
+            $rec['cooldown_until'] = 0;
+            $rec['last_check_at'] = null;
+            $rec['failed_attempts'] = 0;
+            $rec['last_failed_at'] = null;
+            $rec['next_retry_at'] = null;
+            $rec['fail_reason'] = '';
+            $rec['force_recheck'] = true;
+            $rec['reason'] = 'Returned to Automatic; waiting for fresh double-counting checks.';
+            $dirty[$did] = $rec;
+        }
+        if ($dirty !== []) {
+            $this->saveDevices($dirty);
+        }
+    }
+
     private static function hasDbFacade(): bool
     {
         if (! class_exists(DB::class)) {
