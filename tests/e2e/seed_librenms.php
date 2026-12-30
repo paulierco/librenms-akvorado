@@ -411,12 +411,13 @@ try {
             if ($marker === '') {
                 throw new InvalidArgumentException('Usage: write-log-probe <marker>');
             }
-            Illuminate\Support\Facades\Log::info($marker);
+            // LibreNMS's default `stack` -> `log_file` channel logs at `warning` level and above.
+            Illuminate\Support\Facades\Log::warning($marker);
             echo json_encode([
                 'ok' => true,
                 'marker' => $marker,
                 'channel' => config('logging.default'),
-                'path' => config('logging.channels.single.path'),
+                'path' => config('logging.channels.log_file.path') ?: config('logging.channels.single.path'),
             ], JSON_THROW_ON_ERROR)."\n";
             break;
         }

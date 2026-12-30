@@ -222,9 +222,9 @@ dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-v0370-se
 dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.39.0
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php verify-upgraded-settings "$S2_ID"
 
-# Restart PHP-FPM / clear opcache cleanly after Composer upgrade so web requests load the PR code
-dc exec -T librenms sh -c 's6-svc -h /run/service/php-fpm 2>/dev/null || killall -USR2 php-fpm84 2>/dev/null || killall -USR2 php-fpm 2>/dev/null || true'
-sleep 2
+# Restart PHP-FPM cleanly under s6-overlay so web workers reload opcache with the PR code
+dc exec -T librenms sh -c 's6-svc -r /run/service/php-fpm 2>/dev/null || killall -TERM php-fpm84 2>/dev/null || killall -TERM php-fpm 2>/dev/null || true'
+wait_for_url "LibreNMS (/up after reload)" "${LIBRENMS_URL}/up" 30
 
 # 6. Wait until fixed_end_ts + 125s so every bucket in [fixed_start_ts, fixed_end_ts] is completed
 #    and FlowFormatter treats the fixed window as historical (and ClickHouse has flushed all rows).
