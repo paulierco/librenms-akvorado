@@ -79,7 +79,10 @@ final class AutoDoubleCountingService
     public const MAX_CONCURRENT_SCAN_QUERIES = 2;
     public const DEFAULT_PAUSE_MS = 100;
     public const MAX_CONSECUTIVE_ERRORS = 2;
+    public const MAX_CONSECUTIVE_GROUP_FAILURES = 3;
     public const MAX_CONSECUTIVE_SLOW = 3;
+    public const DEFAULT_MAX_SPLIT_QUERIES = 42;
+    public const ISOLATED_EXPORTER_TTL_SECONDS = 86400;
 
     /** @var ?callable(Device,string,string,string,bool):void Optional test hook for Eventlog entries */
     public static $eventLogHandler = null;
@@ -103,6 +106,7 @@ final class AutoDoubleCountingService
      *     pauseMs?:int,
      *     slowThresholdSeconds?:float,
      *     maxRunSeconds?:float,
+     *     maxSplitQueries?:int,
      *     devices?:?list<Device>,
      *     portsByDevice?:?array<int,list<Port>>
      * } $options
@@ -122,6 +126,9 @@ final class AutoDoubleCountingService
         $limit = isset($options['limit']) && (int) $options['limit'] > 0
             ? max(1, min(500, (int) $options['limit']))
             : PluginSettings::autoDetectLimitPerRun();
+        $maxSplitQueries = isset($options['maxSplitQueries'])
+            ? max(0, min(500, (int) $options['maxSplitQueries']))
+            : self::DEFAULT_MAX_SPLIT_QUERIES;
 
         $startedMono = microtime(true);
         $startedAt = $nowTs;
@@ -173,6 +180,14 @@ final class AutoDoubleCountingService
 
         // 3. Hourly Quick Scan over mapped exporters (in groups <= dimensions-limit, max 2 concurrent).
         $scanStartOffset = ($onlyDeviceId === null) ? max(0, (int) ($runMeta['next_scan_offset'] ?? 0)) : 0;
+        /** @var list<list<string>> $prevFailedGroups */
+        $prevFailedGroups = ($onlyDeviceId === null && is_array($runMeta['failed_scan_groups'] ?? null))
+            ? $runMeta['failed_scan_groups']
+            : [];
+        /** @var array<string,int> $prevIsolatedBad */
+        $prevIsolatedBad = ($onlyDeviceId === null && is_array($runMeta['isolated_bad_exporters'] ?? null))
+            ? $runMeta['isolated_bad_exporters']
+            : [];
         $scanResult = $this->quickScan(
             $deviceIpById,
             $nowTs,
@@ -180,7 +195,10 @@ final class AutoDoubleCountingService
             $slowThreshold,
             $maxRunSeconds,
             $startedMono,
-            $scanStartOffset
+            $scanStartOffset,
+            $prevFailedGroups,
+            $prevIsolatedBad,
+            $maxSplitQueries
         );
 
         $dirtyRecords = [];
@@ -656,6 +674,11 @@ final class AutoDoubleCountingService
             'scan_groups_total' => $scanResult['groupsTotal'],
             'scan_groups_done' => $scanResult['groupsDone'],
             'next_scan_offset' => $scanResult['nextOffset'],
+            'failed_scan_groups' => $scanResult['failedGroups'],
+            'isolated_bad_exporters' => $scanResult['isolatedBadExporters'],
+            'split_extra_queries' => $scanResult['splitExtraQueries'],
+            'split_extra_queries_limit' => $scanResult['splitExtraQueriesLimit'],
+            'split_limit_reached' => $scanResult['splitLimitReached'],
             'checked_this_run' => $checkedCount,
             'mode_changes' => count($allChanges),
             'safety_reverts' => $safetyReverts,
@@ -681,6 +704,10 @@ final class AutoDoubleCountingService
             'scanGroupsTotal' => $scanResult['groupsTotal'],
             'scanGroupsDone' => $scanResult['groupsDone'],
             'nextScanOffset' => $scanResult['nextOffset'],
+            'splitExtraQueries' => $scanResult['splitExtraQueries'],
+            'splitExtraQueriesLimit' => $scanResult['splitExtraQueriesLimit'],
+            'splitLimitReached' => $scanResult['splitLimitReached'],
+            'isolatedBadExporters' => array_keys($scanResult['isolatedBadExporters']),
             'scanCounts' => $scanResult['counts'],
             'detailedChecked' => $checkedCount,
             'safetyReverts' => $safetyReverts,
@@ -694,15 +721,24 @@ final class AutoDoubleCountingService
 
     /**
      * Hourly Quick Scan: grouped by ExporterAddress (<= dimensions-limit per group),
-     * at most 2 concurrent Akvorado queries with pause between pairs and circuit breaking.
+     * at most 2 concurrent Akvorado queries with pause between requests, health-probe
+     * fault isolation, halving of failed groups in the next run (with capped extra queries),
+     * and skipping any failed group on early stop.
      *
      * @param array<int,string> $deviceIpById
+     * @param list<list<string>> $previousFailedGroups
+     * @param array<string,int> $previousIsolatedBad
      * @return array{
      *     byDevice:array<int,array{class:string,entering_bps:?float,leaving_bps:?float,fps:?float}>,
      *     counts:array<string,int>,
      *     groupsTotal:int,
      *     groupsDone:int,
      *     nextOffset:int,
+     *     failedGroups:list<list<string>>,
+     *     isolatedBadExporters:array<string,int>,
+     *     splitExtraQueries:int,
+     *     splitExtraQueriesLimit:int,
+     *     splitLimitReached:bool,
      *     queryCount:int,
      *     stoppedEarly:bool,
      *     abortedByError:bool,
@@ -716,7 +752,10 @@ final class AutoDoubleCountingService
         float $slowThresholdSec = 5.6,
         float $maxRunSeconds = 600.0,
         ?float $startedMono = null,
-        int $startOffset = 0
+        int $startOffset = 0,
+        array $previousFailedGroups = [],
+        array $previousIsolatedBad = [],
+        int $maxSplitQueries = self::DEFAULT_MAX_SPLIT_QUERIES
     ): array {
         $startedMono ??= microtime(true);
         $counts = [
@@ -733,6 +772,11 @@ final class AutoDoubleCountingService
                 'groupsTotal' => 0,
                 'groupsDone' => 0,
                 'nextOffset' => 0,
+                'failedGroups' => [],
+                'isolatedBadExporters' => [],
+                'splitExtraQueries' => 0,
+                'splitExtraQueriesLimit' => $maxSplitQueries,
+                'splitLimitReached' => false,
                 'queryCount' => 0,
                 'stoppedEarly' => false,
                 'abortedByError' => false,
@@ -753,278 +797,111 @@ final class AutoDoubleCountingService
             }
         }
         ksort($canonToRawIp, SORT_STRING);
-        $allCanonIps = array_keys($canonToRawIp);
 
         $groupSize = max(1, $this->client->boundedLimit(50));
-        $groups = array_chunk($allCanonIps, $groupSize);
-        $groupsTotal = count($groups);
-        $offset = ($startOffset >= 0 && $startOffset < $groupsTotal) ? $startOffset : 0;
-
         $startTs = $nowTs - 3600;
         $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
         $endIso = gmdate('Y-m-d\TH:i:s\Z', $nowTs);
 
-        // Flatten all remaining groups' 3 queries (entering, leaving, fps) into a queue so
-        // we run at most 2 Akvorado queries concurrently with a pause between pairs.
+        // Keep active isolated bad exporters (<= 24h) out of normal 50-IP groups so they do not
+        // poison their 49 healthy peers; expired (> 24h) ones are retried individually as 1-IP probes.
+        /** @var array<string,int> $isolatedBad */
+        $isolatedBad = [];
+        /** @var list<string> $expiredIsolatedToRetry */
+        $expiredIsolatedToRetry = [];
+        foreach ($previousIsolatedBad as $badIp => $failedAt) {
+            if (! is_string($badIp)) {
+                continue;
+            }
+            $canonBad = ExporterResolver::canonicalIp($badIp) ?? $badIp;
+            if (! isset($canonToRawIp[$canonBad])) {
+                continue;
+            }
+            $ts = is_numeric($failedAt) ? (int) $failedAt : 0;
+            if ($ts > 0 && ($nowTs - $ts) < self::ISOLATED_EXPORTER_TTL_SECONDS) {
+                $isolatedBad[$canonBad] = $ts;
+            } else {
+                $expiredIsolatedToRetry[] = $canonBad;
+            }
+        }
+
+        // Sanitize failed groups from the previous run (deduplicated against existing canonical IPs).
+        /** @var array<string,true> $claimedIps */
+        $claimedIps = [];
+        foreach (array_keys($isolatedBad) as $badIp) {
+            $claimedIps[$badIp] = true;
+        }
+        foreach ($expiredIsolatedToRetry as $retryIp) {
+            $claimedIps[$retryIp] = true;
+        }
+
+        /** @var list<list<string>> $splitQueue */
+        $splitQueue = [];
+        foreach ($previousFailedGroups as $fg) {
+            if (! is_array($fg)) {
+                continue;
+            }
+            $cleanIps = [];
+            foreach ($fg as $rawFip) {
+                if (! is_string($rawFip)) {
+                    continue;
+                }
+                $c = ExporterResolver::canonicalIp($rawFip) ?? $rawFip;
+                if (isset($canonToRawIp[$c]) && ! isset($claimedIps[$c])) {
+                    $claimedIps[$c] = true;
+                    $cleanIps[] = $c;
+                }
+            }
+            if (count($cleanIps) >= 2) {
+                $mid = intdiv(count($cleanIps), 2);
+                $splitQueue[] = array_slice($cleanIps, 0, $mid);
+                $splitQueue[] = array_slice($cleanIps, $mid);
+            } elseif (count($cleanIps) === 1) {
+                $splitQueue[] = $cleanIps;
+            }
+        }
+
+        // Normal IPs (not isolated and not currently being bisected) are chunked into standard groups.
+        $normalIps = [];
+        foreach (array_keys($canonToRawIp) as $canon) {
+            if (! isset($claimedIps[$canon])) {
+                $normalIps[] = $canon;
+            }
+        }
+        $groups = $normalIps !== [] ? array_chunk($normalIps, $groupSize) : [];
+        $groupsTotal = count($groups);
+        $offset = ($groupsTotal > 0 && $startOffset >= 0 && $startOffset < $groupsTotal) ? $startOffset : 0;
+
         $orderedGroupIndices = [];
         for ($i = 0; $i < $groupsTotal; $i++) {
             $orderedGroupIndices[] = ($offset + $i) % $groupsTotal;
         }
 
-        /** @var array<int,array{entering:?array<string,mixed>,leaving:?array<string,mixed>,fps:?array<string,mixed>,failed:bool}> $groupResponses */
-        $groupResponses = [];
         $byDevice = [];
         $queryCount = 0;
         $groupsDone = 0;
         $stoppedEarly = false;
         $abortedByError = false;
         $stopReason = null;
-        $consecutiveErrors = 0;
         $consecutiveSlow = 0;
+        $consecutiveGroupFailures = 0;
         $nextOffset = 0;
-
-        // Build task queue in group order: each group has 3 queries (entering, leaving, fps).
-        /** @var list<array{groupIdx:int,kind:string,req:array{endpoint:string,payload:array<string,mixed>}}> $queue */
-        $queue = [];
-        foreach ($orderedGroupIndices as $gIdx) {
-            $groupCanonIps = $groups[$gIdx];
-            $rawIps = array_map(static fn (string $c): string => $canonToRawIp[$c], $groupCanonIps);
-            $expClause = FlowQuery::multiExporterFilter($rawIps, [], []);
-            $qLimit = max(1, count($rawIps));
-
-            $queue[] = [
-                'groupIdx' => $gIdx,
-                'kind' => 'entering',
-                'req' => [
-                    'endpoint' => 'graph/line',
-                    'payload' => [
-                        'start' => $startIso,
-                        'end' => $endIso,
-                        'filter' => '('.$expClause.') AND InIfName != ""',
-                        'dimensions' => ['ExporterAddress'],
-                        'limit' => $qLimit,
-                        'limitType' => 'avg',
-                        'units' => 'l3bps',
-                        'points' => 12,
-                        'bidirectional' => false,
-                    ],
-                ],
-            ];
-            $queue[] = [
-                'groupIdx' => $gIdx,
-                'kind' => 'leaving',
-                'req' => [
-                    'endpoint' => 'graph/line',
-                    'payload' => [
-                        'start' => $startIso,
-                        'end' => $endIso,
-                        'filter' => '('.$expClause.') AND InIfName = ""',
-                        'dimensions' => ['ExporterAddress'],
-                        'limit' => $qLimit,
-                        'limitType' => 'avg',
-                        'units' => 'l3bps',
-                        'points' => 12,
-                        'bidirectional' => false,
-                    ],
-                ],
-            ];
-            $queue[] = [
-                'groupIdx' => $gIdx,
-                'kind' => 'fps',
-                'req' => [
-                    'endpoint' => 'graph/line',
-                    'payload' => [
-                        'start' => $startIso,
-                        'end' => $endIso,
-                        'filter' => $expClause,
-                        'dimensions' => ['ExporterAddress'],
-                        'limit' => $qLimit,
-                        'limitType' => 'avg',
-                        'units' => 'fps',
-                        'points' => 12,
-                        'bidirectional' => false,
-                    ],
-                ],
-            ];
-        }
-
-        $queuePairs = array_chunk($queue, self::MAX_CONCURRENT_SCAN_QUERIES);
-        $completedGroups = [];
         $fpsUnsupported = false;
+        /** @var list<list<string>> $nextFailedGroups */
+        $nextFailedGroups = [];
+        $splitExtraQueries = 0;
+        $splitLimitReached = false;
 
-        $finalizeGroup = static function (int $gIdx) use (
-            &$completedGroups,
-            &$groupsDone,
-            &$groupResponses,
-            $groups,
-            $ipToDevices,
-            &$byDevice,
-            &$counts,
-            $nowTs,
-            $startTs
-        ): void {
-            if (isset($completedGroups[$gIdx])) {
-                return;
-            }
-            $completedGroups[$gIdx] = true;
-            $groupsDone++;
-            $resp = $groupResponses[$gIdx] ?? ['entering' => null, 'leaving' => null, 'fps' => null, 'failed' => false];
-            $classified = self::classifyGroupResponses(
-                $groups[$gIdx],
-                $resp['entering'],
-                $resp['leaving'],
-                $resp['fps'],
-                $resp['failed'],
-                $nowTs,
-                $startTs
-            );
+        $recordClassified = static function (array $classified) use ($ipToDevices, &$byDevice, &$counts): void {
             foreach ($classified as $canonIp => $info) {
                 foreach ($ipToDevices[$canonIp] ?? [] as $did) {
                     $byDevice[$did] = $info;
                     $counts[$info['class']]++;
                 }
             }
-            unset($groupResponses[$gIdx]);
         };
-
-        foreach ($queuePairs as $pairIdx => $pair) {
-            if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
-                $stoppedEarly = true;
-                $stopReason = 'Scan time budget reached; remaining exporter groups will continue in the next run.';
-                $nextOffset = $pair[0]['groupIdx'];
-                break;
-            }
-
-            $poolReqs = [];
-            $activePair = [];
-            /** @var list<int> $deferredFinalize */
-            $deferredFinalize = [];
-            foreach ($pair as $slotIdx => $task) {
-                if ($fpsUnsupported && $task['kind'] === 'fps') {
-                    // Older Akvorado (e.g. v2.0.0) rejects units="fps" with HTTP 400; defer finalization
-                    // until after any earlier task in this pair (e.g. the same group's "leaving" query) finishes.
-                    $gIdx = $task['groupIdx'];
-                    if (! isset($groupResponses[$gIdx])) {
-                        $groupResponses[$gIdx] = ['entering' => null, 'leaving' => null, 'fps' => null, 'failed' => false];
-                    }
-                    $groupResponses[$gIdx]['fps'] = null;
-                    $deferredFinalize[] = $gIdx;
-                    continue;
-                }
-                $poolReqs['q_'.$slotIdx] = $task['req'];
-                $activePair[$slotIdx] = $task;
-            }
-            if ($poolReqs === []) {
-                foreach ($deferredFinalize as $gIdx) {
-                    $finalizeGroup($gIdx);
-                }
-                continue;
-            }
-            $queryCount += count($poolReqs);
-
-            $t0 = microtime(true);
-            $poolFailedAll = false;
-            try {
-                $resMap = $this->client->postPool($poolReqs);
-            } catch (\Throwable $e) {
-                Log::warning('Akvorado plugin: automatic quick scan pool failed', ['exception_type' => get_class($e)]);
-                $resMap = [];
-                $poolFailedAll = true;
-            }
-            $elapsed = microtime(true) - $t0;
-
-            $pairHadError = $poolFailedAll;
-            foreach ($activePair as $slotIdx => $task) {
-                $gIdx = $task['groupIdx'];
-                $kind = $task['kind'];
-                if (! isset($groupResponses[$gIdx])) {
-                    $groupResponses[$gIdx] = ['entering' => null, 'leaving' => null, 'fps' => null, 'failed' => false];
-                }
-                $res = $resMap['q_'.$slotIdx] ?? null;
-                if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
-                    if ($kind === 'fps' && self::isHttpBadRequest($res)) {
-                        // Akvorado v2.0.0 does not support units="fps" (HTTP 400); treat fps as optional
-                        // so entering/leaving classification continues without failing the group.
-                        $fpsUnsupported = true;
-                        $groupResponses[$gIdx]['fps'] = null;
-                    } else {
-                        $groupResponses[$gIdx]['failed'] = true;
-                        $pairHadError = true;
-                    }
-                } else {
-                    $groupResponses[$gIdx][$kind] = $res['data'];
-                }
-
-                if ($kind === 'fps') {
-                    $deferredFinalize[] = $gIdx;
-                }
-            }
-
-            // Finalize groups only AFTER all tasks in this pair (including same-group "leaving") have populated $groupResponses.
-            foreach ($deferredFinalize as $gIdx) {
-                $finalizeGroup($gIdx);
-            }
-
-            if ($pairHadError) {
-                $consecutiveErrors++;
-                if ($consecutiveErrors >= self::MAX_CONSECUTIVE_ERRORS) {
-                    $stoppedEarly = true;
-                    $abortedByError = true;
-                    $stopReason = 'Akvorado returned repeated errors during the hourly quick scan; stopped cleanly and will continue in the next run.';
-                    $nextOffset = $pair[0]['groupIdx'];
-                    foreach ($groupResponses as $unfinishedIdx => $_u) {
-                        if (! isset($completedGroups[$unfinishedIdx])) {
-                            $nextOffset = (int) $unfinishedIdx;
-                            break;
-                        }
-                    }
-                    break;
-                }
-            } else {
-                $consecutiveErrors = 0;
-            }
-
-            if ($elapsed >= $slowThresholdSec) {
-                $consecutiveSlow++;
-                if ($consecutiveSlow >= self::MAX_CONSECUTIVE_SLOW) {
-                    $stoppedEarly = true;
-                    $stopReason = 'Akvorado responded slowly during the hourly quick scan; stopped cleanly and will continue in the next run.';
-                    $nextOffset = isset($queuePairs[$pairIdx + 1]) ? $queuePairs[$pairIdx + 1][0]['groupIdx'] : 0;
-                    foreach ($groupResponses as $unfinishedIdx => $_u) {
-                        if (! isset($completedGroups[$unfinishedIdx])) {
-                            $nextOffset = (int) $unfinishedIdx;
-                            break;
-                        }
-                    }
-                    break;
-                }
-            } else {
-                $consecutiveSlow = 0;
-            }
-
-            if ($pauseMs > 0 && isset($queuePairs[$pairIdx + 1])) {
-                usleep($pauseMs * 1000);
-            }
-        }
-
-        if (! $stoppedEarly && $consecutiveErrors > 0) {
-            $stoppedEarly = true;
-            $abortedByError = true;
-            $stopReason = 'Akvorado returned errors at the end of the hourly quick scan; stopped cleanly and will continue in the next run.';
-            foreach ($orderedGroupIndices as $ogIdx) {
-                if (! isset($completedGroups[$ogIdx])) {
-                    $nextOffset = $ogIdx;
-                    break;
-                }
-            }
-        }
-
-        // Any group that only partially ran before an early stop is marked unknown (never zero).
-        foreach ($groupResponses as $gIdx => $partial) {
-            if (isset($completedGroups[$gIdx])) {
-                continue;
-            }
-            foreach ($groups[$gIdx] as $canonIp) {
+        $markUnknown = static function (array $canonIps) use ($ipToDevices, &$byDevice, &$counts): void {
+            foreach ($canonIps as $canonIp) {
                 foreach ($ipToDevices[$canonIp] ?? [] as $did) {
                     $byDevice[$did] = [
                         'class' => self::SCAN_UNKNOWN,
@@ -1035,6 +912,208 @@ final class AutoDoubleCountingService
                     $counts[self::SCAN_UNKNOWN]++;
                 }
             }
+        };
+
+        // Mark currently-isolated bad exporters as unknown without querying them inside normal groups.
+        if ($isolatedBad !== []) {
+            $markUnknown(array_keys($isolatedBad));
+        }
+
+        // Phase A: Scan normal groups starting from $offset.
+        foreach ($orderedGroupIndices as $pos => $gIdx) {
+            if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
+                $stoppedEarly = true;
+                $stopReason = 'Scan time budget reached; remaining exporter groups will continue in the next run.';
+                $nextOffset = $gIdx;
+                break;
+            }
+
+            $groupCanonIps = $groups[$gIdx];
+            $scanRes = $this->scanOneIpGroup(
+                $groupCanonIps,
+                $canonToRawIp,
+                $startIso,
+                $endIso,
+                $startTs,
+                $nowTs,
+                $pauseMs,
+                $slowThresholdSec,
+                $fpsUnsupported,
+                $consecutiveSlow
+            );
+            $queryCount += $scanRes['queries'];
+
+            if ($scanRes['failed']) {
+                // Distinguish a bad exporter/group from an Akvorado-wide outage with one small probe.
+                $queryCount++;
+                if (! $this->probeAkvoradoHealth($nowTs)) {
+                    $markUnknown($groupCanonIps);
+                    $stoppedEarly = true;
+                    $abortedByError = true;
+                    $stopReason = 'Akvorado did not answer the health probe after a scan group failed; stopped cleanly and will skip the failed group on the next run.';
+                    $nextOffset = $groupsTotal > 1 ? (($gIdx + 1) % $groupsTotal) : 0;
+                    break;
+                }
+
+                // Akvorado answered the tiny health probe. If several groups fail in a row,
+                // Akvorado's grouped queries are overloaded — stop cleanly instead of hammering it.
+                $consecutiveGroupFailures++;
+                $markUnknown($groupCanonIps);
+                if ($consecutiveGroupFailures >= self::MAX_CONSECUTIVE_GROUP_FAILURES) {
+                    // Undo adding the consecutive outage groups to $nextFailedGroups so they are not falsely bisected.
+                    $dropCount = min($consecutiveGroupFailures - 1, count($nextFailedGroups));
+                    if ($dropCount > 0) {
+                        array_splice($nextFailedGroups, -$dropCount);
+                    }
+                    $stoppedEarly = true;
+                    $abortedByError = true;
+                    $stopReason = 'Akvorado returned repeated group scan errors; stopped cleanly and will continue from the next group.';
+                    $nextOffset = $groupsTotal > 1 ? (($gIdx + 1) % $groupsTotal) : 0;
+                    break;
+                }
+
+                // Isolated group failure — mark unknown, schedule halving in next run, and continue.
+                $groupsDone++;
+                if (count($groupCanonIps) === 1) {
+                    $isolatedBad[$groupCanonIps[0]] = $nowTs;
+                } else {
+                    $nextFailedGroups[] = $groupCanonIps;
+                }
+                continue;
+            }
+
+            $consecutiveGroupFailures = 0;
+            $groupsDone++;
+            $recordClassified($scanRes['classified']);
+
+            if ($scanRes['slowTriggered']) {
+                $stoppedEarly = true;
+                $stopReason = 'Akvorado responded slowly during the hourly quick scan; stopped cleanly and will continue in the next run.';
+                $nextOffset = isset($orderedGroupIndices[$pos + 1]) ? $orderedGroupIndices[$pos + 1] : 0;
+                break;
+            }
+
+            if ($pauseMs > 0 && isset($orderedGroupIndices[$pos + 1])) {
+                usleep($pauseMs * 1000);
+            }
+        }
+
+        // Phase B: Re-test any expired (> 24h) isolated bad exporters individually (1-IP probe).
+        foreach ($expiredIsolatedToRetry as $retryIp) {
+            if ($stoppedEarly || (microtime(true) - $startedMono) >= $maxRunSeconds) {
+                $isolatedBad[$retryIp] = $nowTs;
+                $markUnknown([$retryIp]);
+                continue;
+            }
+            $scanRes = $this->scanOneIpGroup(
+                [$retryIp],
+                $canonToRawIp,
+                $startIso,
+                $endIso,
+                $startTs,
+                $nowTs,
+                $pauseMs,
+                $slowThresholdSec,
+                $fpsUnsupported,
+                $consecutiveSlow
+            );
+            $queryCount += $scanRes['queries'];
+            if ($scanRes['failed']) {
+                $queryCount++;
+                if (! $this->probeAkvoradoHealth($nowTs)) {
+                    $markUnknown([$retryIp]);
+                    $isolatedBad[$retryIp] = $nowTs;
+                    $stoppedEarly = true;
+                    $abortedByError = true;
+                    $stopReason = 'Akvorado did not answer the health probe while re-testing an isolated exporter; stopped cleanly.';
+                    break;
+                }
+                $isolatedBad[$retryIp] = $nowTs;
+                $markUnknown([$retryIp]);
+            } else {
+                $recordClassified($scanRes['classified']);
+            }
+        }
+
+        // Phase C: Bisect previously failed groups in halves until the failing exporter(s) are found,
+        // respecting the per-run cap on extra split queries ($maxSplitQueries).
+        while ($splitQueue !== [] && ! $stoppedEarly) {
+            if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
+                $stoppedEarly = true;
+                $stopReason = 'Scan time budget reached while splitting failed groups; remaining halves will continue in the next run.';
+                break;
+            }
+            $neededQueries = $fpsUnsupported ? 2 : 3;
+            if ($splitExtraQueries + $neededQueries > $maxSplitQueries) {
+                $splitLimitReached = true;
+                break;
+            }
+
+            $subIps = array_shift($splitQueue);
+            $scanRes = $this->scanOneIpGroup(
+                $subIps,
+                $canonToRawIp,
+                $startIso,
+                $endIso,
+                $startTs,
+                $nowTs,
+                $pauseMs,
+                $slowThresholdSec,
+                $fpsUnsupported,
+                $consecutiveSlow
+            );
+            $queryCount += $scanRes['queries'];
+            $splitExtraQueries += $scanRes['queries'];
+
+            if ($scanRes['failed']) {
+                $queryCount++;
+                if (! $this->probeAkvoradoHealth($nowTs)) {
+                    $nextFailedGroups[] = $subIps;
+                    $markUnknown($subIps);
+                    $stoppedEarly = true;
+                    $abortedByError = true;
+                    $stopReason = 'Akvorado did not answer the health probe while splitting a failed scan group; stopped cleanly.';
+                    break;
+                }
+
+                if (count($subIps) <= 1) {
+                    if (isset($subIps[0])) {
+                        $isolatedBad[$subIps[0]] = $nowTs;
+                    }
+                    $markUnknown($subIps);
+                } else {
+                    $mid = intdiv(count($subIps), 2);
+                    $splitQueue[] = array_slice($subIps, 0, $mid);
+                    $splitQueue[] = array_slice($subIps, $mid);
+                }
+                continue;
+            }
+
+            $recordClassified($scanRes['classified']);
+
+            if ($scanRes['slowTriggered']) {
+                $stoppedEarly = true;
+                $stopReason = 'Akvorado responded slowly while splitting a failed scan group; stopped cleanly.';
+                break;
+            }
+            if ($pauseMs > 0 && $splitQueue !== []) {
+                usleep($pauseMs * 1000);
+            }
+        }
+
+        // Preserve any remaining un-scanned halves for the next run and mark them unknown for this run.
+        foreach ($splitQueue as $remIps) {
+            $nextFailedGroups[] = $remIps;
+            $markUnknown($remIps);
+        }
+
+        $readableFailedGroups = [];
+        foreach ($nextFailedGroups as $fg) {
+            $readableFailedGroups[] = array_map(static fn (string $c): string => $canonToRawIp[$c] ?? $c, $fg);
+        }
+        $readableIsolatedBad = [];
+        foreach ($isolatedBad as $c => $ts) {
+            $readableIsolatedBad[$canonToRawIp[$c] ?? $c] = $ts;
         }
 
         return [
@@ -1043,10 +1122,174 @@ final class AutoDoubleCountingService
             'groupsTotal' => $groupsTotal,
             'groupsDone' => $groupsDone,
             'nextOffset' => $stoppedEarly ? $nextOffset : 0,
+            'failedGroups' => $readableFailedGroups,
+            'isolatedBadExporters' => $readableIsolatedBad,
+            'splitExtraQueries' => $splitExtraQueries,
+            'splitExtraQueriesLimit' => $maxSplitQueries,
+            'splitLimitReached' => $splitLimitReached,
             'queryCount' => $queryCount,
             'stoppedEarly' => $stoppedEarly,
             'abortedByError' => $abortedByError,
             'stopReason' => $stopReason,
+        ];
+    }
+
+    /**
+     * Execute entering, leaving, and optional fps scan queries for one group of canonical exporter IPs,
+     * keeping at most 2 Akvorado queries concurrent in any pool.
+     *
+     * @param list<string> $groupCanonIps
+     * @param array<string,string> $canonToRawIp
+     * @return array{
+     *     failed:bool,
+     *     queries:int,
+     *     slowTriggered:bool,
+     *     classified:array<string,array{class:string,entering_bps:?float,leaving_bps:?float,fps:?float}>
+     * }
+     */
+    private function scanOneIpGroup(
+        array $groupCanonIps,
+        array $canonToRawIp,
+        string $startIso,
+        string $endIso,
+        int $startTs,
+        int $endTs,
+        int $pauseMs,
+        float $slowThresholdSec,
+        bool &$fpsUnsupported,
+        int &$consecutiveSlow
+    ): array {
+        $rawIps = array_map(static fn (string $c): string => $canonToRawIp[$c], $groupCanonIps);
+        $expClause = FlowQuery::multiExporterFilter($rawIps, [], []);
+        $qLimit = max(1, count($rawIps));
+
+        $pairReqs = [
+            'entering' => [
+                'endpoint' => 'graph/line',
+                'payload' => [
+                    'start' => $startIso,
+                    'end' => $endIso,
+                    'filter' => '('.$expClause.') AND InIfName != ""',
+                    'dimensions' => ['ExporterAddress'],
+                    'limit' => $qLimit,
+                    'limitType' => 'avg',
+                    'units' => 'l3bps',
+                    'points' => 12,
+                    'bidirectional' => false,
+                ],
+            ],
+            'leaving' => [
+                'endpoint' => 'graph/line',
+                'payload' => [
+                    'start' => $startIso,
+                    'end' => $endIso,
+                    'filter' => '('.$expClause.') AND InIfName = ""',
+                    'dimensions' => ['ExporterAddress'],
+                    'limit' => $qLimit,
+                    'limitType' => 'avg',
+                    'units' => 'l3bps',
+                    'points' => 12,
+                    'bidirectional' => false,
+                ],
+            ],
+        ];
+
+        $queries = 2;
+        $slowTriggered = false;
+        $t0 = microtime(true);
+        try {
+            $resMap = $this->client->postPool($pairReqs);
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: automatic quick scan pool failed', ['exception_type' => get_class($e)]);
+
+            return ['failed' => true, 'queries' => $queries, 'slowTriggered' => false, 'classified' => []];
+        }
+        $elapsed = microtime(true) - $t0;
+        if ($elapsed >= $slowThresholdSec) {
+            $consecutiveSlow++;
+            if ($consecutiveSlow >= self::MAX_CONSECUTIVE_SLOW) {
+                $slowTriggered = true;
+            }
+        } else {
+            $consecutiveSlow = 0;
+        }
+
+        $entRes = $resMap['entering'] ?? null;
+        $lvRes = $resMap['leaving'] ?? null;
+        if (
+            ! is_array($entRes) || empty($entRes['ok']) || ! is_array($entRes['data'] ?? null)
+            || ! is_array($lvRes) || empty($lvRes['ok']) || ! is_array($lvRes['data'] ?? null)
+        ) {
+            return ['failed' => true, 'queries' => $queries, 'slowTriggered' => $slowTriggered, 'classified' => []];
+        }
+
+        $fpsData = null;
+        if (! $fpsUnsupported) {
+            if ($pauseMs > 0) {
+                usleep($pauseMs * 1000);
+            }
+            $queries++;
+            $t1 = microtime(true);
+            try {
+                $fpsMap = $this->client->postPool([
+                    'fps' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso,
+                            'end' => $endIso,
+                            'filter' => $expClause,
+                            'dimensions' => ['ExporterAddress'],
+                            'limit' => $qLimit,
+                            'limitType' => 'avg',
+                            'units' => 'fps',
+                            'points' => 12,
+                            'bidirectional' => false,
+                        ],
+                    ],
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('Akvorado plugin: automatic quick scan fps query failed', ['exception_type' => get_class($e)]);
+
+                return ['failed' => true, 'queries' => $queries, 'slowTriggered' => $slowTriggered, 'classified' => []];
+            }
+            $elapsedFps = microtime(true) - $t1;
+            if ($elapsedFps >= $slowThresholdSec) {
+                $consecutiveSlow++;
+                if ($consecutiveSlow >= self::MAX_CONSECUTIVE_SLOW) {
+                    $slowTriggered = true;
+                }
+            } else {
+                $consecutiveSlow = 0;
+            }
+
+            $fpsRes = $fpsMap['fps'] ?? null;
+            if (! is_array($fpsRes) || empty($fpsRes['ok']) || ! is_array($fpsRes['data'] ?? null)) {
+                if (self::isHttpBadRequest($fpsRes)) {
+                    $fpsUnsupported = true;
+                    $fpsData = null;
+                } else {
+                    return ['failed' => true, 'queries' => $queries, 'slowTriggered' => $slowTriggered, 'classified' => []];
+                }
+            } else {
+                $fpsData = $fpsRes['data'];
+            }
+        }
+
+        $classified = self::classifyGroupResponses(
+            $groupCanonIps,
+            $entRes['data'],
+            $lvRes['data'],
+            $fpsData,
+            false,
+            $endTs,
+            $startTs
+        );
+
+        return [
+            'failed' => false,
+            'queries' => $queries,
+            'slowTriggered' => $slowTriggered,
+            'classified' => $classified,
         ];
     }
 

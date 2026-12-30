@@ -396,6 +396,134 @@ $r2b = $svc2b->run(['nowTs' => $T0, 'limit' => 50, 'pauseMs' => 0, 'devices' => 
 $autoAfter2b = RecordMode::parseAutoMap($backing2b->dbRow['auto_exporter_record_modes'] ?? '{}');
 $check(! isset($autoAfter2b[1]) && (int) ($r2b['safetyReverts'] ?? 0) === 1, 'Point 2: valid safety return from Group 0 is NOT cancelled when Group 1 fails');
 
+// =============================================================================
+// POINT 3: FAILING SCAN GROUP
+//   - Group fails + health probe OK -> mark group unknown, continue remaining groups
+//   - Next run halves failed group until single bad exporter is isolated (other 49 scanned)
+//   - Extra split queries are capped per run and the limit is reported
+//   - Early stop due to failed group does NOT start the next run with the group that failed
+// =============================================================================
+v0400_reset_env();
+$backing3 = new SharedSettingsBacking();
+$backing3->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 150,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{}',
+];
+Plugin::$backing = $backing3;
+$pm3 = new RealisticPluginManager($backing3);
+
+$devs3 = [];
+$ports3 = [];
+for ($i = 1; $i <= 120; $i++) {
+    $ip = '198.51.100.'.(100 + $i); // .101..220 (lexicographically ordered!)
+    $devs3[] = new Device([
+        'device_id' => $i,
+        'hostname' => sprintf('f3-%03d.example.net', $i),
+        'ip' => $ip,
+        'os' => 'aos7',
+        'hardware' => 'OS6900-X20',
+        'version' => '8.9.221.R03',
+    ]);
+    for ($p = 1; $p <= 3; $p++) {
+        $ports3[$i][] = new Port([
+            'port_id' => ($i * 10) + $p,
+            'device_id' => $i,
+            'ifIndex' => 100 + $p,
+            'ifName' => '1/1/'.$p,
+            'ifType' => 'ethernetCsmacd',
+            'ifOutOctets_rate' => 2_500_000.0,
+        ]);
+    }
+}
+Device::$records = $devs3;
+RrdSeriesReader::$handler = static fn (): array => ['in_bps' => 0.0, 'out_bps' => 20_000_000.0];
+
+$poisonIp = '198.51.100.117'; // inside Group 0 (.101..150)
+$healthDown3 = false;
+Http::$handler = static function (string $m, string $url, array $payload) use ($poisonIp, &$healthDown3): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $dims = (array) ($payload['dimensions'] ?? []);
+    $pts = (int) ($payload['points'] ?? 12);
+
+    if ($dims === [] && $filter === '') {
+        return $healthDown3
+            ? new Response(503, ['error' => 'Akvorado down'])
+            : new Response(200, v0400_make_line_payload(['total' => 100_000_000.0], $sTs, $eTs, $pts));
+    }
+
+    if ($dims === ['ExporterAddress']) {
+        if (str_contains($filter, $poisonIp)) {
+            return new Response(500, ['error' => 'Corrupt exporter record for '.$poisonIp]);
+        }
+        $map = [];
+        for ($i = 1; $i <= 120; $i++) {
+            $ip = '198.51.100.'.(100 + $i);
+            if (str_contains($filter, $ip)) {
+                $map[$ip] = ($payload['units'] ?? '') === 'fps' ? 1.0 : 60_000_000.0;
+            }
+        }
+
+        return new Response(200, v0400_make_line_payload($map, $sTs, $eTs, $pts));
+    }
+
+    if ($dims === []) {
+        $v = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 60_000_000.0 : 120_000_000.0;
+
+        return new Response(200, v0400_make_line_payload(['total' => $v], $sTs, $eTs, $pts));
+    }
+    $per = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 20_000_000.0 : 40_000_000.0;
+
+    return new Response(200, v0400_make_line_payload(['1/1/1' => $per, '1/1/2' => $per, '1/1/3' => $per], $sTs, $eTs, $pts));
+};
+
+$store3 = AutoDetectionStore::inMemory();
+$svc3 = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store3, $pm3);
+
+// Run 1 (T0): Group 0 fails while health probe succeeds -> Group 0 unknown, Groups 1 & 2 (70 switches) scanned & checked!
+$r3_1 = $svc3->run(['nowTs' => $T0, 'limit' => 150, 'pauseMs' => 0, 'devices' => $devs3, 'portsByDevice' => $ports3]);
+$check(empty($r3_1['abortedByError']) && empty($r3_1['stoppedEarly']), 'Point 3 Run 1: single bad group with healthy probe continues remaining groups');
+$check((int) ($r3_1['detailedChecked'] ?? 0) === 70, 'Point 3 Run 1: 70 switches in Groups 1 & 2 were detailed-checked (got '.($r3_1['detailedChecked'] ?? 0).')');
+
+// Run 2 (T0 + 3600): Failed Group 0 is bisected in halves -> other 49 scanned & checked, Groups 1 & 2 confirm (70 set)!
+$r3_2 = $svc3->run(['nowTs' => $T0 + 3600, 'limit' => 150, 'pauseMs' => 0, 'devices' => $devs3, 'portsByDevice' => $ports3]);
+$auto3_2 = RecordMode::parseAutoMap($backing3->dbRow['auto_exporter_record_modes'] ?? '{}');
+$check(count($auto3_2) === 70, 'Point 3 Run 2: all 70 switches in Groups 1 & 2 confirmed Leaving only (got '.count($auto3_2).')');
+$check((int) ($r3_2['splitExtraQueries'] ?? 0) > 0 && (int) ($r3_2['splitExtraQueriesLimit'] ?? 0) > 0, 'Point 3 Run 2: reports extra split queries and configured limit');
+$check(in_array($poisonIp, (array) ($r3_2['isolatedBadExporters'] ?? []), true), 'Point 3 Run 2: isolated the single failing exporter '.$poisonIp);
+
+// Run 3 (T0 + 7200): The 49 healthy peers from Group 0 confirm Leaving -> 119 of 120 switches set!
+$r3_3 = $svc3->run(['nowTs' => $T0 + 7200, 'limit' => 150, 'pauseMs' => 0, 'devices' => $devs3, 'portsByDevice' => $ports3]);
+$auto3_3 = RecordMode::parseAutoMap($backing3->dbRow['auto_exporter_record_modes'] ?? '{}');
+$check(count($auto3_3) === 119 && ! isset($auto3_3[17]), 'Point 3 Run 3: 119 of 120 switches set to Leaving only, only bad #17 unset (got '.count($auto3_3).')');
+
+// Extra split query limit enforcement (cap at 6 extra queries per run):
+$store3Cap = AutoDetectionStore::inMemory();
+$svc3Cap = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store3Cap, $pm3);
+$svc3Cap->run(['nowTs' => $T0, 'limit' => 1, 'pauseMs' => 0, 'devices' => $devs3, 'portsByDevice' => $ports3]); // fails Group 0
+$r3Cap = $svc3Cap->run(['nowTs' => $T0 + 3600, 'limit' => 1, 'pauseMs' => 0, 'maxSplitQueries' => 6, 'devices' => $devs3, 'portsByDevice' => $ports3]);
+$check(
+    ! empty($r3Cap['splitLimitReached'])
+    && (int) ($r3Cap['splitExtraQueriesLimit'] ?? 0) === 6
+    && (int) ($r3Cap['splitExtraQueries'] ?? 999) <= 6,
+    'Point 3: maxSplitQueries caps extra split queries and reports splitLimitReached=true'
+);
+
+// Early stop due to failed group (Akvorado outage on Group 0): nextScanOffset must NOT be 0!
+$healthDown3 = true;
+$store3Stop = AutoDetectionStore::inMemory();
+$svc3Stop = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store3Stop, $pm3);
+$r3Stop = $svc3Stop->run(['nowTs' => $T0, 'limit' => 1, 'pauseMs' => 0, 'devices' => $devs3, 'portsByDevice' => $ports3]);
+$check(! empty($r3Stop['stoppedEarly']) && (int) ($r3Stop['nextScanOffset'] ?? 0) === 1, 'Point 3: early stop after failed Group 0 sets nextScanOffset=1 (skips failed group; got '.($r3Stop['nextScanOffset'] ?? -1).')');
+
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
     exit(1);

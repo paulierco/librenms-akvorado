@@ -141,6 +141,9 @@
                         @if(isset($runMeta['akvorado_queries']))
                             · Queries: {{ (int) $runMeta['akvorado_queries'] }}
                         @endif
+                        @if(!empty($runMeta['split_extra_queries']) || !empty($runMeta['split_limit_reached']))
+                            · Split queries: {{ (int) ($runMeta['split_extra_queries'] ?? 0) }}/{{ (int) ($runMeta['split_extra_queries_limit'] ?? 42) }}@if(!empty($runMeta['split_limit_reached'])) (limit reached)@endif
+                        @endif
                         @if(($runMeta['last_status'] ?? '') === 'stopped_early' && !empty($runMeta['last_error']))
                             · <span class="text-warning"><strong>Stopped early:</strong> {{ $runMeta['last_error'] }}</span>
                         @endif

@@ -147,6 +147,15 @@ final class DetectDoubleCountingCommand extends Command
             (int) ($result['durationMs'] ?? 0)
         ));
 
+        if (! empty($result['splitExtraQueries']) || ! empty($result['splitLimitReached'])) {
+            $this->line(sprintf(
+                'Failed-group halving queries: %d / %d limit%s.',
+                (int) ($result['splitExtraQueries'] ?? 0),
+                (int) ($result['splitExtraQueriesLimit'] ?? AutoDoubleCountingService::DEFAULT_MAX_SPLIT_QUERIES),
+                ! empty($result['splitLimitReached']) ? ' (limit reached; remaining halves will continue in next run)' : ''
+            ));
+        }
+
         if (! empty($result['stoppedEarly']) && ! empty($result['stopReason'])) {
             $this->warn('Stopped early: '.$result['stopReason']);
         }
