@@ -1205,11 +1205,11 @@ namespace {
         }
         $sTs = strtotime((string) ($payload['start'] ?? ''));
         $eTs = strtotime((string) ($payload['end'] ?? ''));
-        $akvWindowsSeen[] = [$sTs, $eTs, $eTs - $sTs, (string) ($payload['units'] ?? '')];
+        $pts = (int) ($payload['points'] ?? 12);
+        $akvWindowsSeen[] = [$sTs, $eTs, $eTs - $sTs, (string) ($payload['units'] ?? ''), $pts];
         $filter = (string) ($payload['filter'] ?? '');
         $dims = (array) ($payload['dimensions'] ?? []);
         $units = (string) ($payload['units'] ?? 'l2bps');
-        $pts = (int) ($payload['points'] ?? 12);
 
         if ($dims === []) {
             // Whole switch: 4 ports * 2 Mbps = 8 Mbps SNMP; All = 16 Mbps (200%), Leaving = 8 Mbps (100%), Entering = 8 Mbps (100%)
@@ -1246,12 +1246,17 @@ namespace {
             $has24hRrd = true;
         }
     }
-    foreach ($akvWindowsSeen as [$s, $e, $span, $u]) {
+    $has24hFps5m = false;
+    foreach ($akvWindowsSeen as [$s, $e, $span, $u, $ptsSeen]) {
         if ($s === $T0 - 86400 && $e === $T0 && $span === 86400 && $u === 'fps') {
             $has24hFps = true;
+            if ($ptsSeen === 288) {
+                $has24hFps5m = true;
+            }
         }
     }
     $check($has24hRrd && $has24hFps, 'SNMP RRD and Akvorado fps query cover the exact same 24h time window');
+    $check($has24hFps5m, '24h quiet-switch fps query uses 288 points (5-minute consolidated buckets) to avoid Akvorado hourly int(fps) truncation');
 
     // Now drop flow records below 1,000 in 24h (0.005 fps * 86400 = 432 records < 1,000) -> MUST NOT qualify!
     $quietFpsPerPort = 0.005;

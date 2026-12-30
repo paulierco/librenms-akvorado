@@ -192,6 +192,7 @@ def seed_fleet(compose_file: str, project: str, now_ts: int) -> None:
         ts_offset_sec_sql: str,
         bytes_mult: int = 1,
         src_port_offset_sql: str | None = None,
+        sampling_rate_override: int | None = None,
     ) -> str:
         parts: list[str] = []
         for name, ctype in cols:
@@ -205,11 +206,13 @@ def seed_fleet(compose_file: str, project: str, now_ts: int) -> None:
                 parts.append(f"CAST(Bytes * {bytes_mult} AS {ctype})")
             elif name == "Packets" and bytes_mult != 1:
                 parts.append(f"CAST(Packets * {bytes_mult} AS {ctype})")
+            elif name == "SamplingRate" and sampling_rate_override is not None:
+                parts.append(f"CAST({sampling_rate_override} AS {ctype})")
             elif name == "SrcPort" and src_port_offset_sql is not None:
                 parts.append(f"CAST(SrcPort + {src_port_offset_sql} AS {ctype})")
             elif name == "SrcAS" and src_port_offset_sql is not None:
                 # SrcAS is part of Akvorado's consolidated table sorting keys (flows_1m0s/5m0s/1h0m0s),
-                # so distinct private/documentation ASNs (RFC 5398: 64512+) preserve distinct rows in flows_1h0m0s.
+                # so distinct private/documentation ASNs (RFC 5398: 64512+) preserve distinct rows in flows_5m0s.
                 parts.append(f"CAST(64512 + ({src_port_offset_sql}) AS {ctype})")
             else:
                 parts.append(name)
@@ -273,35 +276,62 @@ def seed_fleet(compose_file: str, project: str, now_ts: int) -> None:
     ch_query(compose_file, project, sql_lv_only)
 
     # 5. Quiet double-record switches (#111..#118):
-    #    60 distinct SrcPorts per hour x 1 sample (15 MB L2B) = 900 MB/hr = EXACT 2.000 Mbps L2 per port!
-    #    Over 24h: 60 * 24 = 1,440 consolidated flow rows per port per direction (2,880 total >= 1,000!)
-    #    Seed 28 hours (hr = 0..27) so 24h checks at now-2h, now-1h, and now all see a complete 24h window!
-    sel_quiet = build_select(
+    #    Akvorado's graph/line casts each bucket's COUNT(*)/interval to an integer (`int(xps)`).
+    #    With 5-minute buckets (points=288 -> flows_5m0s, 300s), each 5-minute burst needs >= 300
+    #    consolidated rows (1 fps) to register.
+    #    - 4 burst hours (hr in 3, 9, 15, 21 — strictly inside ALL THREE 24h windows t1/t2/t3):
+    #      300 distinct SrcAS rows/dir (600 total rows in ONE 5m bucket = 2.0 fps -> 600 counted rows/burst
+    #      x 4 bursts = 2,400 counted flow records >= 1,000!), SamplingRate=2000 (3 MB L2B/row -> 900 MB/hr = EXACT 2.000 Mbps!).
+    #    - 24 non-burst hours (hr in 0..27 excluding 3, 9, 15, 21 — includes hr=0,1,2 for 1h quickScan):
+    #      12 x 5m slots with bytes_mult=5 (75 MB L2B/5m = 900 MB/hr = EXACT 2.000 Mbps!).
+    sel_quiet_burst = build_select(
         "concat('203.0.113.', toString(100 + sw_idx))",
-        "hr.number * 3600 + sp.number * 60 + 30",
+        "hr.number * 3600 + 1505 + (sp.number % 290)",
         bytes_mult=1,
-        src_port_offset_sql="sp.number * 10",
+        src_port_offset_sql="sp.number",
+        sampling_rate_override=2000,
     )
-    sql_quiet = (
+    sql_quiet_burst = (
         f"INSERT INTO flows ({col_names}) "
-        f"SELECT {sel_quiet} "
+        f"SELECT {sel_quiet_burst} "
         f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) LIMIT 6) AS tpl "
         f"CROSS JOIN (SELECT number + 111 AS sw_idx FROM numbers(0, 8)) AS sw "
-        f"CROSS JOIN numbers(0, 28) AS hr "
-        f"CROSS JOIN numbers(0, 60) AS sp"
+        f"CROSS JOIN (SELECT number FROM numbers(0, 28) WHERE number IN (3, 9, 15, 21)) AS hr "
+        f"CROSS JOIN numbers(0, 300) AS sp"
     )
-    ch_query(compose_file, project, sql_quiet)
+    ch_query(compose_file, project, sql_quiet_burst)
+
+    sel_quiet_bg = build_select(
+        "concat('203.0.113.', toString(100 + sw_idx))",
+        "hr.number * 3600 + slot.number * 300 + 60",
+        bytes_mult=5,
+    )
+    sql_quiet_bg = (
+        f"INSERT INTO flows ({col_names}) "
+        f"SELECT {sel_quiet_bg} "
+        f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) LIMIT 6) AS tpl "
+        f"CROSS JOIN (SELECT number + 111 AS sw_idx FROM numbers(0, 8)) AS sw "
+        f"CROSS JOIN (SELECT number FROM numbers(0, 28) WHERE number NOT IN (3, 9, 15, 21)) AS hr "
+        f"CROSS JOIN numbers(0, 12) AS slot"
+    )
+    ch_query(compose_file, project, sql_quiet_bg)
 
     # 6. Ultra-quiet double-record switches (#119..#120):
-    #    6 distinct SrcPorts per hour x 1 sample = 90 MB/hr = 200 Kbps L2 per port,
-    #    only 6 * 24 = 144 rows/direction (288 total < 1,000!) -> tooQuiet -> #119 uses same_model!
+    #    12 x 5m slots/hr with SamplingRate=1000, bytes_mult=5 -> 7.5 MB L2B/5m = EXACT 200 Kbps L2 per port,
+    #    only 2 rows/5m bucket (< 1 fps -> 0 < 1,000 counted rows) -> tooQuiet -> #119 uses same_model, #120 stays unclear!
+    sel_ultra_quiet = build_select(
+        "concat('203.0.113.', toString(100 + sw_idx))",
+        "hr.number * 3600 + slot.number * 300 + 60",
+        bytes_mult=5,
+        sampling_rate_override=1000,
+    )
     sql_ultra_quiet = (
         f"INSERT INTO flows ({col_names}) "
-        f"SELECT {sel_quiet} "
+        f"SELECT {sel_ultra_quiet} "
         f"FROM (SELECT {col_names} FROM flows WHERE {tpl_cond} AND TimeReceived >= toDateTime({tpl_ts - 30}) LIMIT 6) AS tpl "
         f"CROSS JOIN (SELECT number + 119 AS sw_idx FROM numbers(0, 2)) AS sw "
         f"CROSS JOIN numbers(0, 28) AS hr "
-        f"CROSS JOIN numbers(0, 6) AS sp"
+        f"CROSS JOIN numbers(0, 12) AS slot"
     )
     ch_query(compose_file, project, sql_ultra_quiet)
 

@@ -1520,7 +1520,7 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     fps_code, _, _ = http_json(
         f"{args.akvorado_url}/api/v0/console/graph/line",
         method="POST",
-        payload={
+        body_obj={
             "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base_ts - 3600)),
             "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base_ts)),
             "filter": "ExporterAddress = 203.0.113.101",

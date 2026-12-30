@@ -293,6 +293,11 @@ python3 "${SCRIPT_DIR}/seed_clickhouse_steady.py" seed-fleet \
   --compose-file "$COMPOSE_FILE" \
   --project "$PROJECT_NAME" \
   --now-ts "$FLEET_BASE_TS"
+# Refresh Akvorado Console's cached flowsTables metadata (oldest timestamps of flows_1m0s/5m0s/1h0m0s)
+# after backfilling 28h of fleet flows; Console refreshes 10s after start and then every 10 minutes.
+dc restart akvorado-console
+wait_for_url "Akvorado Console (after fleet seed)" "${AKVORADO_URL}/api/v0/console/configuration" 60
+sleep 12
 
 if ! python3 "${SCRIPT_DIR}/verify_e2e.py" \
   --phase auto-fleet \

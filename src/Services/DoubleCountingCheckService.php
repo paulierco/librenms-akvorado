@@ -908,9 +908,11 @@ final class DoubleCountingCheckService
                 ];
             }
             if ($quietWindow) {
-                // Akvorado summary tables combine flow records into consolidated rows, so the
-                // flow count derived from `fps` over 24 hours is a conservative lower limit on
-                // actual received flow records. Never force the raw table for 24h just for exact counts.
+                // Akvorado summary tables combine flow records into consolidated rows, and Akvorado's
+                // graph/line handler casts each bucket's COUNT(*)/interval to an integer (`int(xps)`).
+                // Requesting 5-minute buckets (points=288 -> flows_5m0s, still a consolidated summary
+                // table, never raw flows) avoids zeroing out quiet bursts below 3,600 rows/hour while
+                // keeping the result a conservative lower bound on received flow records.
                 $requests['fps_'.$chunkIdx] = [
                     'endpoint' => 'graph/line',
                     'payload' => [
@@ -921,7 +923,7 @@ final class DoubleCountingCheckService
                         'limit' => $limit,
                         'limitType' => 'avg',
                         'units' => 'fps',
-                        'points' => $seriesPoints,
+                        'points' => 288,
                         'bidirectional' => false,
                     ],
                 ];
