@@ -1,0 +1,102 @@
+name: Weekly Upstream E2E (LibreNMS master + Akvorado main)
+
+# Non-blocking weekly compatibility check against moving upstream images.
+# Failures do not block releases; instead, one tracking issue is opened or updated.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: e2e-upstream-weekly
+  cancel-in-progress: false
+
+jobs:
+  e2e-upstream:
+    name: E2E upstream (LibreNMS edge + Akvorado main)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository (full history for v0.37.0 upgrade check)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Run real E2E suite against LibreNMS edge (master) and Akvorado main
+        id: e2e
+        continue-on-error: true
+        env:
+          E2E_LIBRENMS_TAG: edge
+          E2E_AKVORADO_IMAGE: ghcr.io/akvorado/akvorado:main
+          E2E_KAFKA_TAG: '4.3.2'
+          E2E_VALKEY_TAG: '9.1.5'
+          E2E_CLICKHOUSE_TAG: '26.8.81'
+          E2E_MARIADB_TAG: '12.3.4'
+          E2E_REDIS_TAG: '7.2.17-alpine'
+          E2E_LOG_DIR: ${{ runner.temp }}/e2e-upstream-logs
+        run: bash tests/e2e/run.sh
+
+      - name: Upload sanitized logs on failure
+        if: steps.e2e.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-upstream-logs-${{ github.run_id }}
+          path: ${{ runner.temp }}/e2e-upstream-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Open or update tracking issue on failure
+        if: steps.e2e.outcome == 'failure'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const title = 'Weekly upstream E2E test failed (LibreNMS master + Akvorado main)';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const nowUtc = new Date().toISOString();
+            const body = [
+              'The weekly non-blocking upstream E2E test against **LibreNMS `edge` (master)** and **Akvorado `main`** failed.',
+              '',
+              `- **Latest failing run:** ${runUrl}`,
+              `- **Commit:** \`${context.sha}\``,
+              `- **Timestamp (UTC):** ${nowUtc}`,
+              '- **Sanitized logs:** attached as a workflow artifact on the failing run.',
+              '',
+              '_This workflow does not block releases. Check whether an upstream LibreNMS or Akvorado change broke plugin compatibility._',
+            ].join('\n');
+
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 50,
+            });
+            const existing = issues.data.find((i) => !i.pull_request && i.title === title);
+            if (existing) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body: `Still failing on \`${context.sha}\` at ${nowUtc}: ${runUrl}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+            }
+
+      - name: Mark job failed if upstream E2E failed
+        if: steps.e2e.outcome == 'failure'
+        run: exit 1

@@ -535,7 +535,7 @@
                             </p>
                         </div>
                     @endif
-                    @if($data['selectedPort'] && ($data['selectedPort']->ifType ?? '') === 'ieee8023adLag' && count($data['panel']['lagMembers'] ?? []) === 0)
+                    @if($data['selectedPort'] && \LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers::isLagPort($data['selectedPort']) && count($data['panel']['lagMembers'] ?? []) === 0)
                         <div class="alert alert-info" style="margin:12px 0 0">
                             No LAG-member mapping is available from LibreNMS: this switch exposes no IF-MIB
                             <code>ports_stack</code> relationships for its aggregates, and the plugin deliberately

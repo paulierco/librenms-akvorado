@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.39.0
+
+- **Real Akvorado + Real LibreNMS End-to-End Test Suite (`tests/e2e/`, `.github/workflows/tests.yml`, `.github/workflows/e2e-upstream-weekly.yml`):**
+  - Added a self-contained Docker Compose E2E stack (`tests/e2e/docker-compose.yml`) running real Akvorado (`orchestrator`, `inlet`, `outlet`, `console`, Kafka, ClickHouse, Valkey/Redis) and real LibreNMS with MariaDB and Redis, pinned to exact image versions with all published ports bound strictly to `127.0.0.1` and ephemeral generated passwords.
+  - Added a deterministic pure-Python **sFlow v5** UDP sender (`tests/e2e/sflow_sender.py`) and Akvorado static metadata config (`tests/e2e/akvorado/`) simulating three RFC 5737 switches: `S1` (ingress-only), `S2` (OmniSwitch AOS 8 style double records with `Input = 0` leaving copies), and `S3` (LAG `0/4` + members `1/1/23`, `2/1/23`).
+  - Added a real LibreNMS Eloquent seeder (`tests/e2e/seed_librenms.php`) and real HTTP verifier (`tests/e2e/verify_e2e.py`) orchestrated by one laptop- and CI-ready command (`tests/e2e/run.sh`) testing plugin installation via `./lnms plugin:add`, `v0.37.0 → v0.39.0` upgrade preservation, Akvorado `InIfName = ""` pre-checks, fixed-window total bytes accuracy (±2%), `All records` / `Leaving only` / `Entering only` modes, double-counting recommendations, LAG display with and without `ports_stack`, custom port name add/rename/remove, REST + MCP numerical parity, restricted-user isolation, and `< 15s` Akvorado-outage behavior with zero PHP errors/warnings in `librenms.log`.
+  - Added a required `e2e` matrix job to `.github/workflows/tests.yml` (newest and oldest supported LibreNMS + Akvorado releases, blocking releases on failure) plus a separate non-blocking weekly upstream workflow (`.github/workflows/e2e-upstream-weekly.yml`) testing LibreNMS `edge` (master) and Akvorado `main`.
+  - Added an A6 speed report helper (`tests/e2e/measure_speed.php`) measuring Akvorado HTTP request counts, DB query counts, and load times (cold and warm cache) across all tested pages plus MCP `find_devices_and_ports` on 200 devices / 10,000 ports.
+- **Shared LAG Detection & Vendor LAG Support for Cisco IOS / IOS-XE, HP ProCurve, and Juniper (`LagMembers`, `RecordMode`, `DoubleCountingCheckService`, `FlowFormatter`, `LagAnalysisService`, `AkvoradoAnalyticsApiService`, MCP tools, `akvorado.blade.php`):**
+  - Consolidated all `"is this port a LAG?"` checks into `LagMembers::isLagPort()` and replaced every direct `ifType === 'ieee8023adLag'` check across services, MCP tools, `RecordMode`, `DoubleCountingCheckService`, and Blade templates.
+  - Added **Cisco IOS / IOS-XE** (`Po<N>`, `Port-channel<N>`) and **HP ProCurve** (`Trk<N>`) support for `propVirtual` and `propMultiplexor` parents only when all active `ports_stack` children are `ethernetCsmacd` ports, keeping non-LAG structures (`StackPort1`, VLAN interfaces with physical children, and `Po1.400 <- Po1` subinterfaces) excluded.
+  - Added **Juniper Junos** logical-unit LAG support (`ae<N>.<unit>` `propVirtual` ← member units `propVirtual` ← exactly one `ethernetCsmacd` port each, accepted only when `ae<N>` `ieee8023adLag` exists on the same device), displaying the LAG as `ae<N>`, combining multiple units while counting each physical member once, matching all LAG/unit/member flow names once per query, summing only physical members for SNMP totals, and falling back to original names whenever any part is missing or unauthorized.
+  - Added comprehensive from-scratch unit and regression tests (`tests/v0390-vendor-lags.php`) verifying unchanged behavior for OmniSwitch AOS6, Cisco Nexus, Cisco IOS-XR, Aruba CX, Dell OS10, Huawei VRP, and FortiGate.
+
 ## v0.37.1
 
 - **Rename or Remove a Custom Port Name Directly from Tables (`PortNameResolver`, `PluginSettings`, `AkvoradoSettingsController`, `port-badges.blade.php`, `panel.blade.php`, `name-port-modal.blade.php`):**

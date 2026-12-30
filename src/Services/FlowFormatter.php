@@ -1063,18 +1063,25 @@ final class FlowFormatter
                 $lagAlias = trim((string) ($lagMeta['lagAlias'] ?? ''));
 
                 $seenLagIf = false;
+                $seenLagNames = [];
                 $seenMembers = [];
                 foreach ($items as $it) {
                     $n = (string) $it['ifName'];
                     $m = $lagMembership[$n] ?? null;
                     if (is_array($m) && ! empty($m['isLag'])) {
                         $seenLagIf = true;
+                        if (! in_array($n, $seenLagNames, true)) {
+                            $seenLagNames[] = $n;
+                        }
                     } else {
                         $seenMembers[] = $n;
                     }
                 }
+                usort($seenLagNames, static fn (string $a, string $b): int => strnatcmp($a, $b));
                 usort($seenMembers, static fn (string $a, string $b): int => strnatcmp($a, $b));
-                $seenPorts = $seenLagIf ? array_merge([$lagIfName], $seenMembers) : $seenMembers;
+                $seenPorts = $seenLagIf
+                    ? array_merge($seenLagNames !== [] ? $seenLagNames : [$lagIfName], $seenMembers)
+                    : $seenMembers;
 
                 if (count($seenPorts) === 1 && ! $seenLagIf) {
                     $base = $items[0];
@@ -1436,12 +1443,16 @@ final class FlowFormatter
                     'hasLag' => true,
                     'lag' => $lag,
                     'seenLagIf' => false,
+                    'seenLagNames' => [],
                     'members' => [],
                     'weight' => 0.0,
                 ];
             }
             if (! empty($lag['isLag'])) {
                 $groups[$gKey]['seenLagIf'] = true;
+                if (! in_array($name, $groups[$gKey]['seenLagNames'], true)) {
+                    $groups[$gKey]['seenLagNames'][] = $name;
+                }
             } elseif (! in_array($name, $groups[$gKey]['members'], true)) {
                 $groups[$gKey]['members'][] = $name;
             }
@@ -1471,10 +1482,12 @@ final class FlowFormatter
             $lagPortId = (int) $lagMeta['lagPortId'];
             $lagIfName = trim((string) ($lagMeta['lagIfName'] ?? ''));
             $lagAlias = trim((string) ($lagMeta['lagAlias'] ?? ''));
+            $lagNames = $g['seenLagNames'] ?? [];
+            usort($lagNames, static fn (string $a, string $b): int => strnatcmp($a, $b));
             $members = $g['members'];
             usort($members, static fn (string $a, string $b): int => strnatcmp($a, $b));
-            $seenPorts = $g['seenLagIf'] && $lagIfName !== ''
-                ? array_merge([$lagIfName], $members)
+            $seenPorts = $g['seenLagIf']
+                ? array_merge($lagNames !== [] ? $lagNames : ($lagIfName !== '' ? [$lagIfName] : []), $members)
                 : $members;
 
             if (count($seenPorts) === 1 && ! $g['seenLagIf']) {

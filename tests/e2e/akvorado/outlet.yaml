@@ -1,0 +1,89 @@
+---
+geoip:
+  optional: true
+
+metadata:
+  providers:
+    - type: static
+      exporters:
+        # S1: ingress-only switch (one record per packet, InIf and OutIf both known)
+        192.0.2.11/32:
+          name: s1-ingress.example.net
+          ifindexes:
+            101:
+              name: "1/1/1"
+              description: "S1 Access 1"
+              speed: 10000
+            102:
+              name: "1/1/2"
+              description: "S1 Access 2"
+              speed: 10000
+            103:
+              name: "1/1/3"
+              description: "S1 Access 3"
+              speed: 10000
+            104:
+              name: "1/1/4"
+              description: "S1 Uplink"
+              speed: 10000
+        # S2: double-record switch (OmniSwitch AOS 8 style: entering + leaving with Input=0)
+        192.0.2.12/32:
+          name: s2-double.example.net
+          ifindexes:
+            201:
+              name: "1/1/1"
+              description: "S2 Access 1"
+              speed: 10000
+            202:
+              name: "1/1/2"
+              description: "S2 Access 2"
+              speed: 10000
+            203:
+              name: "1/1/3"
+              description: "S2 Access 3"
+              speed: 10000
+            205:
+              name: "1/1/5"
+              description: "S2 Ingress Trunk"
+              speed: 10000
+            223:
+              name: "1/1/23"
+              description: "S2 LAG 4 Member 1"
+              speed: 10000
+            224:
+              name: "2/1/23"
+              description: "S2 LAG 4 Member 2"
+              speed: 10000
+            40000004:
+              name: "0/4"
+              description: "Dynamic Aggregate Number 4"
+              speed: 20000
+        # S3: LAG switch (traffic on both members and on LAG 0/4 itself)
+        192.0.2.13/32:
+          name: s3-lag.example.net
+          ifindexes:
+            301:
+              name: "1/1/1"
+              description: "S3 Ingress"
+              speed: 10000
+            323:
+              name: "1/1/23"
+              description: "S3 LAG 4 Member 1"
+              speed: 10000
+            324:
+              name: "2/1/23"
+              description: "S3 LAG 4 Member 2"
+              speed: 10000
+            40000004:
+              name: "0/4"
+              description: "Dynamic Aggregate Number 4"
+              speed: 20000
+
+core:
+  exporter-classifiers:
+    - ClassifySite("e2e-lab")
+    - ClassifyRegion("test-region")
+    - ClassifyTenant("e2e")
+    - ClassifyRole("switch")
+  interface-classifiers:
+    - ClassifyInternal()

@@ -291,7 +291,7 @@ final class AkvoradoAnalyticsApiService
             $lagMap = $portList !== [] ? LagMembers::forDevice($dev, $portList, $viewer) : [];
             $membersByLagPortId = [];
             foreach ($lagMap as $ifNameKey => $meta) {
-                if (empty($meta['isLag'])) {
+                if (empty($meta['isLag']) && empty($meta['isUnit'])) {
                     $lagPid = (int) $meta['lagPortId'];
                     $membersByLagPortId[$lagPid][] = $ifNameKey;
                 }
@@ -321,7 +321,7 @@ final class AkvoradoAnalyticsApiService
 
                 $deviceHadPortMatch = true;
                 $pid = (int) ($p->port_id ?? 0);
-                $isLag = (($p->ifType ?? null) === 'ieee8023adLag');
+                $isLag = LagMembers::isLagPort($p);
                 $lagMembersOut = null;
                 $lagMembershipKnown = null;
                 $parentLag = null;

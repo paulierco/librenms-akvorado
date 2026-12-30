@@ -1,0 +1,206 @@
+---
+# Real Akvorado + real LibreNMS end-to-end test stack (v0.39.0).
+#
+# Follows Akvorado's docker/docker-compose.yml + docker/versions.yml and
+# librenms/docker's examples/compose/compose.yml.
+# Every image defaults to an exact pinned release (never "latest" or "main").
+# All host ports are bound strictly to 127.0.0.1.
+
+volumes:
+  akvorado-kafka:
+  akvorado-clickhouse:
+  akvorado-run:
+  akvorado-console-db:
+  librenms-db-data:
+  librenms-data:
+
+services:
+  kafka:
+    image: apache/kafka:${E2E_KAFKA_TAG:-4.3.2}
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: CLIENT://:9092,CONTROLLER://:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CLIENT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: CLIENT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: CLIENT
+      KAFKA_DELETE_TOPIC_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xmx384M -Xms256M"
+    volumes:
+      - akvorado-kafka:/var/lib/kafka/data
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--list", "--bootstrap-server", "kafka:9092"]
+
+  redis:
+    image: valkey/valkey:${E2E_VALKEY_TAG:-9.1.5}
+    healthcheck:
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      test: ["CMD-SHELL", "timeout 3 redis-cli ping | grep -q PONG"]
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:${E2E_CLICKHOUSE_TAG:-26.8.81}
+    volumes:
+      - akvorado-clickhouse:/var/lib/clickhouse
+      - ./akvorado/clickhouse-server.xml:/etc/clickhouse-server/config.d/akvorado.xml:ro
+    environment:
+      CLICKHOUSE_INIT_TIMEOUT: 60
+      CLICKHOUSE_SKIP_USER_SETUP: 1
+    cap_add:
+      - SYS_NICE
+    stop_grace_period: 20s
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      test: ["CMD", "wget", "-T", "2", "--spider", "--no-proxy", "http://127.0.0.1:8123/ping"]
+
+  akvorado-orchestrator:
+    image: ${E2E_AKVORADO_IMAGE:-ghcr.io/akvorado/akvorado:2026.12.0}
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: orchestrator /etc/akvorado/akvorado.yaml
+    volumes:
+      - ./akvorado:/etc/akvorado:ro
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  akvorado-inlet:
+    image: ${E2E_AKVORADO_IMAGE:-ghcr.io/akvorado/akvorado:2026.12.0}
+    depends_on:
+      akvorado-orchestrator:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${E2E_SFLOW_PORT:-16343}:6343/udp"
+    command: inlet http://akvorado-orchestrator:8080
+    volumes:
+      - akvorado-run:/run/akvorado
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  akvorado-outlet:
+    image: ${E2E_AKVORADO_IMAGE:-ghcr.io/akvorado/akvorado:2026.12.0}
+    depends_on:
+      akvorado-orchestrator:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    stop_grace_period: 20s
+    command: outlet http://akvorado-orchestrator:8080
+    volumes:
+      - akvorado-run:/run/akvorado
+    environment:
+      AKVORADO_CFG_OUTLET_METADATA_CACHEPERSISTFILE: /run/akvorado/metadata.cache
+      AKVORADO_CFG_OUTLET_FLOW_STATEPERSISTFILE: /run/akvorado/flow.state
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  akvorado-console:
+    image: ${E2E_AKVORADO_IMAGE:-ghcr.io/akvorado/akvorado:2026.12.0}
+    depends_on:
+      akvorado-orchestrator:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${E2E_AKVORADO_PORT:-18080}:8080/tcp"
+    command: console http://akvorado-orchestrator:8080
+    volumes:
+      - akvorado-console-db:/run/akvorado
+    environment:
+      AKVORADO_CFG_CONSOLE_DATABASE_DSN: /run/akvorado/console.sqlite
+      AKVORADO_CFG_CONSOLE_BRANDING: "false"
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  librenms-db:
+    image: mariadb:${E2E_MARIADB_TAG:-12.3.4}
+    command:
+      - "mariadbd"
+      - "--innodb-file-per-table=1"
+      - "--lower-case-table-names=0"
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+    volumes:
+      - librenms-db-data:/var/lib/mysql
+    environment:
+      TZ: UTC
+      MARIADB_ROOT_PASSWORD: ${E2E_DB_ROOT_PASSWORD:?E2E_DB_ROOT_PASSWORD must be generated by run.sh}
+      MYSQL_DATABASE: librenms
+      MYSQL_USER: librenms
+      MYSQL_PASSWORD: ${E2E_DB_PASSWORD:?E2E_DB_PASSWORD must be generated by run.sh}
+    healthcheck:
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 -u librenms -p\"$$MYSQL_PASSWORD\" --silent"]
+
+  librenms-redis:
+    image: redis:${E2E_REDIS_TAG:-7.2.17-alpine}
+    environment:
+      TZ: UTC
+    healthcheck:
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+
+  librenms:
+    image: librenms/librenms:${E2E_LIBRENMS_TAG:-26.12.2}
+    hostname: librenms-e2e
+    depends_on:
+      librenms-db:
+        condition: service_healthy
+      librenms-redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${E2E_LIBRENMS_PORT:-18000}:8000/tcp"
+    volumes:
+      - librenms-data:/data
+      - ../..:/src/plugin-pr:ro
+      - ./:/src/e2e:ro
+    environment:
+      TZ: UTC
+      PUID: "1000"
+      PGID: "1000"
+      DB_HOST: librenms-db
+      DB_NAME: librenms
+      DB_USER: librenms
+      DB_PASSWORD: ${E2E_DB_PASSWORD:?E2E_DB_PASSWORD must be generated by run.sh}
+      DB_TIMEOUT: "60"
+      CACHE_DRIVER: redis
+      SESSION_DRIVER: redis
+      REDIS_HOST: librenms-redis
+      LIBRENMS_BASE_URL: http://127.0.0.1:${E2E_LIBRENMS_PORT:-18000}
+      LIBRENMS_SNMP_COMMUNITY: e2etestcommunity
+      LIBRENMS_WEATHERMAP: "false"
+      MEMORY_LIMIT: 512M
+      MAX_INPUT_VARS: "2000"
+      OPCACHE_MEM_SIZE: "128"

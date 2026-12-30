@@ -13,6 +13,10 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
  * are not wired into the web path: membership is presented only when LibreNMS itself knows
  * it through IF-MIB ports_stack. Kept for diagnostics and the platform-behaviour tests.
  */
+if (! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php')) {
+    require_once __DIR__.'/LagMembers.php';
+}
+
 final class LagDiscovery
 {
     public const ATTACHED_OID = '.1.3.6.1.4.1.6486.801.1.2.1.13.1.1.2.1.1.13';
@@ -60,7 +64,7 @@ final class LagDiscovery
                 || preg_match('/[\x00-\x1F\x7F]/', $name)) { continue; }
             if (isset($byIndex[$index])) { $ambiguous[$index] = true; continue; }
             $byIndex[$index] = $port;
-            if (($port['ifType'] ?? '') !== 'ieee8023adLag') { continue; }
+            if (! LagMembers::isLagPort($port)) { continue; }
             $lagByIndex[$index] = $port;
             $descr = (string) ($port['ifDescr'] ?? '');
             // Non-dynamic aggregates are named differently by model: "Static Aggregate
@@ -80,7 +84,7 @@ final class LagDiscovery
         $result = [];
         foreach ($attached as $physicalIndex => $attachedIndex) {
             $member = $byIndex[$physicalIndex] ?? null;
-            if (! $member || ($member['ifType'] ?? '') === 'ieee8023adLag') { continue; }
+            if (! $member || LagMembers::isLagPort($member)) { continue; }
             $lag = $lagByIndex[$attachedIndex] ?? null;
             $kind = 'attached';
             if (! $lag && $attachedIndex === 0) {
