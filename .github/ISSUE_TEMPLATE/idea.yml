@@ -1,0 +1,14 @@
+name: Idea
+description: Suggest a feature or an improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to find out or do?
+      description: Describe the situation, for example "A port is full and I want to know why".
+    validations: {required: true}
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could the plugin help?

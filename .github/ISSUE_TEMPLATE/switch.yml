@@ -1,0 +1,25 @@
+name: Switch report
+description: Tell us how the plugin works with your switch or router
+labels: [vendor]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Model and software version
+    validations: {required: true}
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Flow protocol
+      options: [sFlow, NetFlow v5, NetFlow v9, IPFIX]
+    validations: {required: true}
+  - type: input
+    id: double
+    attributes:
+      label: Result of "Check for double counting"
+      placeholder: Recommend Leaving only (199% / 100% / 100%)
+  - type: textarea
+    id: notes
+    attributes:
+      label: What works and what does not?
+      description: For example port names, LAGs or missing ports. Please replace real names and addresses.
