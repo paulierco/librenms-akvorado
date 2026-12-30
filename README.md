@@ -44,7 +44,7 @@ Each change is tested against the oldest and newest of these versions, with real
 Run these commands in the LibreNMS directory as the `librenms` user, not as root:
 
 ~~~sh
-composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
+composer config --global repositories.akvorado-flow git https://github.com/paulierco/librenms-akvorado.git
 ./lnms plugin:add community/librenms-akvorado 0.40.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
@@ -59,15 +59,15 @@ Then, in LibreNMS:
 To upgrade, run the same commands with the new version number.
 
 <details>
-<summary>Composer says <code>found dev-main but it does not match the constraint</code></summary>
+<summary>Composer asks for a GitHub token or says <code>it does not match the constraint</code></summary>
 
-Composer still uses an older local path or a cached copy. Check `~/.config/composer/config.json`, then run:
+Composer still uses an older repository entry. Press `Ctrl + C`, clear the cache and run the install commands above again. You don't need a token:
 
 ~~~sh
-composer config --global repositories.akvorado-flow vcs https://github.com/paulierco/librenms-akvorado.git
 composer clear-cache
-./lnms plugin:add community/librenms-akvorado 0.40.0
 ~~~
+
+If it still does not work, check the `akvorado-flow` entry in `~/.config/composer/config.json`. Its type must be `git`.
 
 </details>
 
