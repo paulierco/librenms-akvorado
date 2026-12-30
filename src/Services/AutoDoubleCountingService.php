@@ -70,7 +70,7 @@ final class AutoDoubleCountingService
     public const STATUS_UNKNOWN = 'unknown';
     public const STATUS_CHECK_FAILED = 'check_failed';
 
-    public const CONFIRM_GAP_SECONDS = 3600;       // 1 hour between two confirming checks
+    public const CONFIRM_GAP_SECONDS = 3300;       // 55 minutes counts as "one hour apart" (tolerates scheduler jitter)
     public const RECHECK_INTERVAL_SECONDS = 604800; // 7 days
     public const COOLDOWN_SECONDS = 86400;          // 24 hours after safety revert
     public const MIN_IMMEDIATE_SAFETY_REVERT_RECORDS = 20.0; // >= 20 flow records in hour for immediate revert

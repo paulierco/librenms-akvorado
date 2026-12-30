@@ -897,6 +897,70 @@ $check((RecordMode::parseAutoMap($backing6v2->dbRow['auto_exporter_record_modes'
 $svc6v2->run(['nowTs' => $T0 + 7200, 'pauseMs' => 0, 'devices' => $devs6v2]);
 $check(! isset(RecordMode::parseAutoMap($backing6v2->dbRow['auto_exporter_record_modes'])[4]), 'Point 6 (Akvorado 2.0.0 unknown fps): scan 3/3 REVERTS to All records');
 
+// =============================================================================
+// POINT 7: TIMING (55 MINUTES = 3,300s COUNTS AS "ONE HOUR APART")
+// =============================================================================
+v0400_reset_env();
+$backing7 = new SharedSettingsBacking();
+$backing7->dbRow = [
+    'url' => 'https://akvorado.test',
+    'auto_match_management_ip' => true,
+    'auto_detect_double_counting' => true,
+    'auto_detect_limit_per_run' => 50,
+    'exporter_record_modes' => '{}',
+    'auto_exporter_record_modes' => '{}',
+];
+Plugin::$backing = $backing7;
+$pm7 = new RealisticPluginManager($backing7);
+$devs7 = [
+    new Device(['device_id' => 1, 'hostname' => 'p7-sw1', 'ip' => '198.51.100.1', 'os' => 'aos7', 'hardware' => 'OS6900', 'version' => '8.9']),
+    new Device(['device_id' => 2, 'hostname' => 'p7-sw2', 'ip' => '198.51.100.2', 'os' => 'aos7', 'hardware' => 'OS6900', 'version' => '8.9']),
+];
+$ports7 = [];
+foreach ([1, 2] as $did) {
+    for ($p = 1; $p <= 3; $p++) {
+        $ports7[$did][] = new Port(['port_id' => ($did * 10) + $p, 'device_id' => $did, 'ifIndex' => 100 + $p, 'ifName' => '1/1/'.$p, 'ifType' => 'ethernetCsmacd', 'ifOutOctets_rate' => 2_500_000.0]);
+    }
+}
+RrdSeriesReader::$handler = static fn (): array => ['in_bps' => 0.0, 'out_bps' => 20_000_000.0];
+Http::$handler = static function (string $m, string $url, array $payload): Response {
+    if (str_contains($url, 'configuration')) {
+        return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 50]);
+    }
+    $sTs = strtotime((string) ($payload['start'] ?? ''));
+    $eTs = strtotime((string) ($payload['end'] ?? ''));
+    $filter = (string) ($payload['filter'] ?? '');
+    $dims = (array) ($payload['dimensions'] ?? []);
+    $pts = (int) ($payload['points'] ?? 12);
+    if ($dims === ['ExporterAddress']) {
+        $v = ($payload['units'] ?? '') === 'fps' ? 1.0 : 60_000_000.0;
+
+        return new Response(200, v0400_make_line_payload(['198.51.100.1' => $v, '198.51.100.2' => $v], $sTs, $eTs, $pts));
+    }
+    if ($dims === []) {
+        $v = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 60_000_000.0 : 120_000_000.0;
+
+        return new Response(200, v0400_make_line_payload(['total' => $v], $sTs, $eTs, $pts));
+    }
+    $per = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 20_000_000.0 : 40_000_000.0;
+
+    return new Response(200, v0400_make_line_payload(['1/1/1' => $per, '1/1/2' => $per, '1/1/3' => $per], $sTs, $eTs, $pts));
+};
+$store7 = AutoDetectionStore::inMemory();
+$svc7 = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $store7, $pm7);
+
+// sw1: 1st check at T0, check at T0+3299s (54m59s) must NOT confirm; check at T0+3300s (55m00s) MUST confirm!
+$svc7->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => [$devs7[0]], 'portsByDevice' => [1 => $ports7[1]]]);
+$svc7->run(['nowTs' => $T0 + 3299, 'pauseMs' => 0, 'devices' => [$devs7[0]], 'portsByDevice' => [1 => $ports7[1]]]);
+$check(! isset(RecordMode::parseAutoMap($backing7->dbRow['auto_exporter_record_modes'])[1]), 'Point 7: 3,299s (54m59s) does NOT confirm yet');
+$svc7->run(['nowTs' => $T0 + 3300, 'pauseMs' => 0, 'devices' => [$devs7[0]], 'portsByDevice' => [1 => $ports7[1]]]);
+$check((RecordMode::parseAutoMap($backing7->dbRow['auto_exporter_record_modes'])[1] ?? null) === 'leaving', 'Point 7: 3,300s (55m00s) confirms Leaving only');
+
+// sw2: 1st check at T0, 2nd check at T0+3599s (59m59s — normal 1s cron jitter) MUST confirm!
+$svc7->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => [$devs7[1]], 'portsByDevice' => [2 => $ports7[2]]]);
+$svc7->run(['nowTs' => $T0 + 3599, 'pauseMs' => 0, 'devices' => [$devs7[1]], 'portsByDevice' => [2 => $ports7[2]]]);
+$check((RecordMode::parseAutoMap($backing7->dbRow['auto_exporter_record_modes'])[2] ?? null) === 'leaving', 'Point 7: 3,599s (59m59s) confirms Leaving only without wasting an extra hour');
+
 if ($failed > 0) {
     fwrite(STDERR, "v0400-review-fixes FAILED: {$failed} failure(s), {$passed} passed.\n");
     exit(1);
