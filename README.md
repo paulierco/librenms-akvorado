@@ -137,28 +137,12 @@ AKVORADO_FLOW_EXPORTER_MAP='{"123":"192.0.2.10","switch.example.net":"192.0.2.20
 | AKVORADO_FLOW_FIREWALL_READINESS_ENABLED | false | Opt-in experimental Firewall Readiness page and CSV export |
 | AKVORADO_FLOW_CUSTOM_PORT_NAMES | Empty | Custom display-only port service names (`UDP/51835=WireGuard`, `8443=UniFi`, one per line; blank lines and `#` comments preserved) |
 | AKVORADO_FLOW_COMMUNITY_PORT_NAMES | false | Opt-in bundled Wikipedia community port names (CC BY-SA 4.0, loaded offline with zero external requests) |
-| AKVORADO_FLOW_EXPORTER_RECORD_MODES | `{}` | Manual per-exporter JSON map (`{"device_id":"all"|"leaving"|"entering"}`) choosing which sFlow/NetFlow records to count; manual entries always override automatic detection |
-| AKVORADO_FLOW_AUTO_DETECT_DOUBLE_COUNTING | false | Opt-in fleet-wide automatic double-counting detection scheduled hourly via LibreNMS's own Laravel scheduler (default OFF; no scheduled queries when off) |
-| AKVORADO_FLOW_AUTO_DETECT_LIMIT_PER_RUN | 100 | Maximum number of exporters running detailed SNMP vs. Akvorado checks per hourly run (clamped 1–500, oldest first) |
+| AKVORADO_FLOW_EXPORTER_RECORD_MODES | `{}` | Per-exporter JSON map (`{"device_id":"leaving"|"entering"}`) choosing which sFlow/NetFlow records to count instead of scaling double-counted totals |
 | AKVORADO_FLOW_MCP_ENABLED | false | Opt-in built-in read-only MCP server at `POST /api/v1/akvorado/mcp` (requires `laravel/mcp ^1.2.1`; returns HTTP 404 when off) |
 | AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
 | AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
 
 If LibreNMS uses cached configuration, rebuild or clear the configuration cache after editing .env. Visit a device’s **Akvorado** tab and open **Flow diagnostics** to check the mapping and query.
-
-## Automatic double-counting detection
-
-Switches that emit both an entering sFlow record (`InIfName != ""`) and a leaving record (`InIfName = ""`) for the same switched packet can double-count traffic totals. In **v0.40.0**, administrators can enable **Detect double counting automatically** in **Overview → Plugins → Akvorado — Settings** (off by default):
-
-- **No extra cron entry:** the plugin registers `akvorado:detect-double-counting` directly with LibreNMS's own Laravel scheduler (`artisan schedule:run`), protected by a cross-poller lock (`AutoDetectionLock`).
-- **Safe by design:** runs an hourly quick scan in groups bounded by Akvorado's `dimensions-limit` (at most 2 concurrent queries with pacing and early stop on errors/slowness), never treats failed or truncated answers as zero, reuses `DoubleCountingCheckService` (with a 24-hour quiet-switch fallback requiring `>= 1,000` flow records and unanimous `>= 20`-switch same-model fallback for ultra-quiet switches), requires **two detailed checks at least 1 hour apart** before applying any change, immediately reverts to `All records` (with a 24-hour cooldown) if a switch stops sending its chosen record type, writes a LibreNMS Eventlog entry for each change, and never overrides any manual per-exporter setting (including `All records` chosen by hand).
-- **Preview first (even while off):**
-  ~~~sh
-  php /opt/librenms/artisan akvorado:detect-double-counting --dry-run
-  php /opt/librenms/artisan akvorado:detect-double-counting --dry-run --device=42
-  php /opt/librenms/artisan akvorado:detect-double-counting --limit=50
-  ~~~
-- **Admin overview:** visit **Overview → Plugins → Akvorado → Double Counting** (`/plugin/akvorado/double-counting`, administrators only; zero live Akvorado queries) for summary counts, server-side search/filters/pagination, last-run scheduler health, and bulk actions across selected or filtered devices.
 
 ## Share an investigation
 
