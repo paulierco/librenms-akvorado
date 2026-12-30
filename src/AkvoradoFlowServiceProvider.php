@@ -27,6 +27,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoSettingsMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\DeviceOverview;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\PortTab;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\PortTabMenu;
+use LibreNMS\Plugins\AkvoradoFlow\Mcp\McpAvailability;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 
 final class AkvoradoFlowServiceProvider extends ServiceProvider
@@ -36,6 +37,13 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/akvorado-flow.php', self::NAME);
+
+        if (McpAvailability::isInstalled()
+            && class_exists(\Laravel\Mcp\Server\McpServiceProvider::class)
+            && ! $this->app->bound(\Laravel\Mcp\Server\Registrar::class)
+        ) {
+            $this->app->register(\Laravel\Mcp\Server\McpServiceProvider::class);
+        }
     }
 
     public function boot(PluginManagerInterface $plugins): void

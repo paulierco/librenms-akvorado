@@ -59,6 +59,7 @@ final class PluginSettings
         'custom_port_names' => ['type' => 'text'],
         'community_port_names' => ['type' => 'bool'],
         'exporter_record_modes' => ['type' => 'json_object'],
+        'mcp_enabled' => ['type' => 'bool'],
     ];
 
     /** True when an OT zone JSON string defines at least one zone with one or more IP/CIDR entries. */
@@ -130,6 +131,75 @@ final class PluginSettings
         }
 
         return self::toBool($flag);
+    }
+
+    /**
+     * Whether the built-in read-only MCP server is enabled. Off by default.
+     *
+     * @param ?array<string,mixed> $cfg Optional config map override
+     */
+    public static function isMcpEnabled(?array $cfg = null): bool
+    {
+        if ($cfg !== null) {
+            $flag = $cfg['mcp_enabled'] ?? false;
+        } elseif (function_exists('config')) {
+            $flag = config('akvorado-flow.mcp_enabled', false);
+        } else {
+            return false;
+        }
+
+        return self::toBool($flag);
+    }
+
+    /**
+     * Read fresh runtime availability state for the MCP endpoint on every request so
+     * disabling MCP, disabling the plugin, or clearing the Akvorado URL takes effect
+     * immediately even when Laravel routes/config are cached.
+     *
+     * @return array{pluginEnabled:bool,mcpEnabled:bool,hasUrl:bool}
+     */
+    public static function mcpRuntimeState(string $pluginName = 'akvorado-flow'): array
+    {
+        $base = function_exists('config') ? (array) config('akvorado-flow', []) : [];
+        $pluginEnabled = true;
+
+        if (class_exists(\App\Models\Plugin::class)) {
+            try {
+                $model = \App\Models\Plugin::query()
+                    ->where('version', 2)
+                    ->where('plugin_name', $pluginName)
+                    ->first();
+                if ($model !== null) {
+                    $pluginEnabled = (int) ($model->plugin_active ?? 1) === 1;
+                    $stored = is_array($model->settings ?? null) ? $model->settings : [];
+                    if ($stored !== []) {
+                        $base = self::merge($base, $stored);
+                    }
+
+                    return [
+                        'pluginEnabled' => $pluginEnabled,
+                        'mcpEnabled' => self::isMcpEnabled($base),
+                        'hasUrl' => trim((string) ($base['url'] ?? '')) !== '',
+                    ];
+                }
+            } catch (\Throwable) {
+                // Fall back to container / config checks when running without a live plugins table.
+            }
+        }
+
+        if (class_exists(\LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider::class)) {
+            try {
+                $pluginEnabled = \LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider::isEnabled();
+            } catch (\Throwable) {
+                $pluginEnabled = true;
+            }
+        }
+
+        return [
+            'pluginEnabled' => $pluginEnabled,
+            'mcpEnabled' => self::isMcpEnabled($base),
+            'hasUrl' => trim((string) ($base['url'] ?? '')) !== '',
+        ];
     }
 
     /**

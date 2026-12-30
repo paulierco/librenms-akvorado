@@ -13,11 +13,12 @@
     "php": "^8.2",
     "ext-json": "*",
     "librenms/plugin-interfaces": "^1.0",
-    "illuminate/support": "^11.0 || ^12.0 || ^13.0",
-    "illuminate/http": "^11.0 || ^12.0 || ^13.0"
+    "illuminate/support": "^12.41.1 || ^13.0",
+    "illuminate/http": "^12.41.1 || ^13.0",
+    "laravel/mcp": "^1.4"
   },
   "require-dev": {
-    "laravel/framework": "^11.0 || ^12.0 || ^13.0",
+    "laravel/framework": "^12.41.1 || ^13.0",
     "phpstan/phpstan": "^2.0"
   },
   "autoload": {

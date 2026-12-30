@@ -64,6 +64,7 @@ final class AkvoradoSettingsController
                     'akvorado-flow.custom_port_names' => (string) ($sanitized['custom_port_names'] ?? ''),
                     'akvorado-flow.community_port_names' => (bool) ($sanitized['community_port_names'] ?? false),
                     'akvorado-flow.exporter_record_modes' => (string) ($sanitized['exporter_record_modes'] ?? '{}'),
+                    'akvorado-flow.mcp_enabled' => (bool) ($sanitized['mcp_enabled'] ?? false),
                 ]);
                 PortNameResolver::resetCache();
 
@@ -327,6 +328,7 @@ final class AkvoradoSettingsController
                     'akvorado-flow.custom_port_names' => '',
                     'akvorado-flow.community_port_names' => false,
                     'akvorado-flow.exporter_record_modes' => '{}',
+                    'akvorado-flow.mcp_enabled' => function_exists('env') ? (bool) env('AKVORADO_FLOW_MCP_ENABLED', false) : false,
                 ]);
                 PortNameResolver::resetCache();
             });

@@ -1,6 +1,8 @@
 {
   "schema_version": "1.0",
   "plugin": "librenms-akvorado",
+  "note": "The built-in read-only MCP server at POST /api/v1/akvorado/mcp (enabled in Plugin Settings under AI access (MCP), powered by laravel/mcp) is now the recommended way to connect Antigravity, Claude Code, and other MCP clients. This manifest is kept for external REST API v1 wrapper integrations.",
+  "recommended_mcp_endpoint": "/api/v1/akvorado/mcp",
   "api_base_path": "/api/v1/akvorado",
   "auth": "Bearer <LIBRENMS_SANCTUM_TOKEN>",
   "tools": [
