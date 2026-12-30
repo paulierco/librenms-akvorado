@@ -7,3 +7,6 @@
 *.tar.gz
 *.zip
 .DS_Store
+__pycache__/
+*.pyc
+/tests/e2e/logs/
