@@ -344,7 +344,7 @@
                                 $portStr = $portNum ?? (string) ($row['label'] ?? '');
                                 $portRes = $isPortNum
                                     ? \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve(null, $portStr, (string) ($row['label'] ?? ''))
-                                    : ['name' => null, 'source' => null, 'tooltip' => null, 'isCustom' => false];
+                                    : ['name' => null, 'source' => null, 'tooltip' => null, 'isCustom' => false, 'suggestedCustomProto' => ''];
                                 $svc = $portRes['name'];
                                 $svcTooltip = (string) ($portRes['tooltip'] ?? '');
                             @endphp
@@ -354,7 +354,7 @@
                                         <a href="{{ $globalUrl(['dst_port' => $portStr]) }}" @if($svcTooltip !== '') data-akv-tip="{{ $svcTooltip }}" aria-description="{{ $svcTooltip }}" @endif>{{ $portStr }}</a>
                                         @if($svc)<small class="text-muted akv-port-svc" tabindex="0" data-akv-tip="{{ $svcTooltip }}" aria-description="{{ $svcTooltip }}">{{ $svc }}</small>@endif
                                         @if($canNamePort && empty($portRes['isCustom']))
-                                            <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="" data-port="{{ $portStr }}" aria-label="Name port {{ $portStr }} in Settings">Name this port</button>
+                                            <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="{{ $portRes['suggestedCustomProto'] ?? '' }}" data-port="{{ $portStr }}" aria-label="Name port {{ $portStr }} in Settings">Name this port</button>
                                         @endif
                                         <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_port' => $portStr]) }}" title="Exclude port {{ $portStr }}" aria-label="Exclude port {{ $portStr }}">−</a>
                                     @else

@@ -74,10 +74,15 @@ jobs:
           BRANCH="chore/update-community-ports"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REMOTE_OID=""
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            git fetch --no-tags --depth=1 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+            REMOTE_OID="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+          fi
           git checkout -B "$BRANCH"
           git add resources/data/community-ports.json resources/data/NOTICE-community-ports.md
           git commit -m "chore: refresh Wikipedia community port names"
-          git push --force-with-lease origin "$BRANCH"
+          git push "--force-with-lease=refs/heads/${BRANCH}:${REMOTE_OID}" origin "HEAD:refs/heads/${BRANCH}"
 
           EXISTING=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
           if [ -n "$EXISTING" ]; then

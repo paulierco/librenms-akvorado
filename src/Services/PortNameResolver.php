@@ -339,13 +339,23 @@ final class PortNameResolver
     /**
      * Resolve a display service name for a port from clear sources (first match wins).
      *
+     * When the protocol is unknown (`null`), checks sources in strict order (custom,
+     * built-in, community, IANA) and uses the first source that names TCP or UDP:
+     * - Only one protocol named: returns that name and mentions the protocol in the tooltip.
+     * - Both protocols share the same name: returns it once.
+     * - Both protocols have different names: returns "TCP_NAME / UDP_NAME" (TCP first)
+     *   with "TCP: ..., UDP: ..." in the tooltip.
+     * - `isCustom` is true only when every relevant protocol already has a custom name;
+     *   when only one protocol is custom-named, `suggestedCustomProto` points to the other.
+     *
      * @return array{
      *   name:?string,
      *   source:?string,
      *   sourceLabel:?string,
      *   alternatives:list<string>,
      *   tooltip:?string,
-     *   isCustom:bool
+     *   isCustom:bool,
+     *   suggestedCustomProto:?string
      * }
      */
     public static function resolve(?string $protocol, string|int $port, ?string $akvoradoLabel = null): array
@@ -357,6 +367,7 @@ final class PortNameResolver
             'alternatives' => [],
             'tooltip' => null,
             'isCustom' => false,
+            'suggestedCustomProto' => '',
         ];
 
         $portNorm = FlowFormatter::normalizePort($port);
@@ -379,36 +390,182 @@ final class PortNameResolver
             return $empty;
         }
 
-        // Unknown protocol: return a name ONLY when TCP and UDP resolve to the same one.
-        $tcp = self::resolveForProtocol('TCP', $portNorm, $ianaName);
-        $udp = self::resolveForProtocol('UDP', $portNorm, $ianaName);
+        // Unknown protocol: check sources in strict priority order (custom > built-in > community > IANA)
+        // so a lower source never hides or replaces a name from a higher source.
+        $customTcp = self::customName('TCP', $portNorm);
+        $customUdp = self::customName('UDP', $portNorm);
+        $bothCustom = $customTcp !== null && $customUdp !== null;
+        $suggestedCustomProto = match (true) {
+            $bothCustom => null,
+            $customTcp !== null => 'UDP',
+            $customUdp !== null => 'TCP',
+            default => '',
+        };
 
-        if ($tcp['name'] === null || $udp['name'] === null) {
-            return $empty;
+        // 1. Custom names from Settings
+        if ($customTcp !== null || $customUdp !== null) {
+            return self::combineUnknownProtocol(
+                $customTcp,
+                $customUdp,
+                'custom',
+                'your settings',
+                [],
+                [],
+                $bothCustom,
+                $suggestedCustomProto
+            );
         }
-        if (strcasecmp($tcp['name'], $udp['name']) !== 0) {
-            return $empty;
+
+        // 2. Built-in list
+        $builtTcp = FlowFormatter::builtInServiceName('TCP', $portNorm);
+        $builtUdp = FlowFormatter::builtInServiceName('UDP', $portNorm);
+        if ($builtTcp !== null || $builtUdp !== null) {
+            return self::combineUnknownProtocol(
+                $builtTcp,
+                $builtUdp,
+                'builtin',
+                'built-in list',
+                [],
+                [],
+                false,
+                $suggestedCustomProto
+            );
         }
 
-        // Prefer higher-precedence source label when both agree (e.g. TCP built-in + UDP IANA for 873/rsync).
-        $rank = ['custom' => 1, 'builtin' => 2, 'community' => 3, 'iana' => 4];
-        $primary = ($rank[$tcp['source'] ?? ''] ?? 9) <= ($rank[$udp['source'] ?? ''] ?? 9) ? $tcp : $udp;
-        $isCustom = $tcp['isCustom'] && $udp['isCustom'];
+        // 3. Community names from Wikipedia (only when enabled)
+        if (self::communityEnabled()) {
+            $community = self::loadCommunityData();
+            $tcpUses = is_array($community['tcp'][$portNorm] ?? null) ? array_values($community['tcp'][$portNorm]) : [];
+            $udpUses = is_array($community['udp'][$portNorm] ?? null) ? array_values($community['udp'][$portNorm]) : [];
+            $commTcp = $tcpUses !== [] ? self::formatMultiUseName($tcpUses) : null;
+            $commUdp = $udpUses !== [] ? self::formatMultiUseName($udpUses) : null;
+            if ($commTcp !== null || $commUdp !== null) {
+                return self::combineUnknownProtocol(
+                    $commTcp,
+                    $commUdp,
+                    'community',
+                    'community list (Wikipedia)',
+                    $tcpUses,
+                    $udpUses,
+                    false,
+                    $suggestedCustomProto
+                );
+            }
+        }
 
-        $alts = $primary['alternatives'];
-        if ($alts === [] && $tcp['alternatives'] !== []) {
-            $alts = $tcp['alternatives'];
-        } elseif ($alts === [] && $udp['alternatives'] !== []) {
-            $alts = $udp['alternatives'];
+        // 4. IANA name in Akvorado's label, ONLY for ports below 49152
+        $portInt = (int) $portNorm;
+        if ($ianaName !== null && $portInt > 0 && $portInt <= self::IANA_MAX_PORT) {
+            $label = 'Akvorado (IANA)';
+
+            return [
+                'name' => $ianaName,
+                'source' => 'iana',
+                'sourceLabel' => $label,
+                'alternatives' => [],
+                'tooltip' => self::buildTooltip($label, []),
+                'isCustom' => false,
+                'suggestedCustomProto' => $suggestedCustomProto,
+            ];
         }
 
         return [
-            'name' => $primary['name'],
-            'source' => $primary['source'],
-            'sourceLabel' => $primary['sourceLabel'],
+            'name' => null,
+            'source' => null,
+            'sourceLabel' => null,
+            'alternatives' => [],
+            'tooltip' => null,
+            'isCustom' => false,
+            'suggestedCustomProto' => $suggestedCustomProto,
+        ];
+    }
+
+    /**
+     * Combine TCP and UDP matches from the winning source when the flow protocol is unknown.
+     *
+     * @param list<string> $tcpUses
+     * @param list<string> $udpUses
+     * @return array{
+     *   name:string,
+     *   source:string,
+     *   sourceLabel:string,
+     *   alternatives:list<string>,
+     *   tooltip:string,
+     *   isCustom:bool,
+     *   suggestedCustomProto:?string
+     * }
+     */
+    private static function combineUnknownProtocol(
+        ?string $tcpName,
+        ?string $udpName,
+        string $source,
+        string $sourceLabel,
+        array $tcpUses,
+        array $udpUses,
+        bool $isCustom,
+        ?string $suggestedCustomProto
+    ): array {
+        if ($tcpName !== null && $udpName === null) {
+            $alts = count($tcpUses) > 1 ? $tcpUses : [];
+
+            return [
+                'name' => $tcpName,
+                'source' => $source,
+                'sourceLabel' => $sourceLabel,
+                'alternatives' => $alts,
+                'tooltip' => self::buildTooltip($sourceLabel, $alts, $tcpName.' (TCP)'),
+                'isCustom' => $isCustom,
+                'suggestedCustomProto' => $suggestedCustomProto,
+            ];
+        }
+
+        if ($tcpName === null && $udpName !== null) {
+            $alts = count($udpUses) > 1 ? $udpUses : [];
+
+            return [
+                'name' => $udpName,
+                'source' => $source,
+                'sourceLabel' => $sourceLabel,
+                'alternatives' => $alts,
+                'tooltip' => self::buildTooltip($sourceLabel, $alts, $udpName.' (UDP)'),
+                'isCustom' => $isCustom,
+                'suggestedCustomProto' => $suggestedCustomProto,
+            ];
+        }
+
+        $tcpStr = (string) $tcpName;
+        $udpStr = (string) $udpName;
+        $mergedUses = [];
+        $seenUse = [];
+        foreach (array_merge($tcpUses, $udpUses) as $u) {
+            $k = strtolower($u);
+            if (! isset($seenUse[$k])) {
+                $seenUse[$k] = true;
+                $mergedUses[] = $u;
+            }
+        }
+        $alts = count($mergedUses) > 1 ? $mergedUses : [];
+
+        if (strcasecmp($tcpStr, $udpStr) === 0) {
+            return [
+                'name' => $tcpStr,
+                'source' => $source,
+                'sourceLabel' => $sourceLabel,
+                'alternatives' => $alts,
+                'tooltip' => self::buildTooltip($sourceLabel, $alts),
+                'isCustom' => $isCustom,
+                'suggestedCustomProto' => $suggestedCustomProto,
+            ];
+        }
+
+        return [
+            'name' => $tcpStr.' / '.$udpStr,
+            'source' => $source,
+            'sourceLabel' => $sourceLabel,
             'alternatives' => $alts,
-            'tooltip' => self::buildTooltip((string) $primary['sourceLabel'], $alts),
+            'tooltip' => self::buildTooltip($sourceLabel, $alts, 'TCP: '.$tcpStr.', UDP: '.$udpStr),
             'isCustom' => $isCustom,
+            'suggestedCustomProto' => $suggestedCustomProto,
         ];
     }
 
@@ -458,7 +615,8 @@ final class PortNameResolver
      *   sourceLabel:?string,
      *   alternatives:list<string>,
      *   tooltip:?string,
-     *   isCustom:bool
+     *   isCustom:bool,
+     *   suggestedCustomProto:?string
      * }
      */
     private static function resolveForProtocol(string $proto, string $portStr, ?string $ianaName): array
@@ -475,6 +633,7 @@ final class PortNameResolver
                 'alternatives' => [],
                 'tooltip' => self::buildTooltip($label, []),
                 'isCustom' => true,
+                'suggestedCustomProto' => null,
             ];
         }
 
@@ -490,6 +649,7 @@ final class PortNameResolver
                 'alternatives' => [],
                 'tooltip' => self::buildTooltip($label, []),
                 'isCustom' => false,
+                'suggestedCustomProto' => $proto,
             ];
         }
 
@@ -511,6 +671,7 @@ final class PortNameResolver
                         'alternatives' => $alts,
                         'tooltip' => self::buildTooltip($label, $alts),
                         'isCustom' => false,
+                        'suggestedCustomProto' => $proto,
                     ];
                 }
             }
@@ -528,6 +689,7 @@ final class PortNameResolver
                 'alternatives' => [],
                 'tooltip' => self::buildTooltip($label, []),
                 'isCustom' => false,
+                'suggestedCustomProto' => $proto,
             ];
         }
 
@@ -538,13 +700,17 @@ final class PortNameResolver
             'alternatives' => [],
             'tooltip' => null,
             'isCustom' => false,
+            'suggestedCustomProto' => $proto,
         ];
     }
 
     /** @param list<string> $alternatives */
-    private static function buildTooltip(string $sourceLabel, array $alternatives): string
+    private static function buildTooltip(string $sourceLabel, array $alternatives, ?string $protoDetail = null): string
     {
         $parts = ['Name from: '.$sourceLabel.'.'];
+        if ($protoDetail !== null && trim($protoDetail) !== '') {
+            $parts[] = trim($protoDetail).'.';
+        }
         if ($alternatives !== []) {
             $parts[] = 'Uses: '.implode('; ', $alternatives).'.';
         }

@@ -127,6 +127,87 @@ namespace App\Models {
             }
         }
     }
+    if (! class_exists(Plugin::class, false)) {
+        class Plugin
+        {
+            public static ?string $storePath = null;
+            public static int $readDelayUs = 0;
+
+            public int $plugin_id = 1;
+            public int $version = 2;
+            public string $plugin_name = 'akvorado-flow';
+            public bool $plugin_active = true;
+            /** @var array<string,mixed> */
+            public array $settings = [];
+
+            public function __construct(array $attrs = [])
+            {
+                foreach ($attrs as $k => $v) {
+                    $this->{$k} = $v;
+                }
+            }
+
+            /** @return list<self> */
+            private static function loadRows(): array
+            {
+                if (self::$storePath === null || ! is_file(self::$storePath)) {
+                    return [];
+                }
+                if (self::$readDelayUs > 0) {
+                    usleep(self::$readDelayUs);
+                }
+                $raw = json_decode((string) file_get_contents(self::$storePath), true);
+                if (! is_array($raw)) {
+                    return [];
+                }
+                if (isset($raw['plugin_name'], $raw['version']) && is_array($raw['settings'] ?? null)) {
+                    return [new self($raw)];
+                }
+
+                return [new self([
+                    'version' => 2,
+                    'plugin_name' => 'akvorado-flow',
+                    'plugin_active' => true,
+                    'settings' => $raw,
+                ])];
+            }
+
+            public static function query(): \Illuminate\Database\Eloquent\Builder
+            {
+                return new \Illuminate\Database\Eloquent\Builder(self::loadRows());
+            }
+
+            public static function firstOrCreate(array $attrs, array $values = []): self
+            {
+                foreach (self::loadRows() as $row) {
+                    $match = true;
+                    foreach ($attrs as $k => $v) {
+                        if ((string) ($row->{$k} ?? '') !== (string) $v) {
+                            $match = false;
+                            break;
+                        }
+                    }
+                    if ($match) {
+                        return $row;
+                    }
+                }
+                $model = new self($values + $attrs);
+                $model->save();
+
+                return $model;
+            }
+
+            public function save(): bool
+            {
+                if (self::$storePath === null) {
+                    return false;
+                }
+                file_put_contents(self::$storePath, json_encode($this->settings, JSON_THROW_ON_ERROR));
+
+                return true;
+            }
+        }
+    }
     if (! class_exists(Location::class, false)) {
         class Location
         {
@@ -657,34 +738,47 @@ namespace {
         }
     }
 
-    /** File-backed PluginManagerInterface so concurrent lock tests share real on-disk state. */
-    final class FileBackedPluginManager implements \LibreNMS\Interfaces\Plugins\PluginManagerInterface
+    /**
+     * Realistic LibreNMS-like PluginManagerInterface that loads settings ONCE in the
+     * constructor (matching LibreNMS's singleton PluginManager::getPlugins() behaviour)
+     * and never re-reads the backing store inside getSettings().
+     */
+    final class CachedPluginManager implements \LibreNMS\Interfaces\Plugins\PluginManagerInterface
     {
-        public function __construct(private string $path, private int $readWriteDelayUs = 0) {}
+        /** @var array<string,array<string,mixed>> */
+        private array $cached = [];
+
+        public function __construct(private string $path)
+        {
+            $d = is_file($this->path) ? json_decode((string) file_get_contents($this->path), true) : [];
+            $this->cached['akvorado-flow'] = is_array($d) ? $d : [];
+        }
+
         public function pluginEnabled(string $name): bool { return true; }
+
         public function getSettings(string $name): array
         {
-            if (! is_file($this->path)) { return []; }
-            $d = json_decode((string) file_get_contents($this->path), true);
-            if ($this->readWriteDelayUs > 0) {
-                usleep($this->readWriteDelayUs);
-            }
-            return is_array($d) ? $d : [];
+            return $this->cached[$name] ?? [];
         }
+
         public function setSettings(string $name, array $settings): bool
         {
+            $this->cached[$name] = $settings;
             file_put_contents($this->path, json_encode($settings, JSON_THROW_ON_ERROR));
             return true;
         }
     }
 
-    // Worker entrypoint for real multi-process concurrency test (Item 5)
+    // Worker entrypoint for real multi-process concurrency test (Item 1)
     if (getenv('AKV_V036_CONCURRENT_WORKER') === '1') {
         $wStore = (string) getenv('AKV_V036_STORE');
         $wProto = (string) getenv('AKV_V036_PROTO');
         $wPort = (string) getenv('AKV_V036_PORT');
         $wName = (string) getenv('AKV_V036_NAME');
-        $wPm = new FileBackedPluginManager($wStore, 120000);
+        \App\Models\Plugin::$storePath = $wStore;
+        \App\Models\Plugin::$readDelayUs = 120000;
+        // Constructor loads stale initial snapshot BEFORE acquiring the settings lock!
+        $wPm = new CachedPluginManager($wStore);
         $wCtrl = new \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController();
         $wResp = $wCtrl->storePortName(
             new \Illuminate\Http\Request([], new \App\Models\User(), ['protocol' => $wProto, 'port' => $wPort, 'name' => $wName], true),
@@ -779,26 +873,56 @@ namespace {
             'Item 1a: PortNameResolver enforces custom > builtin > community > IANA precedence, multi-use +N formatting, tooltips, and once-per-request loading'
         );
 
-        // TCP vs UDP separation & unknown protocol rule
-        $GLOBALS['akv_cfg']['akvorado-flow.custom_port_names'] = "8443=UniFi\nTCP/9123=OnlyTcp";
+        // TCP vs UDP separation & unknown-protocol source-precedence rule (Item 2)
+        $GLOBALS['akv_cfg']['akvorado-flow.custom_port_names'] = "8443=UniFi\nTCP/9123=OnlyTcp\nTCP/8006=MyPVE";
         $GLOBALS['akv_cfg']['akvorado-flow.community_port_names'] = false;
         $tcp443 = $resolverCls::resolve('TCP', '443', '443/https');
         $udp443 = $resolverCls::resolve('17', '443', '443/https');
-        $unk443 = $resolverCls::resolve(null, '443', '443/https'); // HTTPS vs QUIC -> MUST be null!
-        $unk53 = $resolverCls::resolve(null, '53', '53/domain');   // DNS vs DNS -> DNS!
-        $unk8443 = $resolverCls::resolve(null, '8443', null);      // custom both -> UniFi!
-        $unk9123 = $resolverCls::resolve(null, '9123', null);      // TCP only -> null!
-        $unk873 = $resolverCls::resolve(null, '873', '873/rsync'); // TCP builtin rsync + UDP IANA rsync -> rsync!
+        $unk53 = $resolverCls::resolve(null, '53', '53/domain');       // DNS vs DNS -> DNS (once)
+        $unk8443 = $resolverCls::resolve(null, '8443', null);          // custom both same -> UniFi (once), isCustom=true
+        $unk9123 = $resolverCls::resolve(null, '9123', null);          // custom TCP only -> OnlyTcp, tooltip "OnlyTcp (TCP)", isCustom=false, suggestedCustomProto=UDP
+        $unkCustom8006Off = $resolverCls::resolve(null, '8006', '8006/wsm-server');
+        $GLOBALS['akv_cfg']['akvorado-flow.community_port_names'] = true;
+        $unkCustom8006On = $resolverCls::resolve(null, '8006', '8006/wsm-server');
+
+        // Test all 7 required unknown-protocol ports (443, 80, 445, 3389, 8006, 51820, 873) with community OFF and ON!
         $GLOBALS['akv_cfg']['akvorado-flow.custom_port_names'] = '';
+        $unknownCasesOk = true;
+        foreach ([false, true] as $commFlag) {
+            $GLOBALS['akv_cfg']['akvorado-flow.community_port_names'] = $commFlag;
+            $u443 = $resolverCls::resolve(null, '443', '443/https');
+            $u80 = $resolverCls::resolve(null, '80', '80/http');
+            $u445 = $resolverCls::resolve(null, '445', '445/microsoft-ds');
+            $u3389 = $resolverCls::resolve(null, '3389', '3389/ms-wbt-server');
+            $u8006 = $resolverCls::resolve(null, '8006', '8006/wsm-server');
+            $u51820 = $resolverCls::resolve(null, '51820', null);
+            $u873 = $resolverCls::resolve(null, '873', '873/rsync');
+
+            if (
+                $u443['name'] !== 'HTTPS / QUIC' || $u443['source'] !== 'builtin' || ! str_contains((string) $u443['tooltip'], 'TCP: HTTPS, UDP: QUIC')
+                || $u80['name'] !== 'HTTP' || $u80['source'] !== 'builtin' || ! str_contains((string) $u80['tooltip'], 'HTTP (TCP)')
+                || $u445['name'] !== 'SMB' || $u445['source'] !== 'builtin' || ! str_contains((string) $u445['tooltip'], 'SMB (TCP)')
+                || $u3389['name'] !== 'RDP' || $u3389['source'] !== 'builtin' || ! str_contains((string) $u3389['tooltip'], 'RDP (TCP)')
+                || $u8006['name'] !== 'Proxmox VE' || $u8006['source'] !== 'builtin' || ! str_contains((string) $u8006['tooltip'], 'Proxmox VE (TCP)')
+                || $u51820['name'] !== 'WireGuard' || $u51820['source'] !== 'builtin' || ! str_contains((string) $u51820['tooltip'], 'WireGuard (UDP)')
+                || $u873['name'] !== 'rsync' || $u873['source'] !== 'builtin' || ! str_contains((string) $u873['tooltip'], 'rsync (TCP)')
+            ) {
+                $unknownCasesOk = false;
+            }
+        }
+        $GLOBALS['akv_cfg']['akvorado-flow.community_port_names'] = false;
 
         $check(
             $tcp443['name'] === 'HTTPS' && $udp443['name'] === 'QUIC'
-            && $unk443['name'] === null
-            && $unk53['name'] === 'DNS'
-            && $unk8443['name'] === 'UniFi' && $unk8443['source'] === 'custom'
-            && $unk9123['name'] === null
-            && $unk873['name'] === 'rsync',
-            'Item 1b: TCP and UDP are separate, unknown protocol returns name only when TCP and UDP agree (443=null, 53=DNS, 8443=UniFi, 873/rsync=rsync)'
+            && $unk53['name'] === 'DNS' && ! str_contains((string) $unk53['name'], '/')
+            && $unk8443['name'] === 'UniFi' && $unk8443['source'] === 'custom' && $unk8443['isCustom'] === true
+            && $unk9123['name'] === 'OnlyTcp' && $unk9123['source'] === 'custom'
+            && str_contains((string) $unk9123['tooltip'], 'OnlyTcp (TCP)')
+            && $unk9123['isCustom'] === false && ($unk9123['suggestedCustomProto'] ?? null) === 'UDP'
+            && $unkCustom8006Off['name'] === 'MyPVE' && $unkCustom8006Off['source'] === 'custom'
+            && $unkCustom8006On['name'] === 'MyPVE' && $unkCustom8006On['source'] === 'custom'
+            && $unknownCasesOk,
+            'Item 1b & Fix #2: Unknown protocol checks custom > builtin > community > IANA; shows TCP/UDP single-protocol tooltip, deduplicates matching names, combines TCP/UDP ("HTTPS / QUIC"), keeps 443/80/445/3389/8006/51820/873 stable with community on/off, and offers other protocol when only one is custom'
         );
 
         // IANA names NOT used for ports >= 49152
@@ -937,13 +1061,14 @@ namespace {
         && ($pb873['service_name'] ?? null) === 'rsync' && ($pb873['service_name_source'] ?? null) === 'builtin'
         && ($pb2233['service_name'] ?? null) === 'infocrypt' && ($pb2233['service_name_source'] ?? null) === 'iana'
         && ($df873['service_name'] ?? null) === 'rsync' && ($df873['service_name_source'] ?? null) === 'builtin'
-        && ($topPort873['service_name'] ?? null) === 'rsync'
-        && ($topPort443['service_name'] ?? null) === null // TCP=HTTPS vs UDP=QUIC -> unknown protocol returns null!
+        && ($topPort873['service_name'] ?? null) === 'rsync' && ($topPort873['service_name_source'] ?? null) === 'builtin'
+        && ($topPort443['service_name'] ?? null) === 'HTTPS / QUIC' && ($topPort443['service_name_source'] ?? null) === 'builtin'
         && str_contains($devHtml, 'rsync') && str_contains($devHtml, 'infocrypt')
         && str_contains($globHtml, 'rsync') && str_contains($globHtml, 'infocrypt')
-        && str_contains($globHtml, 'Based on the port number')
-        && ! str_contains($globHtml, '(HTTPS)'), // unknown protocol 443 must NOT guess HTTPS!
-        'Item 2: 873/rsync and 2233/infocrypt match on device & network pages, REST API exposes service_name & service_name_source, unknown-proto 443 does not guess HTTPS, zero external/extra queries'
+        && str_contains($globHtml, 'HTTPS / QUIC')
+        && str_contains($globHtml, 'TCP: HTTPS, UDP: QUIC')
+        && str_contains($globHtml, 'Based on the port number'),
+        'Item 2: 873/rsync, 2233/infocrypt, and 443 (HTTPS / QUIC) match on device & network pages, REST API exposes service_name & service_name_source, zero external/extra queries'
     );
 
     // =========================================================================
@@ -1071,8 +1196,19 @@ namespace {
         && str_contains($routesSrc, 'akvorado.port-names.store');
 
     $tmpStore = tempnam(sys_get_temp_dir(), 'akv_pm_');
-    file_put_contents($tmpStore, json_encode(['url' => 'https://akvorado.example.net', 'custom_port_names' => "# Existing\nTCP/8081=OldApp\n"]));
-    $pm = new FileBackedPluginManager($tmpStore);
+    $initialSettings = [
+        'url' => 'https://akvorado.example.net',
+        'timeout_seconds' => 12,
+        'custom_port_names' => "# Existing\nTCP/8081=OldApp\n",
+    ];
+    file_put_contents($tmpStore, json_encode($initialSettings));
+    \App\Models\Plugin::$storePath = $tmpStore;
+    \App\Models\Plugin::$readDelayUs = 0;
+
+    // Create TWO constructor-cached managers FIRST (matching LibreNMS singleton PluginManager::getPlugins())!
+    $mgrAlice = new CachedPluginManager($tmpStore);
+    $mgrBob = new CachedPluginManager($tmpStore);
+    $mgrStale = new CachedPluginManager($tmpStore);
     $ctrl = new AkvoradoSettingsController();
 
     // Non-admin rejected with 403 on storePortName AND never sees "Name this port" button in rendered HTML!
@@ -1080,7 +1216,7 @@ namespace {
     $nonAdminDenied = false;
     if (method_exists($ctrl, 'storePortName')) {
         try {
-            $ctrl->storePortName(new Request([], $viewer, ['protocol' => 'UDP', 'port' => '51835', 'name' => 'WG-Lab'], true), $pm);
+            $ctrl->storePortName(new Request([], $viewer, ['protocol' => 'UDP', 'port' => '51835', 'name' => 'WG-Lab'], true), $mgrAlice);
         } catch (AkvV036HttpException $e) {
             $nonAdminDenied = $e->statusCode === 403;
         }
@@ -1092,9 +1228,10 @@ namespace {
         'locations' => [], 'groups' => [], 'osOptions' => [], 'roleOptions' => [],
     ]);
 
-    // Admin sees "Name this port" for non-custom ports, does NOT see it for custom-named ports
+    // Admin sees "Name this port" for non-custom ports; hides it when BOTH protocols are custom (873=CustomRsync);
+    // STILL offers it when ONLY ONE protocol is custom (TCP/443=CorpWeb), preselecting the OTHER protocol (UDP)!
     Gate::$isAdmin = true;
-    $GLOBALS['akv_cfg']['akvorado-flow.custom_port_names'] = "873=CustomRsync";
+    $GLOBALS['akv_cfg']['akvorado-flow.custom_port_names'] = "873=CustomRsync\nTCP/443=CorpWeb";
     $globAdminHtml = renderBlade('akvorado-flow::global.index', [
         'summary' => $globalOff, 'period' => 60, 'metric' => 'l3bps', 'dimension' => 'SrcAddr', 'limitType' => 'avg',
         'dimensionOptions' => ['SrcAddr' => 'Source IP'], 'focus' => [], 'filterLabels' => [],
@@ -1103,64 +1240,107 @@ namespace {
     ]);
     $GLOBALS['akv_cfg']['akvorado-flow.custom_port_names'] = '';
 
-    // Capture hash BEFORE another admin adds a port via "Name this port" (simulating an already-open Settings page!)
-    $hookDataBefore = (new AkvoradoSettings())->data($pm->getSettings('akvorado-flow'));
+    // Capture hash BEFORE Alice & Bob add names (simulating an already-open Settings page with a stale manager!)
+    $hookDataBefore = (new AkvoradoSettings())->data($mgrStale->getSettings('akvorado-flow'));
     $staleHash = (string) ($hookDataBefore['customPortNamesHash'] ?? '');
 
-    // Two concurrent saves via real parallel PHP worker processes sharing $tmpStore + flock!
-    // Each worker sleeps 120ms between getSettings() and setSettings(), so without flock() one write would clobber the other.
-    $concurrentBothSaved = false;
-    if (method_exists($ctrl, 'storePortName')) {
-        $baseEnv = array_merge($_ENV, [
-            'AKV_V036_CONCURRENT_WORKER' => '1',
-            'AKV_V036_STORE' => $tmpStore,
-        ]);
-        $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-        $cmd = PHP_BINARY.' '.escapeshellarg(__FILE__);
-        $p1 = proc_open($cmd, $spec, $pipes1, null, array_merge($baseEnv, ['AKV_V036_PROTO' => 'UDP', 'AKV_V036_PORT' => '51835', 'AKV_V036_NAME' => 'WG-Branch']));
-        $p2 = proc_open($cmd, $spec, $pipes2, null, array_merge($baseEnv, ['AKV_V036_PROTO' => 'TCP', 'AKV_V036_PORT' => '9443', 'AKV_V036_NAME' => 'InternalUI']));
-        $o1 = is_resource($p1) ? stream_get_contents($pipes1[1]) : '';
-        $o2 = is_resource($p2) ? stream_get_contents($pipes2[1]) : '';
-        if (is_resource($p1)) { fclose($pipes1[0]); fclose($pipes1[1]); fclose($pipes1[2]); $rc1 = proc_close($p1); } else { $rc1 = 1; }
-        if (is_resource($p2)) { fclose($pipes2[0]); fclose($pipes2[1]); fclose($pipes2[2]); $rc2 = proc_close($p2); } else { $rc2 = 1; }
-        $storedAfter = $pm->getSettings('akvorado-flow')['custom_port_names'] ?? '';
-        $concurrentBothSaved = $rc1 === 0 && $rc2 === 0 && trim((string) $o1) === '200' && trim((string) $o2) === '200'
-            && str_contains($storedAfter, '# Existing')
-            && str_contains($storedAfter, 'TCP/8081=OldApp')
-            && str_contains($storedAfter, 'UDP/51835=WG-Branch')
-            && str_contains($storedAfter, 'TCP/9443=InternalUI');
-    }
+    // Fix #1: Save Alice's name through $mgrAlice, then Bob's name through $mgrBob (both loaded initial state in constructor!).
+    // Both names AND all other settings (url, timeout_seconds, # Existing, OldApp) MUST remain,
+    // AND $mgrBob->getSettings() must be refreshed so the rest of Bob's request sees the fresh values!
+    $aliceResp = $ctrl->storePortName(new Request([], $viewer, ['protocol' => 'UDP', 'port' => '51835', 'name' => 'AliceWG'], true), $mgrAlice);
+    $bobResp = $ctrl->storePortName(new Request([], $viewer, ['protocol' => 'TCP', 'port' => '9443', 'name' => 'BobUI'], true), $mgrBob);
+    $dbAfterBoth = json_decode((string) file_get_contents($tmpStore), true) ?: [];
+    $dbCustomAfterBoth = (string) ($dbAfterBoth['custom_port_names'] ?? '');
+    $mgrBobRefreshed = $mgrBob->getSettings('akvorado-flow');
+    $twoCachedMgrsOk = $aliceResp->getStatusCode() === 200 && $bobResp->getStatusCode() === 200
+        && ($dbAfterBoth['url'] ?? null) === 'https://akvorado.example.net'
+        && ($dbAfterBoth['timeout_seconds'] ?? null) === 12
+        && str_contains($dbCustomAfterBoth, '# Existing')
+        && str_contains($dbCustomAfterBoth, 'TCP/8081=OldApp')
+        && str_contains($dbCustomAfterBoth, 'UDP/51835=AliceWG')
+        && str_contains($dbCustomAfterBoth, 'TCP/9443=BobUI')
+        && str_contains((string) ($mgrBobRefreshed['custom_port_names'] ?? ''), 'UDP/51835=AliceWG')
+        && str_contains((string) ($mgrBobRefreshed['custom_port_names'] ?? ''), 'TCP/9443=BobUI');
 
-    // Stale Settings page submit MUST detect changed stored text, save NOTHING, and ask user to review!
-    $staleDetected = false;
-    $storedBeforeStale = $pm->getSettings('akvorado-flow')['custom_port_names'] ?? '';
+    // Also test true 2-process parallel saves via proc_open with constructor-cached managers!
+    $baseEnv = array_merge($_ENV, [
+        'AKV_V036_CONCURRENT_WORKER' => '1',
+        'AKV_V036_STORE' => $tmpStore,
+    ]);
+    $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+    $cmd = PHP_BINARY.' '.escapeshellarg(__FILE__);
+    $p1 = proc_open($cmd, $spec, $pipes1, null, array_merge($baseEnv, ['AKV_V036_PROTO' => 'UDP', 'AKV_V036_PORT' => '51836', 'AKV_V036_NAME' => 'WG-Proc1']));
+    $p2 = proc_open($cmd, $spec, $pipes2, null, array_merge($baseEnv, ['AKV_V036_PROTO' => 'TCP', 'AKV_V036_PORT' => '9444', 'AKV_V036_NAME' => 'UI-Proc2']));
+    $o1 = is_resource($p1) ? stream_get_contents($pipes1[1]) : '';
+    $o2 = is_resource($p2) ? stream_get_contents($pipes2[1]) : '';
+    if (is_resource($p1)) { fclose($pipes1[0]); fclose($pipes1[1]); fclose($pipes1[2]); $rc1 = proc_close($p1); } else { $rc1 = 1; }
+    if (is_resource($p2)) { fclose($pipes2[0]); fclose($pipes2[1]); fclose($pipes2[2]); $rc2 = proc_close($p2); } else { $rc2 = 1; }
+    $storedAfter = (string) ((json_decode((string) file_get_contents($tmpStore), true) ?: [])['custom_port_names'] ?? '');
+    $concurrentBothSaved = $rc1 === 0 && $rc2 === 0 && trim((string) $o1) === '200' && trim((string) $o2) === '200'
+        && str_contains($storedAfter, '# Existing')
+        && str_contains($storedAfter, 'TCP/8081=OldApp')
+        && str_contains($storedAfter, 'UDP/51835=AliceWG')
+        && str_contains($storedAfter, 'TCP/9443=BobUI')
+        && str_contains($storedAfter, 'UDP/51836=WG-Proc1')
+        && str_contains($storedAfter, 'TCP/9444=UI-Proc2');
+
+    // Stale Settings page submit through STALE $mgrStale MUST compare against FRESH DB value, save NOTHING, and ask user to review!
+    $storedBeforeStale = $storedAfter;
     $staleResp = $ctrl->update(new Request([], $viewer, [
         'settings' => [
             'url' => 'https://akvorado.example.net',
             'custom_port_names' => "# Existing\nTCP/8081=OldApp\n",
         ],
         'settings_custom_port_names_hash' => $staleHash,
-    ]), $pm);
-    $storedAfterStale = $pm->getSettings('akvorado-flow')['custom_port_names'] ?? '';
+    ]), $mgrStale);
+    $storedAfterStale = (string) ((json_decode((string) file_get_contents($tmpStore), true) ?: [])['custom_port_names'] ?? '');
     $staleDetected = $staleHash !== ''
         && $storedAfterStale === $storedBeforeStale
-        && str_contains($storedAfterStale, 'UDP/51835=WG-Branch')
+        && str_contains($storedAfterStale, 'UDP/51835=AliceWG')
         && isset($staleResp->flash['akv_settings_error'])
         && str_contains(strtolower((string) $staleResp->flash['akv_settings_error']), 'changed');
 
     // Invalid custom port names on Settings submit saves NOTHING and keeps input!
-    $freshHash = method_exists(PluginSettings::class, 'customPortNamesHash') ? PluginSettings::customPortNamesHash($storedAfterStale) : '';
+    $freshHash = PluginSettings::customPortNamesHash($storedAfterStale);
     $invalidResp = $ctrl->update(new Request([], $viewer, [
         'settings' => [
             'url' => 'https://akvorado.example.net',
             'custom_port_names' => "TCP/8081=OldApp\nBADPROTO/99=Oops",
         ],
         'settings_custom_port_names_hash' => $freshHash,
-    ]), $pm);
-    $invalidNotSaved = ($pm->getSettings('akvorado-flow')['custom_port_names'] ?? '') === $storedAfterStale
+    ]), $mgrStale);
+    $invalidNotSaved = ((json_decode((string) file_get_contents($tmpStore), true) ?: [])['custom_port_names'] ?? '') === $storedAfterStale
         && $invalidResp->keptInput === true
         && str_contains(strtolower((string) ($invalidResp->flash['akv_settings_error'] ?? '')), 'line 2');
 
+    // Lock failure: when settings lock cannot be obtained, storePortName(), update(), AND reset() MUST refuse to save and return a clear error!
+    $lockFailureOk = false;
+    if (property_exists(PluginSettings::class, 'lockFileOverride')) {
+        $prevOverride = PluginSettings::$lockFileOverride;
+        PluginSettings::$lockFileOverride = '/nonexistent-akv-lock-dir-xyz/sub/settings.lock';
+        $beforeLockFail = (string) file_get_contents($tmpStore);
+        $lockPortResp = $ctrl->storePortName(new Request([], $viewer, ['protocol' => 'TCP', 'port' => '9555', 'name' => 'NoLock'], true), $mgrBob);
+        $lockUpdResp = $ctrl->update(new Request([], $viewer, [
+            'settings' => ['url' => 'https://akvorado.example.net', 'custom_port_names' => $storedAfterStale],
+            'settings_custom_port_names_hash' => $freshHash,
+        ]), $mgrStale);
+        $lockResetResp = $ctrl->reset($mgrStale);
+        $afterLockFail = (string) file_get_contents($tmpStore);
+        PluginSettings::$lockFileOverride = $prevOverride;
+
+        $lockFailureOk = $beforeLockFail === $afterLockFail
+            && $lockPortResp->getStatusCode() >= 400
+            && str_contains(strtolower((string) ($lockPortResp->getData(true)['message'] ?? '')), 'lock')
+            && str_contains(strtolower((string) ($lockUpdResp->flash['akv_settings_error'] ?? '')), 'lock')
+            && str_contains(strtolower((string) ($lockResetResp->flash['akv_settings_error'] ?? '')), 'lock');
+    }
+
+    // reset() through stale manager saves [] via fresh model AND refreshes manager's cached copy!
+    $resetResp = $ctrl->reset($mgrBob);
+    $dbAfterReset = json_decode((string) file_get_contents($tmpStore), true);
+    $resetOk = $dbAfterReset === [] && $mgrBob->getSettings('akvorado-flow') === [] && isset($resetResp->flash['akv_settings_saved']);
+
+    \App\Models\Plugin::$storePath = null;
     @unlink($tmpStore);
 
     $check(
@@ -1169,10 +1349,14 @@ namespace {
         && ! str_contains($globNonAdminHtml, 'Name this port')
         && str_contains($globAdminHtml, 'Name this port')
         && ! preg_match('/data-port="873"[^>]*>Name this port/', $globAdminHtml)
+        && preg_match('/data-proto="UDP"\s+data-port="443"[^>]*>Name this port/', $globAdminHtml) === 1
+        && $twoCachedMgrsOk
         && $concurrentBothSaved
         && $staleDetected
-        && $invalidNotSaved,
-        'Item 5: Name this port enforces admin permission + CSRF web/auth route, hides for non-admins/custom ports, preserves concurrent saves under lock, and blocks stale/invalid Settings overwrites'
+        && $invalidNotSaved
+        && $lockFailureOk
+        && $resetOk,
+        'Item 5 & Fix #1/#2: Fresh DB read/save under lock preserves overlapping saves from constructor-cached managers, refreshes manager copy, refuses saves on lock failure, detects stale updates from fresh DB, and preselects the other protocol when one protocol is custom'
     );
 
     // =========================================================================
@@ -1605,6 +1789,129 @@ namespace {
     } else {
         $check(false, 'Item 7 LAG: LagMembers::forDevice() and FlowFormatter::collapseDirectionPorts() exist');
     }
+
+    // =========================================================================
+    // TEST 11: Fix #3 — Monthly Wikipedia workflow shallow checkout push lease against local bare repo
+    // =========================================================================
+    $wfYaml = (string) file_get_contents($repo.'/.github/workflows/update-community-ports.yml');
+    $wfPushBlock = '';
+    if (preg_match('/(BRANCH="chore\/update-community-ports".*?)(?=\n\s*EXISTING=)/s', $wfYaml, $wm)) {
+        // Dedent the YAML run block so bash executes the exact workflow commands verbatim
+        $wfPushBlock = preg_replace('/^          /m', '', $wm[1]) ?? $wm[1];
+    }
+    $wfTmpBase = sys_get_temp_dir().'/akv-wf-test-'.getmypid().'-'.bin2hex(random_bytes(4));
+    mkdir($wfTmpBase, 0755, true);
+    $bareDir = $wfTmpBase.'/origin.git';
+    $seedDir = $wfTmpBase.'/seed';
+    $run1Dir = $wfTmpBase.'/run1';
+    $run2Dir = $wfTmpBase.'/run2';
+
+    $runGit = static function (string $cmd, ?string $cwd = null): array {
+        $prev = $cwd !== null ? getcwd() : null;
+        if ($cwd !== null) { chdir($cwd); }
+        exec($cmd.' 2>&1', $lines, $rc);
+        if ($prev !== null) { chdir($prev); }
+        return [$rc, implode("\n", $lines)];
+    };
+
+    $wfRun1Ok = false;
+    $wfRun2Ok = false;
+    $wfHeadChanged = false;
+    if ($wfPushBlock !== '') {
+        $runGit('git init --bare -b main '.escapeshellarg($bareDir));
+        $runGit('git init -b main '.escapeshellarg($seedDir));
+        mkdir($seedDir.'/resources/data', 0755, true);
+        file_put_contents($seedDir.'/resources/data/community-ports.json', "{\"v\":0}\n");
+        file_put_contents($seedDir.'/resources/data/NOTICE-community-ports.md', "v0\n");
+        $runGit('git config user.name test && git config user.email test@example.net && git add -A && git commit -m "seed" && git remote add origin '.escapeshellarg($bareDir).' && git push origin main', $seedDir);
+
+        // Run 1: shallow single-branch clone of main (no chore branch on origin yet)
+        $runGit('git clone --depth=1 --single-branch --branch main '.escapeshellarg($bareDir).' '.escapeshellarg($run1Dir));
+        file_put_contents($run1Dir.'/resources/data/community-ports.json', "{\"v\":1}\n");
+        file_put_contents($run1Dir.'/resources/data/NOTICE-community-ports.md', "v1\n");
+        $script1 = $wfTmpBase.'/push1.sh';
+        file_put_contents($script1, "set -euo pipefail\n".$wfPushBlock."\n");
+        [$rc1Wf, $out1Wf] = $runGit('bash '.escapeshellarg($script1), $run1Dir);
+        [$rcRef1, $sha1] = $runGit('git rev-parse refs/heads/chore/update-community-ports', $bareDir);
+        $wfRun1Ok = $rc1Wf === 0 && $rcRef1 === 0 && trim($sha1) !== '';
+
+        // Run 2: fresh shallow single-branch clone of main WHILE chore/update-community-ports ALREADY exists on origin!
+        $runGit('git clone --depth=1 --single-branch --branch main '.escapeshellarg($bareDir).' '.escapeshellarg($run2Dir));
+        file_put_contents($run2Dir.'/resources/data/community-ports.json', "{\"v\":2}\n");
+        file_put_contents($run2Dir.'/resources/data/NOTICE-community-ports.md', "v2\n");
+        [$rc2Wf, $out2Wf] = $runGit('bash '.escapeshellarg($script1), $run2Dir);
+        [$rcRef2, $sha2] = $runGit('git rev-parse refs/heads/chore/update-community-ports', $bareDir);
+        $wfRun2Ok = $rc2Wf === 0 && $rcRef2 === 0 && trim($sha2) !== '';
+        $wfHeadChanged = $wfRun1Ok && $wfRun2Ok && trim($sha1) !== trim($sha2);
+    }
+    exec('rm -rf '.escapeshellarg($wfTmpBase));
+
+    $check(
+        $wfRun1Ok && $wfRun2Ok && $wfHeadChanged,
+        'Fix #3: Monthly Wikipedia workflow pushes chore/update-community-ports from shallow main checkout on both first run and second run with existing branch using explicit lease'
+    );
+
+    // =========================================================================
+    // TEST 12: Fix #4 — Short community names (em dash, parenthetical short form, word-boundary ellipsis <= 40 chars)
+    // =========================================================================
+    $shortFixture = tempnam(sys_get_temp_dir(), 'akv_wiki_short_');
+    $shortOut = tempnam(sys_get_temp_dir(), 'akv_wiki_short_out_');
+    file_put_contents($shortFixture, <<<'WIKI'
+{| class="wikitable"
+! Port !! TCP !! UDP !! SCTP !! DCCP !! Description
+|-
+| 23 || {{yes}} || {{no}} || {{no}} || {{no}} || [[Telnet]] protocol—unencrypted text communications
+|-
+| 28 || {{yes}} || {{no}} || {{no}} || {{no}} || Palo Alto Networks' Panorama High Availability Synchronization Service
+|-
+| 80 || {{yes}} || {{yes}} || {{no}} || {{no}} || [[Hypertext Transfer Protocol]] (HTTP) uses TCP in versions 1.x and 2.
+|-
+| 104 || {{yes}} || {{yes}} || {{no}} || {{no}} || [[Digital Imaging and Communications in Medicine]] (DICOM)
+|-
+| 111 || {{yes}} || {{yes}} || {{no}} || {{no}} || [[Open Network Computing Remote Procedure Call]] (ONC RPC, sometimes referred to as Sun RPC)
+|-
+| 443 || {{yes}} || {{yes}} || {{no}} || {{no}} || [[Hypertext Transfer Protocol Secure]] (HTTPS)
+|-
+| 445 || {{yes}} || {{no}} || {{no}} || {{no}} || Microsoft-DS (Directory Services) Active Directory, Windows shares
+|-
+| 3306 || {{yes}} || {{no}} || {{no}} || {{no}} || [[MySQL]] database system
+|-
+| 8006 || {{yes}} || {{no}} || {{no}} || {{no}} || Proxmox Virtual Environment Web Interface
+|-
+| 51820 || {{no}} || {{yes}} || {{no}} || {{no}} || [[WireGuard]]
+|}
+WIKI);
+    exec(sprintf(
+        'php %s --input=%s --output=%s --previous= --no-notice --revid=1 --timestamp=2026-12-30T00:00:00Z 2>&1',
+        escapeshellarg($repo.'/scripts/update-community-ports.php'),
+        escapeshellarg($shortFixture),
+        escapeshellarg($shortOut)
+    ), $shortLines, $shortRc);
+    $shortParsed = json_decode((string) file_get_contents($shortOut), true) ?: [];
+    @unlink($shortFixture);
+    @unlink($shortOut);
+
+    $n23 = (string) ($shortParsed['tcp']['23'][0] ?? '');
+    $n28 = (string) ($shortParsed['tcp']['28'][0] ?? '');
+    $n80 = (string) ($shortParsed['tcp']['80'][0] ?? '');
+    $n104 = (string) ($shortParsed['tcp']['104'][0] ?? '');
+    $n111 = (string) ($shortParsed['tcp']['111'][0] ?? '');
+    $n443 = (string) ($shortParsed['tcp']['443'][0] ?? '');
+    $n445 = (string) ($shortParsed['tcp']['445'][0] ?? '');
+    $n8006 = (string) ($shortParsed['tcp']['8006'][0] ?? '');
+
+    $check(
+        $shortRc === 0
+        && $n23 === 'Telnet protocol'
+        && $n80 === 'HTTP'
+        && $n104 === 'DICOM'
+        && $n111 === 'ONC RPC'
+        && $n443 === 'HTTPS'
+        && $n445 !== 'Directory Services' && mb_strlen($n445, 'UTF-8') <= 40
+        && str_ends_with($n28, '…') && mb_strlen($n28, 'UTF-8') <= 40 && ! str_contains($n28, 'Availab…')
+        && str_ends_with($n8006, '…') && mb_strlen($n8006, 'UTF-8') <= 40,
+        'Fix #4: Wikipedia script removes em-dash explanations, uses parenthetical short forms when full names are too long, ignores parenthetical expansions, and truncates long names at word boundaries with "…" within 40 chars'
+    );
 
     echo "\nSummary: {$passes} passed, ".count($failures)." failed.\n";
     if ($failures !== []) {

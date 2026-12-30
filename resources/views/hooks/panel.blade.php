@@ -110,9 +110,7 @@
             $rawProto = explode('/', $item['label'], 2)[0];
         }
         $normProto = $portNames::normalizeProtocol($rawProto);
-        $resolved = !empty($item['serviceTooltip'])
-            ? ['name' => $item['service'] ?? null, 'tooltip' => $item['serviceTooltip'], 'isCustom' => !empty($item['serviceIsCustom'])]
-            : $portNames::resolve($normProto, $port ?? (string) ($item['port'] ?? ''), is_string($item['ianaName'] ?? null) ? $item['ianaName'] : null);
+        $resolved = $portNames::resolve($normProto, $port ?? (string) ($item['port'] ?? ''), is_string($item['ianaName'] ?? null) ? $item['ianaName'] : null);
         $svcName = $resolved['name'] ?? ($item['service'] ?? null);
         $item['service'] = $svcName;
         $item['displayLabel'] = $port !== null
@@ -120,7 +118,7 @@
             : (string) ($item['label'] ?? '');
         $item['tooltip'] = (string) ($resolved['tooltip'] ?? '');
         $item['canName'] = $canNamePort && empty($resolved['isCustom']) && $port !== null && (int) $port > 0;
-        $item['nameProto'] = $normProto ?? '';
+        $item['nameProto'] = $resolved['suggestedCustomProto'] ?? ($normProto ?? '');
         $item['namePort'] = $port ?? '';
         if ($canDrill && $port !== null && (int) $port > 0) {
             $change = ['dst_port' => $port];

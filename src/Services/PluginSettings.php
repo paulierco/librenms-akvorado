@@ -6,6 +6,8 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
 use Illuminate\Support\Facades\Crypt;
 use InvalidArgumentException;
+use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use RuntimeException;
 
 /**
  * Schema, validation, and config merging for LibreNMS UI-managed Akvorado plugin settings.
@@ -476,9 +478,18 @@ final class PluginSettings
         return $updated;
     }
 
+    /** Optional explicit lock file path override (used in tests to verify lock-failure handling). */
+    public static ?string $lockFileOverride = null;
+
+    /** Maximum milliseconds to wait for an exclusive settings lock before failing cleanly. */
+    public static int $lockWaitMs = 2000;
+
     /**
      * Execute a read-modify-write operation on plugin settings inside an exclusive
      * advisory file lock so concurrent saves do not clobber each other.
+     *
+     * Refuses to execute the callback (and throws RuntimeException) if the lock cannot
+     * be opened or acquired.
      *
      * @template T
      * @param callable(): T $callback
@@ -486,28 +497,134 @@ final class PluginSettings
      */
     public static function withSettingsLock(callable $callback): mixed
     {
-        $lockDir = function_exists('storage_path')
-            ? rtrim((string) storage_path('framework/cache'), '/\\')
-            : sys_get_temp_dir();
-        if (! is_dir($lockDir)) {
-            @mkdir($lockDir, 0775, true);
+        if (self::$lockFileOverride !== null) {
+            $lockFile = self::$lockFileOverride;
+        } else {
+            $lockDir = function_exists('storage_path')
+                ? rtrim((string) storage_path('framework/cache'), '/\\')
+                : sys_get_temp_dir();
+            if (! is_dir($lockDir)) {
+                @mkdir($lockDir, 0775, true);
+            }
+            if (! is_dir($lockDir) || ! is_writable($lockDir)) {
+                $lockDir = sys_get_temp_dir();
+            }
+            $lockFile = $lockDir.'/akvorado-flow-settings.lock';
         }
-        if (! is_dir($lockDir) || ! is_writable($lockDir)) {
-            $lockDir = sys_get_temp_dir();
-        }
-        $lockFile = $lockDir.'/akvorado-flow-settings.lock';
+
         $fh = @fopen($lockFile, 'c+');
         if ($fh === false) {
-            return $callback();
+            throw new RuntimeException('Unable to acquire the settings lock. Nothing was saved; please try again.');
         }
-        try {
-            @flock($fh, LOCK_EX);
 
+        $deadline = microtime(true) + (max(0, self::$lockWaitMs) / 1000.0);
+        $locked = false;
+        do {
+            if (@flock($fh, LOCK_EX | LOCK_NB)) {
+                $locked = true;
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                break;
+            }
+            usleep(20000);
+        } while (true);
+
+        if (! $locked) {
+            @fclose($fh);
+            throw new RuntimeException('Unable to acquire the settings lock because another save is in progress. Nothing was saved; please try again.');
+        }
+
+        try {
             return $callback();
         } finally {
             @flock($fh, LOCK_UN);
             @fclose($fh);
         }
+    }
+
+    /**
+     * Read plugin settings fresh from the database (App\Models\Plugin, version 2) so
+     * overlapping requests never rely on PluginManager's boot-time in-memory cache.
+     *
+     * @return array<string,mixed>
+     */
+    public static function readFreshSettings(string $pluginName, PluginManagerInterface $plugins): array
+    {
+        if (class_exists(\App\Models\Plugin::class)) {
+            $model = \App\Models\Plugin::query()
+                ->where('version', 2)
+                ->where('plugin_name', $pluginName)
+                ->first();
+
+            return ($model !== null && is_array($model->settings ?? null)) ? $model->settings : [];
+        }
+
+        return $plugins->getSettings($pluginName);
+    }
+
+    /**
+     * Save plugin settings through a fresh App\Models\Plugin (version 2) model and refresh
+     * the cached copy held by PluginManager so the rest of the current request sees them.
+     *
+     * @param array<string,mixed> $settings
+     */
+    public static function saveFreshSettings(string $pluginName, array $settings, PluginManagerInterface $plugins): void
+    {
+        if (! class_exists(\App\Models\Plugin::class)) {
+            $plugins->setSettings($pluginName, $settings);
+
+            return;
+        }
+
+        $model = \App\Models\Plugin::query()
+            ->where('version', 2)
+            ->where('plugin_name', $pluginName)
+            ->first();
+        if ($model === null) {
+            $model = \App\Models\Plugin::firstOrCreate(
+                ['version' => 2, 'plugin_name' => $pluginName],
+                ['plugin_name' => $pluginName, 'plugin_active' => 1, 'version' => 2]
+            );
+        }
+
+        $model->settings = $settings;
+        if ($model->save() === false) {
+            throw new RuntimeException('Failed to save plugin settings to the database.');
+        }
+
+        self::refreshPluginManagerCache($plugins, $pluginName, $model, $settings);
+    }
+
+    /**
+     * Refresh the in-memory copy held by LibreNMS's singleton PluginManager (or a custom
+     * PluginManagerInterface implementation) without overwriting newer DB state.
+     *
+     * @param array<string,mixed> $settings
+     */
+    private static function refreshPluginManagerCache(
+        PluginManagerInterface $plugins,
+        string $pluginName,
+        object $freshModel,
+        array $settings
+    ): void {
+        if (class_exists(\App\Plugins\PluginManager::class, false) && $plugins instanceof \App\Plugins\PluginManager) {
+            try {
+                $prop = new \ReflectionProperty(\App\Plugins\PluginManager::class, 'plugins');
+                $prop->setAccessible(true);
+                $map = $prop->getValue($plugins);
+                if ($map instanceof \Illuminate\Support\Collection) {
+                    $map->put($pluginName, $freshModel);
+                }
+            } catch (\Throwable) {
+                // Fallback: update via PluginManager::setSettings with the already-fresh settings array.
+                $plugins->setSettings($pluginName, $settings);
+            }
+
+            return;
+        }
+
+        $plugins->setSettings($pluginName, $settings);
     }
 
     /** Encrypt a secret at rest using Laravel's Crypt facade when available. */

@@ -329,11 +329,10 @@
                                             }
                                             $pProtoNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::normalizeProtocol($pProtoRaw) ?? '';
                                             $pPortNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::normalizePort($pPortRaw) ?? '';
-                                            $pResolved = !empty($p['extra']['serviceTooltip'])
-                                                ? ['name' => $p['extra']['service'] ?? null, 'tooltip' => $p['extra']['serviceTooltip'], 'isCustom' => !empty($p['extra']['serviceIsCustom'])]
-                                                : \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve($pProtoRaw !== '' ? $pProtoRaw : null, $pPortNorm !== '' ? $pPortNorm : $pPortRaw, is_string($p['extra']['ianaName'] ?? null) ? $p['extra']['ianaName'] : null);
+                                            $pResolved = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve($pProtoRaw !== '' ? $pProtoRaw : null, $pPortNorm !== '' ? $pPortNorm : $pPortRaw, is_string($p['extra']['ianaName'] ?? null) ? $p['extra']['ianaName'] : null);
                                             $pSvcName = $pResolved['name'] ?? ($p['extra']['service'] ?? null);
                                             $pSvcTip = (string) ($pResolved['tooltip'] ?? '');
+                                            $pNameProto = $pResolved['suggestedCustomProto'] ?? $pProtoNorm;
                                         @endphp
                                         <td>
                                             @if(!empty($pSvcName))
@@ -342,7 +341,7 @@
                                                 <span class="text-muted">—</span>
                                             @endif
                                             @if($canNamePort && empty($pResolved['isCustom']) && $pPortNorm !== '' && (int) $pPortNorm > 0)
-                                                <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="{{ $pProtoNorm }}" data-port="{{ $pPortNorm }}" aria-label="Name port {{ $pPortNorm }} in Settings">Name this port</button>
+                                                <button type="button" class="akv-name-port-btn" data-akv-name-port data-proto="{{ $pNameProto }}" data-port="{{ $pPortNorm }}" aria-label="Name port {{ $pPortNorm }} in Settings">Name this port</button>
                                             @endif
                                         </td>
                                         @if($showSwitchPorts)

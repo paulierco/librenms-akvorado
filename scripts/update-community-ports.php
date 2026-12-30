@@ -116,6 +116,163 @@ function stripNestedTemplates(string $text): string
     return $out;
 }
 
+/**
+ * Extract a parenthetical short form / acronym from a long service description, e.g.:
+ *   "Hypertext Transfer Protocol (HTTP) uses TCP..." -> "HTTP"
+ *   "Digital Imaging and Communications in Medicine (DICOM; also port 11112)" -> "DICOM"
+ *   "Open Network Computing Remote Procedure Call (ONC RPC, sometimes Sun RPC)" -> "ONC RPC"
+ *
+ * Inspects only the FIRST parenthetical before any top-level comma/semicolon/period so
+ * unrelated acronyms inside trailing explanations (e.g. "...(HA) sync", "...(IVM)", "...(MMO)")
+ * are never promoted as the service name.
+ */
+function extractParentheticalShortForm(string $text): ?string
+{
+    // Locate the first "(" outside quotes, stopping if a top-level sentence/comma break comes first.
+    $openPos = strpos($text, '(');
+    if ($openPos === false || $openPos < 3) {
+        return null;
+    }
+    $before = trim(substr($text, 0, $openPos));
+    // If there is already a comma, semicolon, or sentence break before "(", the service name precedes that break.
+    if (preg_match('/(?:,\s|;\s|\.\s)/u', $before) === 1) {
+        return null;
+    }
+    $closePos = strpos($text, ')', $openPos + 1);
+    if ($closePos === false) {
+        return null;
+    }
+    $rawInner = substr($text, $openPos + 1, $closePos - $openPos - 1);
+    if (str_contains($rawInner, '(')) {
+        return null;
+    }
+
+    $rejectRe = '/\A(?:'
+        .'rfc\s*\d+|iso\b|ieee\b|ansi\b|itu\b|ietf\b|phase\s+[ivx\d]+|extension\b|'
+        .'and\b|or\b|also\b|now\b|formerly\b|previously\b|sometimes\b|often\b|usually\b|originally\b|officially\b|'
+        .'see\b|e\.g\.|i\.e\.|for\b|used\b|only\b|via\b|over\b|from\b|with\b|without\b|in\b|on\b|of\b|the\b|a\b|an\b|'
+        .'deprecated\b|obsolete\b|unofficial\b|official\b|legacy\b|default\b|reserved\b|unassigned\b|'
+        .'data\b|control\b|client\b|server\b|port\b|ports\b|tcp\b|udp\b|ssl\b|tls\b|ipv4\b|ipv6\b|'
+        .'version\b|ver\.|v\d+|file\s+system\b|protocol\b|service\b|software\b|network\b|'
+        .'operating\s+system\b|windows\b|linux\b|macos\b|unix\b|both\b|none\b|etc\.?|dotcom\b'
+        .')/iu';
+
+    // Take the clause before any comma / semicolon / dash inside the parentheses.
+    $cand = preg_split('/(?:,\s|;\s|\s*[—–]\s*|\s+-\s+)/u', trim($rawInner), 2)[0] ?? '';
+    $cand = trim($cand, " \t,;:-.\"'");
+    $candLen = mb_strlen($cand, 'UTF-8');
+    if ($candLen < 2 || $candLen > 24 || $candLen > MAX_NAME_LEN) {
+        return null;
+    }
+    // Must actually be SHORTER than the preceding full name (rules out expansions like "Microsoft-DS (Directory Services)").
+    if (mb_strlen($before, 'UTF-8') <= $candLen) {
+        return null;
+    }
+    if (preg_match($rejectRe, $cand) === 1) {
+        return null;
+    }
+    if (! preg_match('/\p{L}/u', $cand)) {
+        return null;
+    }
+    $hasUpper = preg_match('/\p{Lu}/u', $cand) === 1;
+    $isSingleToken = ! str_contains($cand, ' ') && preg_match('/\A[a-z0-9][a-z0-9._+-]{1,18}\z/', $cand) === 1;
+    if (! $hasUpper && ! $isSingleToken) {
+        return null;
+    }
+
+    // Anchor check: short form must correspond to the opening name (word 0 or capitalized word 1 after a vendor name),
+    // preventing mid-phrase qualifiers like "Palo Alto Networks' Panorama High Availability (HA)" or
+    // "DarkComet remote administration tool (RAT)" from dropping the product name.
+    $words = preg_split('/[\s\/]+/u', $before, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    if (count($words) >= 2) {
+        $candFirst = mb_strtolower(mb_substr($cand, 0, 1, 'UTF-8'), 'UTF-8');
+        $w0First = mb_strtolower(mb_substr($words[0], 0, 1, 'UTF-8'), 'UTF-8');
+        $w1 = $words[1];
+        $w1Capitalized = preg_match('/\A\p{Lu}/u', $w1) === 1;
+        $w1First = mb_strtolower(mb_substr($w1, 0, 1, 'UTF-8'), 'UTF-8');
+        $anchored = ($candFirst === $w0First) || ($w1Capitalized && $candFirst === $w1First);
+        if (! $anchored) {
+            return null;
+        }
+    }
+
+    return $cand;
+}
+
+/** Split text on the first top-level (outside parentheses) clause separator. */
+function firstTopLevelClause(string $text): string
+{
+    $len = strlen($text);
+    $depth = 0;
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $text[$i];
+        if ($ch === '(') {
+            $depth++;
+            continue;
+        }
+        if ($ch === ')' && $depth > 0) {
+            $depth--;
+            continue;
+        }
+        if ($depth > 0) {
+            continue;
+        }
+        $next = ($i + 1 < $len) ? $text[$i + 1] : '';
+        if (($ch === ';' || $ch === ',' || $ch === '.') && $next === ' ') {
+            // Avoid splitting abbreviations like "v1. 0" or "U.S."
+            if ($ch === '.' && $i > 0 && preg_match('/\A[A-Z]\z/', $text[$i - 1]) === 1) {
+                continue;
+            }
+
+            return trim(substr($text, 0, $i), " \t,;:-–—.");
+        }
+        if ($ch === ' ' && $i + 2 < $len && $text[$i + 1] === '-' && $text[$i + 2] === ' ') {
+            return trim(substr($text, 0, $i), " \t,;:-–—.");
+        }
+    }
+
+    return $text;
+}
+
+/**
+ * Truncate text to at most $maxLen characters at a word boundary, appending "…" (U+2026)
+ * so the returned string (including "…") never exceeds $maxLen characters.
+ */
+function truncateWithEllipsis(string $text, int $maxLen = MAX_NAME_LEN): string
+{
+    if (mb_strlen($text, 'UTF-8') <= $maxLen) {
+        return $text;
+    }
+
+    $budget = max(1, $maxLen - 1); // reserve 1 character for "…"
+    $cut = mb_substr($text, 0, $budget, 'UTF-8');
+    $nextChar = mb_substr($text, $budget, 1, 'UTF-8');
+
+    // If we sliced mid-word, step back to the previous word boundary.
+    if ($nextChar !== '' && preg_match('/\s/u', $nextChar) !== 1) {
+        $lastSpace = mb_strrpos($cut, ' ', 0, 'UTF-8');
+        if ($lastSpace !== false && $lastSpace >= 3) {
+            $cut = mb_substr($cut, 0, $lastSpace, 'UTF-8');
+        }
+    }
+
+    $cut = rtrim($cut, " \t,;:-–—/(");
+
+    // Avoid leaving an unclosed "(" when truncated mid-parenthetical.
+    if (substr_count($cut, '(') > substr_count($cut, ')')) {
+        $openPos = mb_strrpos($cut, '(', 0, 'UTF-8');
+        if ($openPos !== false && $openPos >= 3) {
+            $cut = rtrim(mb_substr($cut, 0, $openPos, 'UTF-8'), " \t,;:-–—/");
+        }
+    }
+
+    if ($cut === '') {
+        $cut = rtrim(mb_substr($text, 0, $budget, 'UTF-8'));
+    }
+
+    return $cut.'…';
+}
+
 function cleanDescription(string $raw): string
 {
     $s = $raw;
@@ -145,36 +302,57 @@ function cleanDescription(string $raw): string
     // Collapse whitespace
     $s = trim((string) preg_replace('/\s+/u', ' ', $s));
 
-    // Trim trailing sentence/clause boilerplate to keep a crisp service label within 40 chars
     if ($s === '') {
         return '';
     }
     // Remove trailing citation artifacts or dangling punctuation
     $s = trim($s, " \t\n\r\0\x0B,;:");
 
-    if (mb_strlen($s, 'UTF-8') > MAX_NAME_LEN) {
-        // Prefer first clause before a comma/semicolon/colon/dash if it yields a meaningful label
-        $first = preg_split('/(?:,\s|\s[—–-]\s|;\s|\.\s)/u', $s, 2)[0] ?? $s;
-        $first = trim($first, " \t,;:-");
-        if ($first !== '' && mb_strlen($first, 'UTF-8') >= 3 && mb_strlen($first, 'UTF-8') <= MAX_NAME_LEN) {
-            $s = $first;
+    // 1. Always remove explanations after an em dash (with or without spaces) or spaced en dash.
+    if (preg_match('/\A(.+?)(?:\s*—\s*|\s+–\s+)/u', $s, $dm)) {
+        $beforeDash = trim($dm[1], " \t,;:-–—.");
+        if (mb_strlen($beforeDash, 'UTF-8') >= 2) {
+            $s = $beforeDash;
         }
     }
 
+    // 2. When the full name is still too long (> 40 chars), prefer a short form in parentheses
+    // (e.g. "HTTP" from "Hypertext Transfer Protocol (HTTP) uses...").
     if (mb_strlen($s, 'UTF-8') > MAX_NAME_LEN) {
-        $cut = mb_substr($s, 0, MAX_NAME_LEN, 'UTF-8');
-        $lastSpace = mb_strrpos($cut, ' ', 0, 'UTF-8');
-        if ($lastSpace !== false && $lastSpace >= 12) {
-            $cut = mb_substr($cut, 0, $lastSpace, 'UTF-8');
+        $shortForm = extractParentheticalShortForm($s);
+        if ($shortForm !== null) {
+            return $shortForm;
         }
-        $s = rtrim($cut, " \t,;:-(");
-        // Balance dangling opening parenthesis if truncated mid-parenthetical
-        if (substr_count($s, '(') > substr_count($s, ')')) {
-            $p = mb_strrpos($s, '(', 0, 'UTF-8');
-            if ($p !== false && $p >= 3) {
-                $s = rtrim(mb_substr($s, 0, $p, 'UTF-8'), " \t,;:-");
-            }
+    }
+
+    // 3. If still > 40 chars, prefer the leading top-level clause (before ", ", "; ", ". ", " - ")
+    // when it yields a crisp, complete service name within 40 characters (e.g. "SUPDUP", "America's Army").
+    if (mb_strlen($s, 'UTF-8') > MAX_NAME_LEN) {
+        $clause = firstTopLevelClause($s);
+        if ($clause !== '' && mb_strlen($clause, 'UTF-8') >= 3 && mb_strlen($clause, 'UTF-8') <= MAX_NAME_LEN) {
+            return $clause;
         }
+        if ($clause !== '' && mb_strlen($clause, 'UTF-8') >= 3 && mb_strlen($clause, 'UTF-8') < mb_strlen($s, 'UTF-8')) {
+            $s = $clause;
+        }
+    }
+
+    // 4. If still > 40 chars and contains parenthetical explanations (e.g. "IBM MQ (formerly known as ...)"),
+    // drop the parentheticals to see if the remaining base name fits cleanly without truncation.
+    if (mb_strlen($s, 'UTF-8') > MAX_NAME_LEN && str_contains($s, '(')) {
+        $withoutParens = trim((string) preg_replace('/\s*\([^()]*\)/u', '', $s));
+        $withoutParens = trim((string) preg_replace('/\s+/u', ' ', $withoutParens), " \t,;:-–—.");
+        if ($withoutParens !== '' && mb_strlen($withoutParens, 'UTF-8') >= 3 && mb_strlen($withoutParens, 'UTF-8') <= MAX_NAME_LEN) {
+            return $withoutParens;
+        }
+        if ($withoutParens !== '' && mb_strlen($withoutParens, 'UTF-8') >= 3) {
+            $s = $withoutParens;
+        }
+    }
+
+    // 5. If still > 40 chars, cut at a word boundary and append "…" within 40 characters.
+    if (mb_strlen($s, 'UTF-8') > MAX_NAME_LEN) {
+        $s = truncateWithEllipsis($s, MAX_NAME_LEN);
     }
 
     return trim($s);
