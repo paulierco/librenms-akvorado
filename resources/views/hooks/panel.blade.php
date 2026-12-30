@@ -415,7 +415,17 @@
                 <a href="https://demo.akvorado.net/docs/exporters" target="_blank" rel="noopener noreferrer">Akvorado exporter setup documentation</a> ·
                 <a href="https://demo.akvorado.net/docs/troubleshooting" target="_blank" rel="noopener noreferrer">Akvorado troubleshooting guide</a>
                 @if(!empty($panel['deviceId']) && config('akvorado-flow.inventory_enabled', true))
-                  · <a href="{{ route('akvorado.exporters') }}">Exporter inventory</a>
+                    @php
+                        $panelExportersQuery = [];
+                        if (isset($siteFleetParams['exporters']) && is_array($siteFleetParams['exporters'])) {
+                            $panelExportersQuery = $siteFleetParams['exporters'];
+                        } elseif (isset($device) && is_object($device)) {
+                            $panelExportersQuery = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::siteFleetQueryParams($device)['exporters'];
+                        } elseif (isset($port) && is_object($port) && isset($port->device) && is_object($port->device)) {
+                            $panelExportersQuery = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::siteFleetQueryParams($port->device)['exporters'];
+                        }
+                    @endphp
+                  · <a href="{{ route('akvorado.exporters', $panelExportersQuery) }}">Exporter inventory</a>
                 @endif
             </p>
             @unless($exporterSetup)

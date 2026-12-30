@@ -36,6 +36,12 @@
                             (int) ($data['period'] ?? 60)
                         );
                         $crossLinks = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::crossPluginLinks($invCtx);
+                        $siteFleetParams = \LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationContext::siteFleetQueryParams(
+                            $device,
+                            (int) ($data['period'] ?? 60),
+                            is_array($data['focus'] ?? null) ? $data['focus'] : [],
+                            is_string($data['metric'] ?? null) ? $data['metric'] : null
+                        );
                     @endphp
                     <div class="akv-tool-bar" role="navigation" aria-label="Device flow investigation tools">
                         @if($historicalOverlay !== null)
@@ -99,8 +105,9 @@
                                 @endif
                                 @if(config('akvorado-flow.inventory_enabled', true))
                                     <div class="akv-nav-sep"></div>
-                                    <a href="{{ route('akvorado.ot') }}"><i class="fa fa-shield fa-fw"></i> OT Security <span class="akv-subnav-exp">Exp</span></a>
-                                    <a href="{{ route('akvorado.firewall') }}"><i class="fa fa-lock fa-fw"></i> Firewall Readiness <span class="akv-subnav-exp">Exp</span></a>
+                                    <div class="akv-nav-label">Site / Fleet views</div>
+                                    <a href="{{ route('akvorado.ot', $siteFleetParams['ot']) }}" title="Open OT Security ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-shield fa-fw"></i> OT Security <span class="akv-subnav-exp">Exp</span></a>
+                                    <a href="{{ route('akvorado.firewall', $siteFleetParams['firewall']) }}" title="Open Firewall Readiness ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-lock fa-fw"></i> Firewall Readiness <span class="akv-subnav-exp">Exp</span></a>
                                 @endif
                             </div>
                         </details>
@@ -120,10 +127,11 @@
                                 @endif
                                 @if(config('akvorado-flow.inventory_enabled', true))
                                     <div class="akv-nav-sep"></div>
-                                    <a href="{{ route('akvorado.overview') }}"><i class="fa fa-globe fa-fw"></i> Site overview</a>
-                                    <a href="{{ route('akvorado.global') }}"><i class="fa fa-area-chart fa-fw"></i> Top talkers</a>
-                                    <a href="{{ route('akvorado.investigator') }}"><i class="fa fa-search fa-fw"></i> IP investigator</a>
-                                    <a href="{{ route('akvorado.exporters') }}"><i class="fa fa-list-alt fa-fw"></i> Exporter inventory</a>
+                                    <div class="akv-nav-label">Site / Fleet views</div>
+                                    <a href="{{ route('akvorado.overview', $siteFleetParams['overview']) }}" title="Open Site overview ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-globe fa-fw"></i> Site overview</a>
+                                    <a href="{{ route('akvorado.global', $siteFleetParams['global']) }}" title="Open Network top talkers ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-area-chart fa-fw"></i> Network top talkers</a>
+                                    <a href="{{ route('akvorado.investigator', $siteFleetParams['investigator']) }}" title="Open IP investigator ({{ $siteFleetParams['scope_hint'] }})"><i class="fa fa-search fa-fw"></i> IP investigator</a>
+                                    <a href="{{ route('akvorado.exporters', $siteFleetParams['exporters']) }}" title="Open Exporter inventory ({{ $siteFleetParams['exporters_hint'] }})"><i class="fa fa-list-alt fa-fw"></i> Exporter inventory</a>
                                 @endif
                             </div>
                         </details>

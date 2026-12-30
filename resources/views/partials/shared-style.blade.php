@@ -62,6 +62,11 @@
     }
     .akv-nav-menu a:hover, .akv-nav-menu button:hover { background: var(--akv-hover); }
     .akv-nav-sep { height: 1px; background: var(--akv-border); margin: 4px 2px; }
+    .akv-nav-label {
+        padding: 3px 8px 2px; font-size: 10px; font-weight: 700;
+        text-transform: uppercase; letter-spacing: .04em; color: var(--akv-muted);
+        user-select: none;
+    }
     .akv-help-tip {
         display: inline-flex; align-items: center; justify-content: center;
         width: 16px; height: 16px; border-radius: 50%; margin-left: 4px;

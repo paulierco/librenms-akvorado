@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.34.1
+
+- **Context-Aware Site & Fleet Links from Device Tabs:**
+  - Pre-filtered the site/fleet navigation links inside a device's **Akvorado** tab (**Diagnostics** and **Security & QoS** dropdowns, plus the unmapped-exporter setup card) using the current switch's context (`InvestigationContext::siteFleetQueryParams()`):
+    - **Exporter inventory** now pre-filters to the switch's LibreNMS site (`location_id`) or falls back to `q=<hostname>` (clamped to 80 chars) when the switch has no site assigned.
+    - **Site overview**, **OT Security**, and **Firewall Readiness** now carry the switch's site (`location_id` / `location`) and active time window (`period`).
+    - **Top talkers** in the **Diagnostics** menu is renamed to **Network top talkers** to distinguish it from the switch's own Top talkers tab, and carries the switch's site (`location_id`), `period`, compatible `metric`, and validated base focus filters (`host`, `src`, `dst`, `exclude_host`, `dst_port`, `exclude_port`, `proto`, `src_as`, `hide_non_ip`).
+    - **IP investigator** carries the switch's site (`location_id`), `period`, compatible `metric`, and any active endpoint filter (`host`, `src`, `dst`, or MAC) as `target`.
+  - Added a muted **`Site / Fleet views`** section header inside the **Diagnostics** and **Security & QoS** dropdown menus so scope transitions from device-level to site/network-level views are immediately clear.
+
 ## v0.34.0
 
 - **Switch Interface & TCP/UDP Service Port Badges in Top Talkers and Conversations:**

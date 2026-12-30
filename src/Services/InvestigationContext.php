@@ -123,4 +123,124 @@ final class InvestigationContext
 
         return $links;
     }
+
+    /**
+     * Build context-preserving query parameters when navigating from a device's
+     * Akvorado tab to site- or fleet-level views (Site overview, Network top
+     * talkers, IP investigator, Exporter inventory, OT Security, Firewall Readiness).
+     *
+     * @param array<string,mixed> $focus
+     * @return array{
+     *     overview:array<string,int|string>,
+     *     global:array<string,int|string>,
+     *     investigator:array<string,int|string>,
+     *     exporters:array<string,int|string>,
+     *     ot:array<string,int|string>,
+     *     firewall:array<string,int|string>,
+     *     has_location:bool,
+     *     scope_hint:string,
+     *     exporters_hint:string
+     * }
+     */
+    public static function siteFleetQueryParams(
+        object $device,
+        int $period = 60,
+        array $focus = [],
+        ?string $metric = null
+    ): array {
+        $minutes = FlowQuery::window($period);
+        $locationId = (isset($device->location_id) && is_numeric($device->location_id) && (int) $device->location_id > 0)
+            ? (int) $device->location_id
+            : null;
+        $hostname = isset($device->hostname) && is_string($device->hostname) ? trim($device->hostname) : '';
+        if (strlen($hostname) > 80) {
+            $hostname = substr($hostname, 0, 80);
+        }
+
+        // GlobalTopTalkersController and IpInvestigatorController accept l3bps|l2bps|pps|fps (not bytes).
+        $globalMetric = ($metric !== null && in_array($metric, ['l2bps', 'pps', 'fps'], true)) ? $metric : null;
+
+        // Forward only base focus filters guaranteed by FlowQuery::filterLabels() across all
+        // Akvorado schemas (never raw_filter or optional schema-dependent fields).
+        $safeFocusKeys = ['host', 'src', 'dst', 'exclude_host', 'dst_port', 'exclude_port', 'proto', 'src_as', 'hide_non_ip'];
+        $carriedFocus = [];
+        foreach ($safeFocusKeys as $key) {
+            if (! array_key_exists($key, $focus) || $focus[$key] === null || $focus[$key] === '') {
+                continue;
+            }
+            try {
+                $validated = FlowQuery::focus([$key => $focus[$key]]);
+                if (isset($validated[$key])) {
+                    $carriedFocus[$key] = $validated[$key];
+                }
+            } catch (\InvalidArgumentException) {
+                // Skip invalid values rather than producing a 422 link.
+            }
+        }
+
+        // Carry an active endpoint filter (IP, CIDR, or MAC) into IP investigator.
+        $target = null;
+        foreach (['host', 'src', 'dst', 'src_mac', 'dst_mac'] as $key) {
+            if (! array_key_exists($key, $focus) || $focus[$key] === null || $focus[$key] === '') {
+                continue;
+            }
+            try {
+                $validated = FlowQuery::focus([$key => $focus[$key]]);
+                if (isset($validated[$key])) {
+                    $target = $validated[$key];
+                    break;
+                }
+            } catch (\InvalidArgumentException) {
+                // Ignore invalid target candidates.
+            }
+        }
+
+        $overview = ['period' => $minutes];
+        $global = ['period' => $minutes];
+        $investigator = ['period' => $minutes];
+        $exporters = [];
+        $ot = ['period' => $minutes];
+        $firewall = [];
+
+        if ($locationId !== null) {
+            $overview['location_id'] = $locationId;
+            $global['location_id'] = $locationId;
+            $investigator['location_id'] = $locationId;
+            $exporters['location_id'] = $locationId;
+            $ot['location_id'] = $locationId;
+            $firewall['location'] = $locationId;
+        } elseif ($hostname !== '') {
+            $exporters['q'] = $hostname;
+        }
+
+        if ($globalMetric !== null) {
+            $global['metric'] = $globalMetric;
+            $investigator['metric'] = $globalMetric;
+        }
+
+        $global += $carriedFocus;
+
+        if ($target !== null) {
+            $investigator['target'] = $target;
+        }
+
+        $scopeHint = $locationId !== null
+            ? 'pre-filtered to this device’s site'
+            : 'across authorized devices';
+        $exportersHint = $locationId !== null
+            ? 'pre-filtered to this device’s site'
+            : ($hostname !== '' ? 'filtered to '.$hostname : 'across authorized devices');
+
+        return [
+            'overview' => $overview,
+            'global' => $global,
+            'investigator' => $investigator,
+            'exporters' => $exporters,
+            'ot' => $ot,
+            'firewall' => $firewall,
+            'has_location' => $locationId !== null,
+            'scope_hint' => $scopeHint,
+            'exporters_hint' => $exportersHint,
+        ];
+    }
 }
