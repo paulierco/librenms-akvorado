@@ -149,7 +149,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services {
     $service = new TrafficService($resolver, $client);
     $device = (object) ['device_id' => 1];
     $panel = $service->panel($device);
-    ok($panel['ok'] && $client->poolCalls === 1, 'TrafficService issues dashboard queries via postPool()');
+    ok($panel['ok'] && $client->poolCalls === 2, 'TrafficService issues dashboard and per-IP port queries via postPool()');
 
     $csvClient = new AkvoradoClient();
     $csvService = new TrafficService($resolver, $csvClient);

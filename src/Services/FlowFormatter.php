@@ -714,6 +714,97 @@ final class FlowFormatter
     }
 
     /**
+     * Index Akvorado observed switch interfaces from a targeted 2-column
+     * `['SrcAddr', 'InIfName']` or `['DstAddr', 'OutIfName']` Sankey response.
+     *
+     * @return array<string, list<array{ifName:string,bps:float}>>
+     */
+    public static function ipInterfaces(array $payload, int $limit = 50): array
+    {
+        $rows = $payload['rows'] ?? null;
+        $rates = $payload['xps'] ?? null;
+        if (! is_array($rows) || ! is_array($rates) || count($rows) !== count($rates)) {
+            return [];
+        }
+
+        $buckets = [];
+        $processed = 0;
+        $cap = max(1, min(250, $limit));
+
+        foreach ($rows as $i => $row) {
+            if ($processed >= $cap) {
+                break;
+            }
+            if (! is_array($row) || count($row) < 2 || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $bps = $rates[$i] ?? null;
+            if (! is_numeric($bps) || (float) $bps <= 0.0 || ! is_finite((float) $bps)) {
+                continue;
+            }
+            $ip = trim(substr((string) $row[0], 0, 100));
+            if ($ip === '' || strtolower($ip) === 'other' || ! self::isUsableInterfaceName($row[1] ?? null)) {
+                continue;
+            }
+            $ifName = trim((string) $row[1]);
+            $processed++;
+            $buckets[$ip][$ifName] = ($buckets[$ip][$ifName] ?? 0.0) + (float) $bps;
+        }
+
+        $out = [];
+        foreach ($buckets as $ip => $ifMap) {
+            arsort($ifMap, SORT_NUMERIC);
+            $list = [];
+            foreach (array_slice($ifMap, 0, 4, true) as $ifName => $bps) {
+                $list[] = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
+            }
+            $out[$ip] = $list;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Merge targeted per-IP switch interface maps into the 4-dimension conversationInterfaces
+     * structure while preserving per-pair mappings (`byPair`) and directional fallbacks.
+     *
+     * @param array<string,mixed> $convInterfaces
+     * @param array<string, list<array{ifName:string,bps:float}>> $bySource
+     * @param array<string, list<array{ifName:string,bps:float}>> $byDestination
+     * @return array{
+     *   byPair: array<string, list<array{in:?string,out:?string,bps:float}>>,
+     *   bySource: array<string, list<array{ifName:string,bps:float}>>,
+     *   byDestination: array<string, list<array{ifName:string,bps:float}>>,
+     *   bySourceFallback: array<string, list<array{ifName:string,bps:float,dir:string}>>,
+     *   byDestinationFallback: array<string, list<array{ifName:string,bps:float,dir:string}>>
+     * }
+     */
+    public static function mergeIpInterfaces(array $convInterfaces, array $bySource, array $byDestination): array
+    {
+        $mergedSource = is_array($convInterfaces['bySource'] ?? null) ? $convInterfaces['bySource'] : [];
+        foreach ($bySource as $ip => $entries) {
+            if ($entries !== []) {
+                $mergedSource[$ip] = $entries;
+            }
+        }
+
+        $mergedDest = is_array($convInterfaces['byDestination'] ?? null) ? $convInterfaces['byDestination'] : [];
+        foreach ($byDestination as $ip => $entries) {
+            if ($entries !== []) {
+                $mergedDest[$ip] = $entries;
+            }
+        }
+
+        return [
+            'byPair' => is_array($convInterfaces['byPair'] ?? null) ? $convInterfaces['byPair'] : [],
+            'bySource' => $mergedSource,
+            'byDestination' => $mergedDest,
+            'bySourceFallback' => is_array($convInterfaces['bySourceFallback'] ?? null) ? $convInterfaces['bySourceFallback'] : [],
+            'byDestinationFallback' => is_array($convInterfaces['byDestinationFallback'] ?? null) ? $convInterfaces['byDestinationFallback'] : [],
+        ];
+    }
+
+    /**
      * Resolve switch interface badge entries for a single talker IP on a given side ('source' or 'destination').
      *
      * Priority order (ensures egress-only/ingress-only exporters resolve an endpoint's own attached

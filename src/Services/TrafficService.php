@@ -146,7 +146,7 @@ final class TrafficService
         $detailedLimit = $this->boundedLimit(FlowQuery::DETAILED_FLOW_LIMIT);
         $convIfLimit = $this->boundedLimit(FlowQuery::CONVERSATION_IF_LIMIT);
         // Include the LAG flag, limitType, effective dimensions limit, and CSV subset mode so targeted exports do not pollute full panel caches.
-        $key = 'akvorado-flow-v0346:'.hash('sha256', json_encode([
+        $key = 'akvorado-flow-v0347:'.hash('sha256', json_encode([
             $url, $exporter['ip'], $interfaceScope, $scope, $minutes, $metric, $dimension, $limitType, $focus,
             $now->getTimestamp(), $windowStart, $lagIncluded ? 'lag-members' : 'logical', $csvReport,
             $convLimit, $protoLimit, $rankLimit, $detailedLimit, $convIfLimit,
@@ -323,12 +323,24 @@ final class TrafficService
                         $partial[] = 'Detailed conversations unavailable';
                     }
                 }
-                $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+                $conversationInterfaces = [
+                    'byPair' => [],
+                    'bySource' => [],
+                    'byDestination' => [],
+                    'bySourceFallback' => [],
+                    'byDestinationFallback' => [],
+                ];
                 if ($needConversationInterfaces && ! empty($responses['conversationInterfaces']['ok'])) {
                     try {
                         $conversationInterfaces = FlowFormatter::conversationInterfaces($responses['conversationInterfaces']['data'], $convIfLimit);
                     } catch (\Throwable) {
-                        $conversationInterfaces = ['byPair' => [], 'bySource' => [], 'byDestination' => []];
+                        $conversationInterfaces = [
+                            'byPair' => [],
+                            'bySource' => [],
+                            'byDestination' => [],
+                            'bySourceFallback' => [],
+                            'byDestinationFallback' => [],
+                        ];
                     }
                 }
                 $servicePorts = FlowFormatter::servicePortsFromDetailedFlows($detailedFlows);
@@ -371,6 +383,83 @@ final class TrafficService
                 ]);
                 return $this->panel($device, $port, $requestedMinutes, $requestedMetric,
                     $requestedDimension, $requestedFocus, $requestedBounds, $sankeyView, true, $comparePrevious, $csvReport, $limitType);
+            }
+            // Targeted per-IP switch interface resolution (['SrcAddr','InIfName'] and
+            // ['DstAddr','OutIfName'] in a single pool) restricted to IPs shown in the
+            // rankings and conversations, so lower-volume hosts are not crowded out by
+            // multi-interface busy pairs in the 30-row 4-dimension query.
+            if ($csvReport === null && ! empty($data['ok'])) {
+                $displayedIps = self::extractDisplayedIps($data, $dimension);
+                if ($displayedIps !== []) {
+                    $ipIfLimit = $this->boundedLimit(max(FlowQuery::IP_IF_LIMIT, min(100, count($displayedIps) * 2)));
+                    $ipIfKey = 'akvorado-ip-if-v0347:'.hash('sha256', json_encode([
+                        $url, $exporter['ip'], $interfaceScope, $minutes, $limitType, $focus,
+                        $now->getTimestamp(), $windowStart, $displayedIps, $ipIfLimit,
+                    ], JSON_THROW_ON_ERROR));
+                    $cachedIpIf = $this->cacheGet($ipIfKey);
+                    if (is_array($cachedIpIf) && isset($cachedIpIf['bySource'], $cachedIpIf['byDestination'])
+                        && is_array($cachedIpIf['bySource']) && is_array($cachedIpIf['byDestination'])) {
+                        $targetedBySource = $cachedIpIf['bySource'];
+                        $targetedByDestination = $cachedIpIf['byDestination'];
+                    } else {
+                        $targetedBySource = [];
+                        $targetedByDestination = [];
+                        try {
+                            $ipIfResponses = $this->postMany([
+                                'source' => [
+                                    'endpoint' => 'graph/sankey',
+                                    'payload' => FlowQuery::ipInterfaces(
+                                        $exporter['ip'], $interfaceScope, $minutes, $now, 'source',
+                                        $displayedIps, $ipIfLimit, $focus, $start, $limitType
+                                    ),
+                                ],
+                                'destination' => [
+                                    'endpoint' => 'graph/sankey',
+                                    'payload' => FlowQuery::ipInterfaces(
+                                        $exporter['ip'], $interfaceScope, $minutes, $now, 'destination',
+                                        $displayedIps, $ipIfLimit, $focus, $start, $limitType
+                                    ),
+                                ],
+                            ]);
+                            $srcOk = ! empty($ipIfResponses['source']['ok']) && is_array($ipIfResponses['source']['data'] ?? null);
+                            $dstOk = ! empty($ipIfResponses['destination']['ok']) && is_array($ipIfResponses['destination']['data'] ?? null);
+                            if ($srcOk) {
+                                $targetedBySource = FlowFormatter::ipInterfaces($ipIfResponses['source']['data'], $ipIfLimit);
+                            } elseif (isset($ipIfResponses['source']['error'])) {
+                                $e = $ipIfResponses['source']['error'];
+                                Log::warning('Akvorado plugin: per-IP ingress interface query failed', [
+                                    'failure' => self::queryFailureCode($e),
+                                    'exception_type' => get_class($e),
+                                ]);
+                            }
+                            if ($dstOk) {
+                                $targetedByDestination = FlowFormatter::ipInterfaces($ipIfResponses['destination']['data'], $ipIfLimit);
+                            } elseif (isset($ipIfResponses['destination']['error'])) {
+                                $e = $ipIfResponses['destination']['error'];
+                                Log::warning('Akvorado plugin: per-IP egress interface query failed', [
+                                    'failure' => self::queryFailureCode($e),
+                                    'exception_type' => get_class($e),
+                                ]);
+                            }
+                            if ($srcOk && $dstOk) {
+                                $this->cachePut($ipIfKey, [
+                                    'bySource' => $targetedBySource,
+                                    'byDestination' => $targetedByDestination,
+                                ], $ttl);
+                            }
+                        } catch (\Throwable $e) {
+                            Log::warning('Akvorado plugin: per-IP switch interface lookup failed', [
+                                'failure' => self::queryFailureCode($e),
+                                'exception_type' => get_class($e),
+                            ]);
+                        }
+                    }
+                    $data['conversationInterfaces'] = FlowFormatter::mergeIpInterfaces(
+                        is_array($data['conversationInterfaces'] ?? null) ? $data['conversationInterfaces'] : [],
+                        $targetedBySource,
+                        $targetedByDestination
+                    );
+                }
             }
             // Optional LAG-member attribution charts: one grouped line API call
             // per direction (pooled), only when the operator selects member-inclusive mode.
@@ -656,6 +745,51 @@ final class TrafficService
         if ($ttl > 0 && method_exists(Cache::class, 'put')) {
             Cache::put($key, $value, $ttl);
         }
+    }
+
+    /**
+     * Collect unique valid IP addresses displayed in rankings and conversations (capped at 50)
+     * for targeted per-IP switch interface resolution. Excludes placeholders such as Other and ::.
+     *
+     * @param array<string,mixed> $data
+     * @return list<string>
+     */
+    private static function extractDisplayedIps(array $data, string $dimension): array
+    {
+        $seen = [];
+        $add = static function (mixed $raw) use (&$seen): void {
+            if (! is_string($raw)) {
+                return;
+            }
+            $ip = trim($raw);
+            if ($ip === '' || $ip === '::' || ! filter_var($ip, FILTER_VALIDATE_IP)) {
+                return;
+            }
+            if (! isset($seen[$ip]) && count($seen) < 50) {
+                $seen[$ip] = true;
+            }
+        };
+
+        if (in_array($dimension, ['SrcAddr', 'DstAddr'], true) && is_array($data['rankings'] ?? null)) {
+            foreach ($data['rankings'] as $entry) {
+                if (is_array($entry)) {
+                    $add($entry['label'] ?? null);
+                }
+            }
+        }
+        if (is_array($data['conversations'] ?? null)) {
+            foreach ($data['conversations'] as $conv) {
+                if (is_array($conv)) {
+                    $add($conv['source'] ?? null);
+                    $add($conv['destination'] ?? null);
+                }
+            }
+        }
+
+        $ips = array_keys($seen);
+        sort($ips, SORT_STRING);
+
+        return $ips;
     }
 
     /** No request payloads, IP addresses, credentials or upstream response bodies are logged. */
