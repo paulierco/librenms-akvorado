@@ -1,0 +1,40 @@
+name: Release
+
+# After the test workflow passes on main, publish the newest CHANGELOG.md version
+# if it has no tag yet. Merges that do not add a new version publish nothing.
+on:
+  workflow_run:
+    workflows: ["Tests"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Check for an unreleased version
+        id: info
+        run: .github/scripts/release-info.sh "$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
+      - name: Publish the tag and release
+        if: steps.info.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.info.outputs.tag }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: gh release create "$TAG" --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --latest
