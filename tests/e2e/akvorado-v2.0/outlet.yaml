@@ -76,6 +76,10 @@ metadata:
               description: "Dynamic Aggregate Number 4"
               speed: 20000
 
+clickhouse:
+  maximum-batch-size: 500
+  maximum-wait-time: 1s
+
 core:
   exporter-classifiers:
     - ClassifySite("e2e-lab")

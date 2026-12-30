@@ -97,6 +97,9 @@ save_sanitized_logs() {
     dc logs --no-color "$svc" 2>&1 | sanitize_stream > "${LOG_DIR}/${svc}.log" || true
   done
   dc exec -T librenms sh -c 'cat /data/logs/librenms.log 2>/dev/null || true' | sanitize_stream > "${LOG_DIR}/librenms-app.log" || true
+  dc exec -T clickhouse clickhouse-client --query "SELECT ExporterAddress, InIfName, OutIfName, count(), sum(Bytes * SamplingRate) FROM flows GROUP BY ExporterAddress, InIfName, OutIfName ORDER BY ExporterAddress, InIfName, OutIfName" > "${LOG_DIR}/clickhouse-flows.txt" 2>&1 || true
+  echo "=== ClickHouse flows summary ==="
+  cat "${LOG_DIR}/clickhouse-flows.txt" || true
 
   # Print complete sanitized logs of every stopped/exited/unhealthy container directly in job output
   for svc in kafka redis clickhouse akvorado-orchestrator akvorado-inlet akvorado-outlet akvorado-console librenms-db librenms-redis librenms; do
@@ -197,6 +200,12 @@ python3 "${SCRIPT_DIR}/sflow_sender.py" \
   --host 127.0.0.1 \
   --port "${E2E_SFLOW_PORT}" \
   --manifest "${MANIFEST_JSON}"
+
+# Allow inlet -> Kafka -> outlet to consume all 7,500 samples, then gracefully restart
+# akvorado-outlet so shutdown() flushes the final partial ClickHouse batch immediately.
+sleep 5
+dc restart akvorado-outlet
+wait_for_service_healthy akvorado-outlet 60
 
 # 4. Wait for LibreNMS HTTP + database migrations to finish
 wait_for_url "LibreNMS (/up)" "${LIBRENMS_URL}/up" 240
