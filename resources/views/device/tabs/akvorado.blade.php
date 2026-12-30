@@ -266,7 +266,9 @@
                         </details>
                     </div>
                     <form method="GET" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline akv-query-form">
+                        @php $currentWhoBy = ($data['viewSettings']['who_by'] ?? request()->query('who_by')) === 'destination' ? 'destination' : ''; @endphp
                         <input type="hidden" name="section" value="{{ $data['viewSettings']['section'] ?? 'traffic' }}" data-akv-current-section>
+                        <input type="hidden" name="who_by" value="{{ $currentWhoBy }}" data-akv-current-who-by @if($currentWhoBy === '') disabled @endif>
                         <input type="hidden" name="period" value="{{ $data['period'] }}">
                         @foreach(['sankey_view', 'sankey_paths'] as $setting)
                             @isset($data['viewSettings'][$setting])

@@ -692,6 +692,46 @@
         const whoTabs = Array.from(root.querySelectorAll('[data-akv-who-by]'));
         const whoPanels = Array.from(root.querySelectorAll('[data-akv-who-panel]'));
         if (whoTabs.length && whoPanels.length) {
+            const syncWhoBy = function (chosen) {
+                const deviceTab = typeof root.closest === 'function' ? root.closest('[data-akv-device-tab]') : null;
+                const syncInput = function (field) {
+                    if (!field) return;
+                    if (chosen === 'destination') {
+                        field.value = 'destination';
+                        field.disabled = false;
+                    } else {
+                        field.value = '';
+                        field.disabled = true;
+                    }
+                };
+                root.querySelectorAll('[data-akv-current-who-by]').forEach(syncInput);
+                if (deviceTab && typeof deviceTab.querySelectorAll === 'function') {
+                    deviceTab.querySelectorAll('[data-akv-current-who-by]').forEach(syncInput);
+                }
+                if (window.location && window.location.href) {
+                    const rewriteLink = function (link) {
+                        if (!link || typeof link.href !== 'string') return;
+                        try {
+                            const target = new URL(link.href, window.location.href);
+                            if (chosen === 'destination') target.searchParams.set('who_by', 'destination');
+                            else target.searchParams.delete('who_by');
+                            link.href = target.toString();
+                        } catch (e) { /* preserve link */ }
+                    };
+                    root.querySelectorAll('a[data-akv-filter-link], a[data-akv-who-more-link]').forEach(rewriteLink);
+                    if (deviceTab && typeof deviceTab.querySelectorAll === 'function') {
+                        deviceTab.querySelectorAll('a[data-akv-sync-section]').forEach(rewriteLink);
+                    }
+                    try {
+                        if (root.dataset.akvBaseUrl) {
+                            const base = new URL(root.dataset.akvBaseUrl, window.location.href);
+                            if (chosen === 'destination') base.searchParams.set('who_by', 'destination');
+                            else base.searchParams.delete('who_by');
+                            root.dataset.akvBaseUrl = base.toString();
+                        }
+                    } catch (e) { /* preserve base URL */ }
+                }
+            };
             const setWhoBy = function (mode, syncUrl) {
                 const chosen = mode === 'destination' ? 'destination' : 'source';
                 whoTabs.forEach(function (btn) {
@@ -702,6 +742,7 @@
                 whoPanels.forEach(function (panelEl) {
                     panelEl.hidden = panelEl.dataset.akvWhoPanel !== chosen;
                 });
+                syncWhoBy(chosen);
                 if (syncUrl && window.history && window.history.replaceState && window.location && window.location.href) {
                     try {
                         const url = new URL(window.location.href);
@@ -711,12 +752,6 @@
                             url.searchParams.delete('who_by');
                         }
                         window.history.replaceState(null, '', url.toString());
-                        if (root.dataset.akvBaseUrl) {
-                            const base = new URL(root.dataset.akvBaseUrl, window.location.href);
-                            if (chosen === 'destination') base.searchParams.set('who_by', 'destination');
-                            else base.searchParams.delete('who_by');
-                            root.dataset.akvBaseUrl = base.toString();
-                        }
                     } catch (e) { /* preserve URL if unparseable */ }
                 }
             };

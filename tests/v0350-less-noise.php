@@ -818,7 +818,7 @@ namespace {
         ['device' => (object) ['device_id' => 2, 'hostname' => '192.0.2.11', 'display' => 'edge-silent-02', 'sysName' => 'edge-silent-02', 'os' => 'iosxe'], 'exporter' => ['status' => 'not_listed', 'activity' => 'not_observed', 'confirmed' => true, 'ip' => '192.0.2.11', 'rateBps' => null]],
         ['device' => (object) ['device_id' => 3, 'hostname' => '192.0.2.12', 'display' => 'unknown-api-03', 'sysName' => 'unknown-api-03', 'os' => 'aos7'], 'exporter' => ['status' => 'unknown', 'activity' => 'not_observed', 'confirmed' => false, 'ip' => '192.0.2.12', 'rateBps' => null]],
         ['device' => (object) ['device_id' => 4, 'hostname' => '192.0.2.13', 'display' => 'ap-unconfigured-04', 'sysName' => 'ap-unconfigured-04', 'os' => 'unifi'], 'exporter' => ['status' => 'not_listed', 'activity' => 'not_observed', 'confirmed' => false, 'ip' => '192.0.2.13', 'rateBps' => null]],
-        ['device' => (object) ['device_id' => 5, 'hostname' => '192.0.2.14', 'display' => 'ap-unconfigured-05', 'sysName' => 'ap-unconfigured-05', 'os' => 'unifi'], 'exporter' => ['status' => 'unmapped', 'activity' => 'not_observed', 'confirmed' => false, 'ip' => null, 'rateBps' => null]],
+        ['device' => (object) ['device_id' => 5, 'hostname' => '192.0.2.14', 'display' => 'ap-unconfigured-05', 'sysName' => 'ap-unconfigured-05', 'os' => 'unifi'], 'exporter' => ['status' => 'unmapped', 'activity' => 'unknown', 'confirmed' => false, 'ip' => null, 'rateBps' => null]],
     ];
     if (method_exists(ExporterInventory::class, 'partitionRows')) {
         $defInv = ExporterInventory::partitionRows($invSampleRows, false, 'hostname', false, false);
@@ -830,11 +830,100 @@ namespace {
             && $defInv['hiddenCount'] === 2
             && count($shownInv['rows']) === 5 && $shownInv['hiddenCount'] === 0 && $shownInv['showingUnconfigured'] === true
             && count($searchInv['rows']) === 1 && $searchInv['hiddenCount'] === 0,
-            'Item 1c: ExporterInventory::partitionRows hides only unconfirmed non-known non-observed devices, keeps unknown/confirmed, shows on param or explicit search'
+            'Item 1c: ExporterInventory::partitionRows hides only unconfirmed non-known non-observed and unmapped devices, keeps unknown/confirmed, shows on param or explicit search'
         );
     } else {
         $check(false, 'Item 1c: ExporterInventory::partitionRows() exists');
     }
+
+    // PR #19 fix #2: Real ExporterInventory::status() rows with auto_match_management_ip OFF, ON, and invalid exporter map JSON
+    $origAutoMatch = $GLOBALS['akv_test_cfg']['akvorado-flow.auto_match_management_ip'];
+    $origMap = $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'];
+    $dMapped = (object) ['device_id' => 101, 'hostname' => 'core-01.example.net', 'display' => 'core-01.example.net', 'sysName' => 'core-01', 'os' => 'routeros', 'ip' => '192.0.2.1'];
+    $dUnmapped = (object) ['device_id' => 102, 'hostname' => 'ap-01.example.net', 'display' => 'ap-01.example.net', 'sysName' => 'ap-01', 'os' => 'unifi', 'ip' => '192.0.2.20'];
+    $dNoIp = (object) ['device_id' => 103, 'hostname' => 'sensor-noip.example.net', 'display' => 'sensor-noip.example.net', 'sysName' => 'sensor-noip', 'os' => 'linux', 'ip' => ''];
+    $dKnownAuto = (object) ['device_id' => 104, 'hostname' => 'sw-known.example.net', 'display' => 'sw-known.example.net', 'sysName' => 'sw-known', 'os' => 'aos7', 'ip' => '192.0.2.2'];
+    $dObsAuto = (object) ['device_id' => 105, 'hostname' => 'sw-obs.example.net', 'display' => 'sw-obs.example.net', 'sysName' => 'sw-obs', 'os' => 'aos7', 'ip' => '192.0.2.3'];
+
+    $knownOk = [
+        'ok' => true,
+        'addresses' => [(string) ExporterResolver::canonicalIp('192.0.2.2') => true],
+        'names' => [],
+        'message' => '',
+    ];
+    $knownFail = ['ok' => false, 'addresses' => [], 'names' => [], 'message' => 'unavailable'];
+    $obsOk = [
+        'ok' => true,
+        'addresses' => [(string) ExporterResolver::canonicalIp('192.0.2.3') => true],
+        'rates' => [(string) ExporterResolver::canonicalIp('192.0.2.3') => 15_000_000.0],
+        'minutes' => 60,
+        'message' => '',
+    ];
+    $obsFail = ['ok' => false, 'addresses' => [], 'rates' => [], 'minutes' => 60, 'message' => 'unavailable'];
+
+    // Case A: auto_match_management_ip OFF + valid map -> unmapped (status=unmapped, activity=unknown) MUST be hidden; confirmed mapping stays visible even if silent
+    $GLOBALS['akv_test_cfg']['akvorado-flow.auto_match_management_ip'] = false;
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = '{"101":"192.0.2.1"}';
+    $rowsAutoOff = [
+        ['device' => $dMapped, 'exporter' => $inventory->status($dMapped, $knownOk, $obsOk)],
+        ['device' => $dUnmapped, 'exporter' => $inventory->status($dUnmapped, $knownOk, $obsOk)],
+        ['device' => $dNoIp, 'exporter' => $inventory->status($dNoIp, $knownOk, $obsOk)],
+    ];
+    $partAutoOff = ExporterInventory::partitionRows($rowsAutoOff, false, 'hostname', false, false);
+    $idsAutoOff = array_map(static fn (array $r): int => (int) $r['device']->device_id, $partAutoOff['rows']);
+
+    // Case B: auto_match_management_ip OFF + INVALID JSON map -> unmapped MUST NOT be hidden!
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = '{not-valid-json';
+    $rowsInvalidMap = [
+        ['device' => $dMapped, 'exporter' => $inventory->status($dMapped, $knownOk, $obsOk)],
+        ['device' => $dUnmapped, 'exporter' => $inventory->status($dUnmapped, $knownOk, $obsOk)],
+    ];
+    $partInvalidMap = ExporterInventory::partitionRows($rowsInvalidMap, false, 'hostname', false, false);
+    $idsInvalidMap = array_map(static fn (array $r): int => (int) $r['device']->device_id, $partInvalidMap['rows']);
+
+    // Case C: auto_match_management_ip ON + valid map -> unmapped (no IP) & unconfirmed not_listed+not_observed hidden;
+    // confirmed mapping, known, observed, not_listed+unknown (obsFail), and status=unknown (knownFail) stay visible!
+    $GLOBALS['akv_test_cfg']['akvorado-flow.auto_match_management_ip'] = true;
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = '{"101":"192.0.2.1"}';
+    $rowsAutoOn = [
+        ['device' => $dMapped, 'exporter' => $inventory->status($dMapped, $knownOk, $obsOk)],
+        ['device' => $dKnownAuto, 'exporter' => $inventory->status($dKnownAuto, $knownOk, $obsOk)],
+        ['device' => $dObsAuto, 'exporter' => $inventory->status($dObsAuto, $knownOk, $obsOk)],
+        ['device' => $dUnmapped, 'exporter' => $inventory->status($dUnmapped, $knownOk, $obsOk)],
+        ['device' => $dNoIp, 'exporter' => $inventory->status($dNoIp, $knownOk, $obsOk)],
+    ];
+    $partAutoOn = ExporterInventory::partitionRows($rowsAutoOn, false, 'hostname', false, false);
+    $idsAutoOn = array_map(static fn (array $r): int => (int) $r['device']->device_id, $partAutoOn['rows']);
+    sort($idsAutoOn);
+
+    // not_listed + unknown (when observed probe fails) and status=unknown (when known widget fails) MUST stay visible!
+    $statusNotListedUnknown = $inventory->status($dUnmapped, $knownOk, $obsFail);
+    $statusUnknownApi = $inventory->status($dUnmapped, $knownFail, $obsOk);
+    $partObsFail = ExporterInventory::partitionRows([['device' => $dUnmapped, 'exporter' => $statusNotListedUnknown]], false, 'hostname', false, false);
+    $partKnownFail = ExporterInventory::partitionRows([['device' => $dUnmapped, 'exporter' => $statusUnknownApi]], false, 'hostname', false, false);
+
+    // auto_match_management_ip ON + INVALID JSON map -> no-IP unmapped device is NOT hidden
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = '{broken';
+    $rowsAutoOnInvalid = [['device' => $dNoIp, 'exporter' => $inventory->status($dNoIp, $knownOk, $obsOk)]];
+    $partAutoOnInvalid = ExporterInventory::partitionRows($rowsAutoOnInvalid, false, 'hostname', false, false);
+
+    $GLOBALS['akv_test_cfg']['akvorado-flow.auto_match_management_ip'] = $origAutoMatch;
+    $GLOBALS['akv_test_cfg']['akvorado-flow.exporter_map'] = $origMap;
+
+    $check(
+        $rowsAutoOff[1]['exporter']['status'] === 'unmapped'
+        && $rowsAutoOff[1]['exporter']['activity'] === 'unknown'
+        && $idsAutoOff === [101] && $partAutoOff['hiddenCount'] === 2
+        && $resolver->hasInvalidMap() === false
+        && count($idsInvalidMap) === 2 && $partInvalidMap['hiddenCount'] === 0
+        && $idsAutoOn === [101, 104, 105] && $partAutoOn['hiddenCount'] === 2
+        && $statusNotListedUnknown['status'] === 'not_listed' && $statusNotListedUnknown['activity'] === 'unknown'
+        && count($partObsFail['rows']) === 1 && $partObsFail['hiddenCount'] === 0
+        && $statusUnknownApi['status'] === 'unknown'
+        && count($partKnownFail['rows']) === 1 && $partKnownFail['hiddenCount'] === 0
+        && count($partAutoOnInvalid['rows']) === 1 && $partAutoOnInvalid['hiddenCount'] === 0,
+        'Item 1f (PR #19 #2): Real ExporterInventory::status() hides unmapped devices with auto-match on/off, keeps not_listed+unknown/status=unknown/confirmed visible, and never hides unmapped when exporter map JSON is invalid'
+    );
 
     // End-to-end controller check on ExporterInventoryController
     Device::$records = [
@@ -892,18 +981,31 @@ namespace {
             'delayedExporters' => 0, 'silentExporters' => 0, 'unknownExporters' => 0,
             'attentionExporters' => 0, 'knownAvailable' => false, 'collectorReachable' => false,
         ]);
+        $someDegradedAndSilent = SiteRegionalOverviewService::exporterCardSummary([
+            'expectedExporters' => 11, 'activeExporters' => 9, 'healthyExporters' => 3,
+            'delayedExporters' => 6, 'silentExporters' => 2, 'unknownExporters' => 1,
+            'attentionExporters' => 9, 'knownAvailable' => false, 'collectorReachable' => true,
+        ]);
+        $sendingNoDegraded = SiteRegionalOverviewService::exporterCardSummary([
+            'expectedExporters' => 7, 'activeExporters' => 5, 'healthyExporters' => 5,
+            'delayedExporters' => 0, 'silentExporters' => 2, 'unknownExporters' => 0,
+            'attentionExporters' => 2, 'knownAvailable' => true, 'collectorReachable' => true,
+        ]);
         $check(
             $allHealthy['allHealthy'] === true && str_contains(strtolower($allHealthy['text']), 'all expected exporters sending')
             && $someDegraded['allHealthy'] === false && $someDegraded['hasAttentionLink'] === true
-            && $someDegraded['text'] === '9 sending · 6 degraded'
+            && $someDegraded['text'] === '9 sending (6 degraded)'
             && ! str_contains($someDegraded['text'], '0 no flows') && ! str_contains($someDegraded['text'], '0 unverified')
+            && $someDegradedAndSilent['text'] === '9 sending (6 degraded) · 2 no flows · 1 unverified'
+            && $sendingNoDegraded['text'] === '5 sending · 2 no flows'
+            && ! str_contains($sendingNoDegraded['text'], '0 degraded')
             && $noneSending['allHealthy'] === false && $noneSending['hasAttentionLink'] === true
             && $noneSending['text'] === '4 no flows'
             && ! str_contains($noneSending['text'], '0 sending')
             && $statusUnavail['allHealthy'] === false && $statusUnavail['hasAttentionLink'] === true
             && $statusUnavail['text'] === '2 sending · 5 unverified'
             && $statusUnavailNone['allHealthy'] === false && str_contains(strtolower($statusUnavailNone['text']), 'could not be verified'),
-            'Item 2: SiteRegionalOverviewService::exporterCardSummary handles all healthy, some degraded, none sending, and status unavailable with exact non-zero wording'
+            'Item 2 (PR #19 #5): SiteRegionalOverviewService::exporterCardSummary uses "N sending (M degraded)" and handles all healthy, degraded, silent, and status unavailable omitting zero values'
         );
     } else {
         $check(false, 'Item 2: SiteRegionalOverviewService::exporterCardSummary() exists');
@@ -1360,7 +1462,9 @@ namespace {
         $d0 = $byDst['groups'][0] ?? null; // 203.0.113.1 total = 100+50+150+140+130+120+110+90+10 = 900 Mbps (top!)
 
         $check(
-            count($bySrc['groups']) === 8
+            count($bySrc['groups']) === 9 // 8 real groups + Other extra last row!
+            && $bySrc['hiddenGroupCount'] === 1 // 9 real sources - 8 shown = 1 hidden real group
+            && $bySrc['groups'][8]['address'] === 'Other' && $bySrc['groups'][8]['isOther'] === true
             && $g0 !== null && $g0['address'] === '198.51.100.1'
             && $g0['totalBps'] === 315_000_000.0
             && count($g0['peers']) === 5
@@ -1380,7 +1484,49 @@ namespace {
             && count($d0['peers']) === 5 && $d0['morePeerCount'] === 4
             && $d0['port']['primary'] === '2/1/1'
             && $d0['peers'][0]['source'] === '198.51.100.3',
-            'Item 9a: FlowFormatter::whoTalksToWhom computes exact totals, sorts groups & peers, caps 8x5 with +N more, puts Other last, supports both groupings, and never guesses unknown ports'
+            'Item 9a: FlowFormatter::whoTalksToWhom computes exact totals, sorts groups & peers, caps 8x5 plus Other last, supports both groupings, and never guesses unknown ports'
+        );
+
+        // PR #19 fix #1: 12 real groups + Other in BOTH directions, AND one group with 9 real peers + Other
+        $manyConvs = [
+            ['source' => 'Other', 'destination' => 'Other', 'bps' => 950_000_000.0],
+        ];
+        // Source 198.51.100.1 talks to 9 real destinations + Other
+        for ($i = 1; $i <= 9; $i++) {
+            $manyConvs[] = ['source' => '198.51.100.1', 'destination' => '203.0.113.'.$i, 'bps' => (float) ((100 - $i * 5) * 1_000_000)];
+        }
+        $manyConvs[] = ['source' => '198.51.100.1', 'destination' => 'Other', 'bps' => 250_000_000.0];
+        // 11 additional real sources talking to 11 additional real destinations (total: 12 real sources + Other, 12 real destinations + Other)
+        // Also make destination 203.0.113.1 receive from 9 real sources + Other!
+        for ($s = 2; $s <= 12; $s++) {
+            $manyConvs[] = ['source' => '198.51.100.'.$s, 'destination' => '203.0.113.'.($s === 2 ? 10 : ($s === 3 ? 11 : ($s === 4 ? 12 : 1))), 'bps' => (float) ((80 - $s * 3) * 1_000_000)];
+        }
+        // Add one more source->203.0.113.1 pair so 203.0.113.1 has exactly 9 real sources + Other (already has .1 and .5..12 = 9!)
+        $manyConvs[] = ['source' => 'Other', 'destination' => '203.0.113.1', 'bps' => 180_000_000.0];
+
+        $manyBySrc = FlowFormatter::whoTalksToWhom($manyConvs, 'source');
+        $manyByDst = FlowFormatter::whoTalksToWhom($manyConvs, 'destination');
+        $srcTop = $manyBySrc['groups'][0] ?? null; // 198.51.100.1 (9 real peers + Other)
+        $dstTop = $manyByDst['groups'][0] ?? null; // 203.0.113.1 (9 real peers + Other)
+        $srcLast = $manyBySrc['groups'][count($manyBySrc['groups']) - 1] ?? null;
+        $dstLast = $manyByDst['groups'][count($manyByDst['groups']) - 1] ?? null;
+
+        $check(
+            count($manyBySrc['groups']) === 9 // 8 real + Other
+            && $manyBySrc['hiddenGroupCount'] === 4 // 12 real - 8 shown = 4 (excludes Other)
+            && $srcLast !== null && $srcLast['isOther'] === true && $srcLast['address'] === 'Other'
+            && $srcTop !== null && $srcTop['address'] === '198.51.100.1'
+            && count($srcTop['peers']) === 6 // 5 real peers + Other
+            && $srcTop['peers'][5]['isOther'] === true && $srcTop['peers'][5]['address'] === 'Other'
+            && $srcTop['morePeerCount'] === 4 // 9 real peers - 5 shown = 4 (excludes Other)
+            && count($manyByDst['groups']) === 9 // 8 real + Other
+            && $manyByDst['hiddenGroupCount'] === 4 // 12 real - 8 shown = 4 (excludes Other)
+            && $dstLast !== null && $dstLast['isOther'] === true && $dstLast['address'] === 'Other'
+            && $dstTop !== null && $dstTop['address'] === '203.0.113.1'
+            && count($dstTop['peers']) === 6 // 5 real peers + Other
+            && $dstTop['peers'][5]['isOther'] === true && $dstTop['peers'][5]['address'] === 'Other'
+            && $dstTop['morePeerCount'] === 4, // 9 real peers - 5 shown = 4 (excludes Other)
+            'Item 9c (PR #19 #1): whoTalksToWhom keeps Other as extra last row for both 12 groups + Other and 9 peers + Other in both directions, counting only hidden real groups/peers'
         );
 
         // Render panel.blade.php to verify Items 6, 7, 8, 9 in actual HTML!
@@ -1438,6 +1584,36 @@ namespace {
             && preg_match_all('/title="[^"]*Completed buckets only/i', $panelHtml) === 1
             && ! str_contains(strtolower(strip_tags($panelHtml)), 'completed buckets only'),
             'Item 9b & 6c: panel.blade.php renders Who talks to whom with By source/By destination, +N more link, plain wording, Non-IP, Unclassified, and single completed-buckets tooltip'
+        );
+
+        // PR #19 fix #1 & #4: panel.blade.php shows "+4 more sources/destinations in Conversations" with current filters,
+        // and preserves who_by=destination in drill links, +N more links, and base URL on server render.
+        $panelMany = $panelData;
+        $panelMany['conversations'] = $manyConvs;
+        $panelMany['queryArgs'] = ['period' => 60, 'metric' => 'l3bps', 'dimension' => 'SrcAddr', 'dst_port' => '443'];
+        $prevReq = $GLOBALS['akv_test_req'];
+        $GLOBALS['akv_test_req'] = new Request(['section' => 'talkers', 'who_by' => 'destination']);
+        $panelManyHtml = akvRenderBlade('akvorado-flow::hooks.panel', [
+            'panel' => $panelMany,
+            'heading' => 'Switch traffic',
+            'context' => 'core-east-01.example.net',
+        ]);
+        $GLOBALS['akv_test_req'] = $prevReq;
+        $akvTabSrc = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/akvorado.blade.php');
+        preg_match('/href="([^"]+)"[^>]*>\+4 more sources in Conversations/', $panelManyHtml, $srcMoreMatch);
+        preg_match('/href="([^"]+)"[^>]*>\+4 more destinations in Conversations/', $panelManyHtml, $dstMoreMatch);
+        $srcMoreHref = html_entity_decode($srcMoreMatch[1] ?? '', ENT_QUOTES, 'UTF-8');
+        $dstMoreHref = html_entity_decode($dstMoreMatch[1] ?? '', ENT_QUOTES, 'UTF-8');
+        $check(
+            str_contains($panelManyHtml, '+4 more sources in Conversations')
+            && str_contains($panelManyHtml, '+4 more destinations in Conversations')
+            && str_contains($srcMoreHref, 'section=flows') && str_contains($srcMoreHref, 'dst_port=443') && str_contains($srcMoreHref, 'who_by=destination')
+            && str_contains($dstMoreHref, 'section=flows') && str_contains($dstMoreHref, 'dst_port=443') && str_contains($dstMoreHref, 'who_by=destination')
+            && str_contains($panelManyHtml, 'data-akv-who-more-link')
+            && preg_match('/data-akv-filter-link href="[^"]*who_by=destination/', $panelManyHtml) === 1
+            && str_contains($panelManyHtml, 'data-akv-current-who-by')
+            && str_contains($akvTabSrc, 'data-akv-current-who-by'),
+            'Item 9d (PR #19 #1 & #4): panel renders "+4 more sources/destinations in Conversations" with filters and preserves who_by=destination across links and forms'
         );
     } else {
         $check(false, 'Item 9: FlowFormatter::whoTalksToWhom() exists');

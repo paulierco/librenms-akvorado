@@ -66,6 +66,8 @@
     $baseParams = $panel['queryArgs'] ?? [];
     $selectedSection = in_array(request()->query('section'), ['traffic','talkers','flows','health','sankey'], true) ? request()->query('section') : 'traffic';
     if ($selectedSection !== 'traffic') { $baseParams['section'] = $selectedSection; }
+    $whoBy = request()->query('who_by') === 'destination' ? 'destination' : 'source';
+    if ($whoBy === 'destination') { $baseParams['who_by'] = 'destination'; }
     $sankeyClass = \LibreNMS\Plugins\AkvoradoFlow\Services\SankeyDiagram::class;
     $sankeyView = $panel['sankeyView'] ?? 'ports';
     $pathMode = $sankeyView === 'ports' ? $sankeyClass::pathMode(request()->query('sankey_paths')) : 'all';
@@ -302,19 +304,25 @@
         .akv-viz .akv-who-switch button + button {border-left:1px solid var(--akv-border)}
         .akv-viz .akv-who-switch button[aria-selected="true"] {background:var(--akv-chip-bg);color:var(--akv-chip-ink)}
         .akv-viz .akv-who-switch button:focus-visible {outline:2px solid var(--akv-link-ink);outline-offset:-2px}
-        .akv-viz .akv-who-table tbody tr:nth-child(even) td {background:transparent}
-        .akv-viz .akv-who-table tr.akv-who-group td {background:var(--akv-stripe);font-weight:700;border-top:1px solid var(--akv-rule);padding-top:8px;padding-bottom:8px}
-        .akv-viz .akv-who-table tr.akv-who-group:first-child td {border-top:0}
-        .akv-viz .akv-who-table tr.akv-who-group.is-other td {color:var(--akv-muted);font-weight:600}
+        .akv-viz .akv-table.akv-who-table tbody tr:nth-child(even) td {background:transparent}
+        .akv-viz .akv-table.akv-who-table tbody tr.akv-who-peer td,
+        .akv-viz .akv-table.akv-who-table tbody tr.akv-who-more td {background:transparent}
+        .akv-viz .akv-table.akv-who-table tbody tr.akv-who-group td {background:var(--akv-stripe);font-weight:700;border-top:1px solid var(--akv-rule);padding-top:8px;padding-bottom:8px}
+        .akv-viz .akv-table.akv-who-table tbody tr.akv-who-group:first-child td {border-top:0}
+        .akv-viz .akv-table.akv-who-table tbody tr.akv-who-group.is-other td {color:var(--akv-muted);font-weight:600}
         .akv-viz .akv-who-table tr.akv-who-peer td {padding-top:5px;padding-bottom:5px}
         .akv-viz .akv-who-table tr.akv-who-peer td:first-child {padding-left:24px}
         .akv-viz .akv-who-table tr.akv-who-peer.is-other td {color:var(--akv-muted)}
         .akv-viz .akv-who-peer-cell {display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0}
         .akv-viz .akv-who-arrow {color:var(--akv-muted);font-weight:600;flex:0 0 auto}
-        .akv-viz .akv-who-more td {padding:4px 10px 8px 24px;font-size:11px;color:var(--akv-muted)}
-        .akv-viz .akv-who-more a {color:var(--akv-link-ink);font-weight:600;text-decoration:none}
-        .akv-viz .akv-who-more a:hover, .akv-viz .akv-who-more a:focus-visible {text-decoration:underline}
-        .akv-viz .akv-who-table tbody tr:hover td {background:var(--akv-row-hover)}
+        .akv-viz .akv-table.akv-who-table tr.akv-who-more td {padding:4px 10px 8px 24px;font-size:11px;color:var(--akv-muted);text-align:left}
+        .akv-viz .akv-table.akv-who-table tr.akv-who-more a {color:var(--akv-link-ink);font-weight:600;text-decoration:none}
+        .akv-viz .akv-table.akv-who-table tr.akv-who-more a:hover, .akv-viz .akv-table.akv-who-table tr.akv-who-more a:focus-visible {text-decoration:underline}
+        .akv-viz .akv-who-more-groups {margin-top:8px;padding:6px 10px;border-top:1px solid var(--akv-rule);font-size:12px;color:var(--akv-muted)}
+        .akv-viz .akv-who-more-groups a {color:var(--akv-link-ink);font-weight:600;text-decoration:none}
+        .akv-viz .akv-who-more-groups a:hover, .akv-viz .akv-who-more-groups a:focus-visible {text-decoration:underline}
+        .akv-viz .akv-table.akv-who-table tbody tr.akv-who-group:hover td,
+        .akv-viz .akv-table.akv-who-table tbody tr:hover td {background:var(--akv-row-hover)}
         .akv-viz [data-akv-donut-legend] .akv-row {margin:2px 0;padding:5px 8px;border-radius:5px;transition:background-color .12s ease}
         .akv-viz [data-akv-donut-legend] .akv-row:nth-child(even) {background:var(--akv-stripe)}
         .akv-viz [data-akv-donut-legend] .akv-row:hover {background:var(--akv-row-hover)}
@@ -884,7 +892,6 @@
                 @else <div class="akv-empty">No conversations returned</div> @endif
             </div>
             @php
-                $whoBy = request()->query('who_by') === 'destination' ? 'destination' : 'source';
                 $whoConvs = is_array($panel['conversations'] ?? null) ? $panel['conversations'] : [];
                 $whoTables = [
                     'source' => $fmt::whoTalksToWhom($whoConvs, 'source', $convInterfaces, $servicePorts, 8, 5),
@@ -903,7 +910,7 @@
                     </div>
                 </div>
                 @if(count($whoConvs) > 0)
-                    @foreach(['source' => ['col' => 'Source and its destinations', 'parentParam' => 'src', 'peerParam' => 'dst', 'arrow' => '→'], 'destination' => ['col' => 'Destination and its sources', 'parentParam' => 'dst', 'peerParam' => 'src', 'arrow' => '←']] as $wMode => $wMeta)
+                    @foreach(['source' => ['col' => 'Source and its destinations', 'parentParam' => 'src', 'peerParam' => 'dst', 'arrow' => '→', 'singular' => 'source', 'plural' => 'sources'], 'destination' => ['col' => 'Destination and its sources', 'parentParam' => 'dst', 'peerParam' => 'src', 'arrow' => '←', 'singular' => 'destination', 'plural' => 'destinations']] as $wMode => $wMeta)
                         @php $wData = $whoTables[$wMode]; @endphp
                         <div id="akv-who-panel-{{ $wMode }}" role="tabpanel" aria-labelledby="akv-who-tab-{{ $wMode }}" data-akv-who-panel="{{ $wMode }}" @if($whoBy !== $wMode) hidden @endif>
                             <div class="table-responsive"><table class="akv-table akv-who-table">
@@ -1006,7 +1013,7 @@
                                             <tr class="akv-who-more">
                                                 <td colspan="4">
                                                     @if($canDrill && ! $gIsOther && $validIp($gAddr))
-                                                        <a href="{{ $drillUrl(['section' => 'flows', $wMeta['parentParam'] => $gAddr]) }}">+{{ $grp['morePeerCount'] }} more in Conversations →</a>
+                                                        <a data-akv-who-more-link href="{{ $drillUrl(['section' => 'flows', $wMeta['parentParam'] => $gAddr]) }}">+{{ $grp['morePeerCount'] }} more in Conversations →</a>
                                                     @else
                                                         <span>+{{ $grp['morePeerCount'] }} more</span>
                                                     @endif
@@ -1016,6 +1023,18 @@
                                     @endforeach
                                 </tbody>
                             </table></div>
+                            @if($wData['hiddenGroupCount'] > 0)
+                                @php
+                                    $hiddenGroupWord = $wData['hiddenGroupCount'] === 1 ? $wMeta['singular'] : $wMeta['plural'];
+                                @endphp
+                                <div class="akv-who-more-groups">
+                                    @if($canDrill)
+                                        <a data-akv-who-more-link href="{{ $drillUrl(['section' => 'flows']) }}">+{{ $wData['hiddenGroupCount'] }} more {{ $hiddenGroupWord }} in Conversations</a>
+                                    @else
+                                        <span>+{{ $wData['hiddenGroupCount'] }} more {{ $hiddenGroupWord }} in Conversations</span>
+                                    @endif
+                                </div>
+                            @endif
                         </div>
                     @endforeach
                 @else
@@ -1080,6 +1099,7 @@
                         @endif
                     @endforeach
                     <input type="hidden" name="section" value="sankey" />
+                    <input type="hidden" name="who_by" value="{{ $whoBy === 'destination' ? 'destination' : '' }}" data-akv-current-who-by @if($whoBy !== 'destination') disabled @endif />
                     @php $availDims = is_array($dimensionOptions ?? null) ? $dimensionOptions : []; @endphp
                     <div><label for="akv-sankey-view-{{ $panel['deviceId'] }}">Network perspective</label>
                         <select class="form-control" name="sankey_view" id="akv-sankey-view-{{ $panel['deviceId'] }}">
@@ -1209,6 +1229,7 @@
                                     @endif
                                 @endforeach
                                 <input type="hidden" name="section" value="health" />
+                                <input type="hidden" name="who_by" value="{{ $whoBy === 'destination' ? 'destination' : '' }}" data-akv-current-who-by @if($whoBy !== 'destination') disabled @endif />
                                 @if(count($healthPorts) > 8)
                                     <label class="sr-only" for="akv-health-port-filter-{{ $panel['deviceId'] }}">Filter ports</label>
                                     <input type="search" id="akv-health-port-filter-{{ $panel['deviceId'] }}" data-akv-health-port-filter class="form-control input-sm" placeholder="Filter ports…" style="width:155px" />

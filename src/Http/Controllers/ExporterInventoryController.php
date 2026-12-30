@@ -103,7 +103,7 @@ final class ExporterInventoryController
                 }
                 $allRows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
             }
-            $partition = ExporterInventory::partitionRows($allRows, $observedOnly, $sort, $showUnconfigured, $search !== '');
+            $partition = ExporterInventory::partitionRows($allRows, $observedOnly, $sort, $showUnconfigured, $search !== '', $inventory->hasInvalidMap());
             $filtered = $partition['rows'];
             $hiddenUnconfiguredCount = $partition['hiddenCount'];
             $unconfiguredCount = $partition['unconfiguredCount'];

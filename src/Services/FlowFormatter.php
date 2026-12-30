@@ -1276,33 +1276,55 @@ final class FlowFormatter
                 }
             }
 
-            usort($allPeers, static fn (array $a, array $b): int => ($a['isOther'] <=> $b['isOther'])
-                ?: ($b['bps'] <=> $a['bps'])
+            $realPeers = [];
+            $otherPeers = [];
+            foreach ($allPeers as $peerRow) {
+                if ($peerRow['isOther']) {
+                    $otherPeers[] = $peerRow;
+                } else {
+                    $realPeers[] = $peerRow;
+                }
+            }
+            usort($realPeers, static fn (array $a, array $b): int => ($b['bps'] <=> $a['bps'])
+                ?: strcasecmp($a['address'], $b['address']));
+            usort($otherPeers, static fn (array $a, array $b): int => ($b['bps'] <=> $a['bps'])
                 ?: strcasecmp($a['address'], $b['address']));
 
-            $visiblePeers = array_slice($allPeers, 0, max(1, $maxPeers));
+            $visibleRealPeers = array_slice($realPeers, 0, max(1, $maxPeers));
+            $visiblePeers = array_merge($visibleRealPeers, $otherPeers);
             $allGroups[] = [
                 'address' => (string) $parentAddr,
                 'isOther' => $parentIsOther,
                 'totalBps' => $groupTotal,
                 'port' => $formatPortBucket($parentPortBucket, $parentPortDir),
                 'totalPeerCount' => count($allPeers),
-                'morePeerCount' => max(0, count($allPeers) - count($visiblePeers)),
+                'morePeerCount' => max(0, count($realPeers) - count($visibleRealPeers)),
                 'peers' => $visiblePeers,
             ];
         }
 
-        usort($allGroups, static fn (array $a, array $b): int => ($a['isOther'] <=> $b['isOther'])
-            ?: ($b['totalBps'] <=> $a['totalBps'])
+        $realGroups = [];
+        $otherGroups = [];
+        foreach ($allGroups as $grpRow) {
+            if ($grpRow['isOther']) {
+                $otherGroups[] = $grpRow;
+            } else {
+                $realGroups[] = $grpRow;
+            }
+        }
+        usort($realGroups, static fn (array $a, array $b): int => ($b['totalBps'] <=> $a['totalBps'])
+            ?: strcasecmp($a['address'], $b['address']));
+        usort($otherGroups, static fn (array $a, array $b): int => ($b['totalBps'] <=> $a['totalBps'])
             ?: strcasecmp($a['address'], $b['address']));
 
-        $visibleGroups = array_slice($allGroups, 0, max(1, $maxGroups));
+        $visibleRealGroups = array_slice($realGroups, 0, max(1, $maxGroups));
+        $visibleGroups = array_merge($visibleRealGroups, $otherGroups);
 
         return [
             'groupBy' => $groupBy,
             'conversationCount' => count($conversations),
             'totalGroups' => count($allGroups),
-            'hiddenGroupCount' => max(0, count($allGroups) - count($visibleGroups)),
+            'hiddenGroupCount' => max(0, count($realGroups) - count($visibleRealGroups)),
             'groups' => $visibleGroups,
         ];
     }

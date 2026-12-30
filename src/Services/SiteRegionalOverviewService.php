@@ -228,7 +228,7 @@ final class SiteRegionalOverviewService
 
     /**
      * Build the Site Overview exporter card summary line with explicit non-zero status counts:
-     * "N sending · N degraded · N no flows · N unverified" (omitting zero values).
+     * "N sending (M degraded) · N no flows · N unverified" (omitting zero values).
      * Shows the green "All expected exporters sending" status ONLY when every expected exporter is healthy.
      *
      * @param array<string,mixed> $overview
@@ -251,9 +251,10 @@ final class SiteRegionalOverviewService
 
         $parts = [];
         if ($active > 0) {
-            $parts[] = $active.' sending';
-        }
-        if ($delayed > 0) {
+            $parts[] = $delayed > 0
+                ? $active.' sending ('.$delayed.' degraded)'
+                : $active.' sending';
+        } elseif ($delayed > 0) {
             $parts[] = $delayed.' degraded';
         }
         if ($silent > 0) {

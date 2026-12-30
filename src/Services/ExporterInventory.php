@@ -165,6 +165,12 @@ final class ExporterInventory
         return $rates;
     }
 
+    /** True when AKVORADO_FLOW_EXPORTER_MAP contains invalid JSON. */
+    public function hasInvalidMap(): bool
+    {
+        return $this->resolver->hasInvalidMap();
+    }
+
     /**
      * Device status: mapping, widget membership and observed activity.
      * Never merges the three into a single claim.
@@ -174,7 +180,15 @@ final class ExporterInventory
     public function status(object $device, array $inventory, array $observed): array
     {
         $resolved = $this->resolver->resolve($device);
-        if ($resolved === null) { return ['status' => 'unmapped', 'ip' => null, 'mapping' => null, 'activity' => 'unknown']; }
+        if ($resolved === null) {
+            return [
+                'status' => 'unmapped',
+                'ip' => null,
+                'mapping' => null,
+                'activity' => 'unknown',
+                'mapInvalid' => $this->resolver->hasInvalidMap(),
+            ];
+        }
         $canonical = self::canonicalIp((string) $resolved['ip']) ?? '';
         $listed = isset($inventory['addresses'][$canonical]);
         $knownName = isset($inventory['names'][(string) ($device->sysName ?? '')]) || isset($inventory['names'][self::baseName((string) ($device->hostname ?? ''))]);
@@ -189,18 +203,22 @@ final class ExporterInventory
     }
 
     /**
-     * True only when a device is confirmed neither mapped nor known to Akvorado nor observed
-     * sending flows. Devices with unknown API status or unknown flow activity are NEVER
-     * classified as not configured so failures or silent verified exporters are never hidden.
+     * True when a device is unmapped (and the exporter map JSON is valid) or is an unconfirmed
+     * candidate confirmed neither known to Akvorado nor observed sending flows.
+     * Devices with `not_listed` + `unknown` activity, `status === 'unknown'`, confirmed mappings,
+     * or `unmapped` while the exporter map is invalid JSON are NEVER classified as not configured.
      *
      * @param array<string,mixed> $exporter
      */
-    public static function isNotConfigured(array $exporter): bool
+    public static function isNotConfigured(array $exporter, bool $mapInvalid = false): bool
     {
         if (! empty($exporter['confirmed'])) {
             return false;
         }
         $status = (string) ($exporter['status'] ?? 'unknown');
+        if ($status === 'unmapped') {
+            return ! ($mapInvalid || ! empty($exporter['mapInvalid']));
+        }
         $activity = (string) ($exporter['activity'] ?? 'unknown');
         if ($status === 'known' || $status === 'unknown') {
             return false;
@@ -209,7 +227,7 @@ final class ExporterInventory
             return false;
         }
 
-        return in_array($status, ['not_listed', 'unmapped'], true) && $activity === 'not_observed';
+        return $status === 'not_listed' && $activity === 'not_observed';
     }
 
     /**
@@ -225,11 +243,12 @@ final class ExporterInventory
         bool $observedOnly,
         string $sort,
         bool $showUnconfigured = false,
-        bool $hasExplicitSearch = false
+        bool $hasExplicitSearch = false,
+        bool $mapInvalid = false
     ): array {
         $unconfiguredCount = 0;
         foreach ($rows as $row) {
-            if (self::isNotConfigured($row['exporter'])) {
+            if (self::isNotConfigured($row['exporter'], $mapInvalid)) {
                 $unconfiguredCount++;
             }
         }
@@ -248,7 +267,7 @@ final class ExporterInventory
         if (! $showUnconfigured && ! $hasExplicitSearch) {
             $filtered = array_values(array_filter(
                 $rows,
-                static fn (array $row): bool => ! self::isNotConfigured($row['exporter'])
+                static fn (array $row): bool => ! self::isNotConfigured($row['exporter'], $mapInvalid)
             ));
 
             return [
