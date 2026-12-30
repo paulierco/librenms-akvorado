@@ -792,6 +792,42 @@ final class AutoDoubleCountingService
 
         $queuePairs = array_chunk($queue, self::MAX_CONCURRENT_SCAN_QUERIES);
         $completedGroups = [];
+        $fpsUnsupported = false;
+
+        $finalizeGroup = static function (int $gIdx) use (
+            &$completedGroups,
+            &$groupsDone,
+            &$groupResponses,
+            $groups,
+            $ipToDevices,
+            &$byDevice,
+            &$counts,
+            $nowTs,
+            $startTs
+        ): void {
+            if (isset($completedGroups[$gIdx])) {
+                return;
+            }
+            $completedGroups[$gIdx] = true;
+            $groupsDone++;
+            $resp = $groupResponses[$gIdx] ?? ['entering' => null, 'leaving' => null, 'fps' => null, 'failed' => false];
+            $classified = self::classifyGroupResponses(
+                $groups[$gIdx],
+                $resp['entering'],
+                $resp['leaving'],
+                $resp['fps'],
+                $resp['failed'],
+                $nowTs,
+                $startTs
+            );
+            foreach ($classified as $canonIp => $info) {
+                foreach ($ipToDevices[$canonIp] ?? [] as $did) {
+                    $byDevice[$did] = $info;
+                    $counts[$info['class']]++;
+                }
+            }
+            unset($groupResponses[$gIdx]);
+        };
 
         foreach ($queuePairs as $pairIdx => $pair) {
             if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
@@ -802,8 +838,29 @@ final class AutoDoubleCountingService
             }
 
             $poolReqs = [];
+            $activePair = [];
+            /** @var list<int> $deferredFinalize */
+            $deferredFinalize = [];
             foreach ($pair as $slotIdx => $task) {
+                if ($fpsUnsupported && $task['kind'] === 'fps') {
+                    // Older Akvorado (e.g. v2.0.0) rejects units="fps" with HTTP 400; defer finalization
+                    // until after any earlier task in this pair (e.g. the same group's "leaving" query) finishes.
+                    $gIdx = $task['groupIdx'];
+                    if (! isset($groupResponses[$gIdx])) {
+                        $groupResponses[$gIdx] = ['entering' => null, 'leaving' => null, 'fps' => null, 'failed' => false];
+                    }
+                    $groupResponses[$gIdx]['fps'] = null;
+                    $deferredFinalize[] = $gIdx;
+                    continue;
+                }
                 $poolReqs['q_'.$slotIdx] = $task['req'];
+                $activePair[$slotIdx] = $task;
+            }
+            if ($poolReqs === []) {
+                foreach ($deferredFinalize as $gIdx) {
+                    $finalizeGroup($gIdx);
+                }
+                continue;
             }
             $queryCount += count($poolReqs);
 
@@ -819,7 +876,7 @@ final class AutoDoubleCountingService
             $elapsed = microtime(true) - $t0;
 
             $pairHadError = $poolFailedAll;
-            foreach ($pair as $slotIdx => $task) {
+            foreach ($activePair as $slotIdx => $task) {
                 $gIdx = $task['groupIdx'];
                 $kind = $task['kind'];
                 if (! isset($groupResponses[$gIdx])) {
@@ -827,33 +884,27 @@ final class AutoDoubleCountingService
                 }
                 $res = $resMap['q_'.$slotIdx] ?? null;
                 if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
-                    $groupResponses[$gIdx]['failed'] = true;
-                    $pairHadError = true;
+                    if ($kind === 'fps' && self::isHttpBadRequest($res)) {
+                        // Akvorado v2.0.0 does not support units="fps" (HTTP 400); treat fps as optional
+                        // so entering/leaving classification continues without failing the group.
+                        $fpsUnsupported = true;
+                        $groupResponses[$gIdx]['fps'] = null;
+                    } else {
+                        $groupResponses[$gIdx]['failed'] = true;
+                        $pairHadError = true;
+                    }
                 } else {
                     $groupResponses[$gIdx][$kind] = $res['data'];
                 }
 
-                // Finalize group as soon as all 3 queries (entering, leaving, fps) have returned.
-                if ($kind === 'fps' && ! isset($completedGroups[$gIdx])) {
-                    $completedGroups[$gIdx] = true;
-                    $groupsDone++;
-                    $classified = self::classifyGroupResponses(
-                        $groups[$gIdx],
-                        $groupResponses[$gIdx]['entering'],
-                        $groupResponses[$gIdx]['leaving'],
-                        $groupResponses[$gIdx]['fps'],
-                        $groupResponses[$gIdx]['failed'],
-                        $nowTs,
-                        $startTs
-                    );
-                    foreach ($classified as $canonIp => $info) {
-                        foreach ($ipToDevices[$canonIp] ?? [] as $did) {
-                            $byDevice[$did] = $info;
-                            $counts[$info['class']]++;
-                        }
-                    }
-                    unset($groupResponses[$gIdx]);
+                if ($kind === 'fps') {
+                    $deferredFinalize[] = $gIdx;
                 }
+            }
+
+            // Finalize groups only AFTER all tasks in this pair (including same-group "leaving") have populated $groupResponses.
+            foreach ($deferredFinalize as $gIdx) {
+                $finalizeGroup($gIdx);
             }
 
             if ($pairHadError) {
@@ -970,14 +1021,14 @@ final class AutoDoubleCountingService
             return $out;
         };
 
-        if ($hadFailure || $enteringPayload === null || $leavingPayload === null || $fpsPayload === null) {
+        if ($hadFailure || $enteringPayload === null || $leavingPayload === null) {
             return $unknownAll();
         }
 
         $ent = self::extractExporterAverages($enteringPayload, $endTs, $startTs);
         $lv = self::extractExporterAverages($leavingPayload, $endTs, $startTs);
-        $fps = self::extractExporterAverages($fpsPayload, $endTs, $startTs);
-        if ($ent === null || $lv === null || $fps === null) {
+        $fps = $fpsPayload !== null ? self::extractExporterAverages($fpsPayload, $endTs, $startTs) : null;
+        if ($ent === null || $lv === null || ($fpsPayload !== null && $fps === null)) {
             return $unknownAll();
         }
 
@@ -985,14 +1036,14 @@ final class AutoDoubleCountingService
         foreach ($groupCanonIps as $ip) {
             $entKnown = array_key_exists($ip, $ent['rates']) || ! $ent['truncated'];
             $lvKnown = array_key_exists($ip, $lv['rates']) || ! $lv['truncated'];
-            $fpsKnown = array_key_exists($ip, $fps['rates']) || ! $fps['truncated'];
+            $fpsKnown = $fps !== null && (array_key_exists($ip, $fps['rates']) || ! $fps['truncated']);
 
             if (! $entKnown || ! $lvKnown) {
                 $out[$ip] = [
                     'class' => self::SCAN_UNKNOWN,
                     'entering_bps' => $ent['rates'][$ip] ?? null,
                     'leaving_bps' => $lv['rates'][$ip] ?? null,
-                    'fps' => $fps['rates'][$ip] ?? null,
+                    'fps' => $fps !== null ? ($fps['rates'][$ip] ?? null) : null,
                 ];
                 continue;
             }
@@ -1484,6 +1535,16 @@ final class AutoDoubleCountingService
             'force_recheck' => false,
             'changed_at' => null,
         ];
+    }
+
+    private static function isHttpBadRequest(mixed $res): bool
+    {
+        if (! is_array($res)) {
+            return false;
+        }
+        $err = $res['error'] ?? null;
+
+        return $err instanceof \Throwable && str_contains($err->getMessage(), '(HTTP 400)');
     }
 
     private static function normAttr(mixed $val): string

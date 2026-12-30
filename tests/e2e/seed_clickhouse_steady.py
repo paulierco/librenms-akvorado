@@ -207,6 +207,10 @@ def seed_fleet(compose_file: str, project: str, now_ts: int) -> None:
                 parts.append(f"CAST(Packets * {bytes_mult} AS {ctype})")
             elif name == "SrcPort" and src_port_offset_sql is not None:
                 parts.append(f"CAST(SrcPort + {src_port_offset_sql} AS {ctype})")
+            elif name == "SrcAS" and src_port_offset_sql is not None:
+                # SrcAS is part of Akvorado's consolidated table sorting keys (flows_1m0s/5m0s/1h0m0s),
+                # so distinct private/documentation ASNs (RFC 5398: 64512+) preserve distinct rows in flows_1h0m0s.
+                parts.append(f"CAST(64512 + ({src_port_offset_sql}) AS {ctype})")
             else:
                 parts.append(name)
         return ", ".join(parts)

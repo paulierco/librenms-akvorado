@@ -961,6 +961,7 @@ final class DoubleCountingCheckService
         /** @var array<string,array<string,?bool>> $presenceDir */
         $presenceDir = ['in' => [], 'out' => []];
         $presenceIncomplete = false;
+        $fpsUnsupported = false;
         try {
             $responses = $this->client->postPool($requests);
             foreach ($requests as $reqKey => $_spec) {
@@ -993,6 +994,13 @@ final class DoubleCountingCheckService
 
                 if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
                     $err = is_array($res) && isset($res['error']) && $res['error'] instanceof \Throwable ? $res['error'] : null;
+                    if (str_starts_with($reqKey, 'fps_') && $err !== null && str_contains($err->getMessage(), '(HTTP 400)')) {
+                        // Older Akvorado (e.g. v2.0.0) rejects units="fps" with HTTP 400. Do not
+                        // treat this as a server outage; keep flowRecords=null so ports do not
+                        // falsely qualify without verified >= 1,000 flow records.
+                        $fpsUnsupported = true;
+                        continue;
+                    }
                     Log::warning('Akvorado plugin: double-counting check query failed', [
                         'query' => $reqKey,
                         'exception_type' => $err !== null ? get_class($err) : 'RuntimeException',
@@ -1166,7 +1174,7 @@ final class DoubleCountingCheckService
                     $avgFps += (float) ($rates['fps'][$ifn] ?? 0.0);
                 }
             }
-            $flowRecordsLowerBound = $quietWindow ? ($avgFps * (float) $windowSeconds) : null;
+            $flowRecordsLowerBound = ($quietWindow && ! $fpsUnsupported) ? ($avgFps * (float) $windowSeconds) : null;
             $snmp = (float) $cand['snmpBps'];
             $pct = static fn (float $v): ?float => $snmp > 0.0 ? round(100.0 * $v / $snmp, 1) : null;
             $enteringPct = $pct($enteringBps);
@@ -1189,7 +1197,7 @@ final class DoubleCountingCheckService
                 'snmpBps' => $snmp,
                 'flowRecords' => $flowRecordsLowerBound,
                 'qualifies' => $quietWindow
-                    ? ($snmp > 0.0 && $flowRecordsLowerBound >= $minFlowRecords)
+                    ? ($snmp > 0.0 && $flowRecordsLowerBound !== null && $flowRecordsLowerBound >= $minFlowRecords)
                     : ($snmp >= self::MIN_SNMP_BPS),
                 'mayBelongToLag' => $mayBelongToLag,
                 'allBps' => $allBps,
@@ -1202,6 +1210,9 @@ final class DoubleCountingCheckService
         }
 
         $eval = self::evaluateRecommendation($rows, $hasUnknownLagMembership, $wholeSwitch, $quietWindow, $minFlowRecords);
+        if ($quietWindow && $fpsUnsupported && $eval['recommendedMode'] === null && ! $eval['cleanNoDoubleCounting']) {
+            $eval['reason'] = 'This Akvorado version does not support fps flow-record counts required for the 24-hour quiet-switch check.';
+        }
 
         return [
             'ok' => true,

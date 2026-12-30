@@ -1706,6 +1706,87 @@ namespace {
     $check(($smAuto[21] ?? null) === 'leaving' && ($smRecs[21]['source'] ?? null) === AutoDoubleCountingService::SOURCE_SAME_MODEL, 'ultra-quiet switch with 20 unanimous peers gets Leaving with source=same_model (not measured)');
     $check(! isset($smAuto[22]) && ($smRecs[22]['status'] ?? null) === AutoDoubleCountingService::STATUS_UNCLEAR, 'ultra-quiet switch with empty hardware NEVER gets same-model consensus');
 
+    // Akvorado 2.0.0 compatibility across MULTIPLE groups (25 exporters with dimensions-limit=10 -> 3 groups: 10+10+5 = 5 pairs,
+    // exercising pair 1 [g0 fps, g1 entering], pair 2 [g1 leaving, g1 fps skipped], pair 4 [g2 fps solo skipped]):
+    // HTTP 400 on units="fps" must NOT abort quickScan, must NOT classify group 1 as unknown, and must keep quiet 24h unclear.
+    $resetConfig();
+    $v2Devs = [];
+    $v2Ports = [];
+    for ($k = 1; $k <= 25; $k++) {
+        $did = 600 + $k;
+        $v2Devs[] = new Device([
+            'device_id' => $did,
+            'hostname' => 'v2-sw-'.$k,
+            'ip' => '198.51.100.'.(200 + $k),
+            'os' => $k === 1 ? 'aos7' : 'iosxe',
+            'hardware' => $k === 1 ? 'OS6860E-24' : 'C9300',
+            'version' => $k === 1 ? '8.9.R1' : '17.9',
+        ]);
+        $v2Ports[$did] = $k === 1 ? [
+            new Port(['port_id' => 6011, 'device_id' => 601, 'ifIndex' => 101, 'ifName' => '1/1/1', 'ifType' => 'ethernetCsmacd', 'ifOutOctets_rate' => 250000.0]),
+            new Port(['port_id' => 6012, 'device_id' => 601, 'ifIndex' => 102, 'ifName' => '1/1/2', 'ifType' => 'ethernetCsmacd', 'ifOutOctets_rate' => 250000.0]),
+            new Port(['port_id' => 6013, 'device_id' => 601, 'ifIndex' => 103, 'ifName' => '1/1/3', 'ifType' => 'ethernetCsmacd', 'ifOutOctets_rate' => 250000.0]),
+        ] : [];
+    }
+    $v2QuickFpsCalls = 0;
+    RrdSeriesReader::$handler = static fn (): array => ['in_bps' => 2_000_000.0, 'out_bps' => 2_000_000.0];
+    Http::$handler = static function (string $m, string $url, array $payload) use ($makeLinePayload, &$v2QuickFpsCalls): Response {
+        if (str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions' => ['ExporterAddress', 'InIfName', 'OutIfName'], 'dimensions-limit' => 10]);
+        }
+        if (($payload['units'] ?? '') === 'fps') {
+            if (($payload['dimensions'] ?? []) === ['ExporterAddress']) {
+                $v2QuickFpsCalls++;
+            }
+
+            return new Response(400, ['error' => 'Key: LineRequest.Units Error: oneof']);
+        }
+        $sTs = strtotime((string) ($payload['start'] ?? ''));
+        $eTs = strtotime((string) ($payload['end'] ?? ''));
+        $filter = (string) ($payload['filter'] ?? '');
+        $dims = (array) ($payload['dimensions'] ?? []);
+        $pts = (int) ($payload['points'] ?? 12);
+        if ($dims === ['ExporterAddress']) {
+            $ent = [];
+            $lv = [];
+            for ($k = 1; $k <= 25; $k++) {
+                $ip = '198.51.100.'.(200 + $k);
+                if (! str_contains($filter, $ip)) {
+                    continue;
+                }
+                if ($k === 1) {
+                    $ent[$ip] = 6_000_000.0;
+                    $lv[$ip] = 6_000_000.0;
+                } elseif ($k === 12) {
+                    $lv[$ip] = 30_000_000.0; // group 1 leaving_only
+                } elseif ($k === 25) {
+                    // group 2 no_data
+                } else {
+                    $ent[$ip] = 45_000_000.0; // entering_only across groups 0, 1, 2
+                }
+            }
+
+            return new Response(200, $makeLinePayload(str_contains($filter, 'InIfName != ""') ? $ent : $lv, $sTs, $eTs, $pts));
+        }
+        if ($dims === []) {
+            $v = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 6_000_000.0 : 12_000_000.0;
+
+            return new Response(200, $makeLinePayload(['total' => $v], $sTs, $eTs, $pts));
+        }
+        $per = (str_contains($filter, 'InIfName = ""') || str_contains($filter, 'InIfName != ""')) ? 2_000_000.0 : 4_000_000.0;
+
+        return new Response(200, $makeLinePayload(['1/1/1' => $per, '1/1/2' => $per, '1/1/3' => $per], $sTs, $eTs, $pts));
+    };
+    $v2Store = AutoDetectionStore::inMemory();
+    $v2Svc = new AutoDoubleCountingService(new AkvoradoClient(), new ExporterResolver(), new DoubleCountingCheckService(new AkvoradoClient(), new ExporterResolver()), $v2Store, null);
+    $v2Res = $v2Svc->run(['nowTs' => $T0, 'pauseMs' => 0, 'devices' => $v2Devs, 'portsByDevice' => $v2Ports]);
+    $v2Recs = $v2Store->loadAllDevices();
+    $check(empty($v2Res['abortedByError']) && $v2Res['scanGroupsDone'] === 3 && $v2Res['scanGroupsTotal'] === 3 && $v2QuickFpsCalls === 1, 'Akvorado 2.0.0 HTTP 400 on units="fps" finishes all 3 scan groups cleanly after 1 fps probe');
+    $check(($v2Recs[602]['scan_class'] ?? null) === AutoDoubleCountingService::SCAN_ENTERING_ONLY, 'Akvorado 2.0.0 group 0 entering_only classified cleanly');
+    $check(($v2Recs[611]['scan_class'] ?? null) === AutoDoubleCountingService::SCAN_ENTERING_ONLY && ($v2Recs[612]['scan_class'] ?? null) === AutoDoubleCountingService::SCAN_LEAVING_ONLY, 'Akvorado 2.0.0 group 1 (same pair as skipped fps) classified cleanly — NOT unknown');
+    $check(($v2Recs[621]['scan_class'] ?? null) === AutoDoubleCountingService::SCAN_ENTERING_ONLY && ($v2Recs[625]['scan_class'] ?? null) === AutoDoubleCountingService::SCAN_NO_DATA, 'Akvorado 2.0.0 group 2 (solo skipped fps pair) classified cleanly');
+    $check(($v2Recs[601]['status'] ?? null) === AutoDoubleCountingService::STATUS_UNCLEAR && str_contains((string) ($v2Recs[601]['reason'] ?? ''), 'fps'), 'Akvorado 2.0.0 quiet switch stays safely unclear when fps is unsupported');
+
     // =========================================================================
     // 6. SCALE & LOAD BENCHMARK: 2,000 SIMULATED EXPORTERS x 50 PORTS EACH
     //    (REAL PDO SQLite `devices_attribs` TABLE!)

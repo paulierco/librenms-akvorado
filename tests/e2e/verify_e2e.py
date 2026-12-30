@@ -1516,6 +1516,24 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     r3 = json.loads(out3)
     print(f"PASS v0.40.0 Fleet Pass 3 (t0):   groups={r3['scanGroupsDone']}/{r3['scanGroupsTotal']}, checked={r3['detailedChecked']}, changes={len(r3.get('changes', []))}, safety_reverts={r3.get('safetyReverts', 0)}", flush=True)
 
+    # Probe whether this Akvorado version supports units="fps" (Akvorado 2026.x does; Akvorado 2.0.0 returns HTTP 400)
+    fps_code, _, _ = http_json(
+        f"{args.akvorado_url}/api/v0/console/graph/line",
+        method="POST",
+        payload={
+            "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base_ts - 3600)),
+            "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base_ts)),
+            "filter": "ExporterAddress = 203.0.113.101",
+            "dimensions": [],
+            "limit": 1,
+            "limitType": "avg",
+            "units": "fps",
+            "points": 5,
+        },
+    )
+    akv_supports_fps = (fps_code == 200)
+    print(f"Akvorado units='fps' support probe: HTTP {fps_code} (supported={akv_supports_fps})", flush=True)
+
     # 5. Inspect EVERY SINGLE ONE of the 120 fleet exporters
     insp = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
     fleet = insp.get("fleet") or {}
@@ -1553,8 +1571,14 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
             if eff != "all" or st.get("scan_class") != "no_data":
                 mismatches.append(f"{host} (silent): expected all/no_data, got {eff}/{st.get('scan_class')}")
         elif 111 <= i <= 118:
-            if eff != "leaving" or src != "measured" or int(st.get("window_minutes") or 0) != 1440:
-                mismatches.append(f"{host} (quiet 24h double): expected leaving/measured/1440m, got {eff}/{src}/{st.get('window_minutes')}m ({st.get('reason')})")
+            if akv_supports_fps:
+                if eff != "leaving" or src != "measured" or int(st.get("window_minutes") or 0) != 1440:
+                    mismatches.append(f"{host} (quiet 24h double): expected leaving/measured/1440m, got {eff}/{src}/{st.get('window_minutes')}m ({st.get('reason')})")
+            else:
+                # Akvorado v2.0.0 rejects units="fps" (HTTP 400), so flow-record count cannot be verified
+                # and the 8 switches with unique hardware OS6860E-24 must safely remain all/unclear.
+                if eff != "all" or st.get("status") != "unclear":
+                    mismatches.append(f"{host} (quiet 24h without fps): expected all/unclear, got {eff}/{st.get('status')} ({st.get('reason')})")
         elif i == 119:
             if eff != "leaving" or src != "same_model":
                 mismatches.append(f"{host} (ultra-quiet same_model): expected leaving/same_model, got {eff}/{src} ({st.get('reason')})")
@@ -1566,9 +1590,10 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
         raise CheckFailure(f"{len(mismatches)} of 120 fleet exporters had unexpected mode/source: " + " | ".join(mismatches[:12]))
     if int(r3.get("safetyReverts", 0)) < 1:
         raise CheckFailure(f"Expected >= 1 safety revert on Pass 3 (fleet-029), got {r3.get('safetyReverts')}")
-    if int(insp.get("eventlog_count", 0)) < 37:
-        raise CheckFailure(f"Expected >= 37 LibreNMS eventlog entries for mode changes/revert, got {insp.get('eventlog_count')}")
-    print(f"PASS v0.40.0 All 120 fleet exporters reached exact expected modes (37 automatic incl. 8x 24h quiet + VFL + same_model; fleet-028 manual all preserved; fleet-029 safety reverted; 40 entering-only stayed all; eventlog={insp['eventlog_count']})", flush=True)
+    min_expected_events = 37 if akv_supports_fps else 29
+    if int(insp.get("eventlog_count", 0)) < min_expected_events:
+        raise CheckFailure(f"Expected >= {min_expected_events} LibreNMS eventlog entries for mode changes/revert, got {insp.get('eventlog_count')}")
+    print(f"PASS v0.40.0 All 120 fleet exporters reached exact expected modes (auto_count={insp['auto_count']}, fps_supported={akv_supports_fps}; fleet-028 manual all preserved; fleet-029 safety reverted; 40 entering-only stayed all; eventlog={insp['eventlog_count']})", flush=True)
 
     # 6. Verify Device page badge + Admin Overview page (KPIs, pagination, bulk actions) + non-admin 403
     admin_sess = LibreNmsHttpSession(args.librenms_url)

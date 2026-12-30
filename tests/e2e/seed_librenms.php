@@ -670,7 +670,11 @@ try {
                 $host = sprintf('fleet-%03d.example.net', $i);
                 $ip = '203.0.113.'.(100 + $i);
                 $os = ($i >= 31 && $i <= 70) ? 'iosxe' : 'aos7';
-                $hw = ($i >= 31 && $i <= 70) ? 'C9300-48P' : ($i === 120 ? '' : 'OS6900-X20');
+                // Quiet switches #111..#118 use distinct hardware OS6860E-24 (only 8 switches < 20) so they
+                // can ONLY reach Leaving via genuine 24h measured check (>= 1,000 flow records), never same_model.
+                $hw = ($i >= 31 && $i <= 70)
+                    ? 'C9300-48P'
+                    : ($i === 120 ? '' : (($i >= 111 && $i <= 118) ? 'OS6860E-24' : 'OS6900-X20'));
                 $ver = ($i >= 31 && $i <= 70) ? '17.9.4a' : '8.9.221.R03';
 
                 $dev = Device::query()->where('hostname', $host)->first();
