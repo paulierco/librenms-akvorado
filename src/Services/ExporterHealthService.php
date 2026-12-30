@@ -451,8 +451,13 @@ final class ExporterHealthService
             array_map('intval', $deviceIds),
             static fn (int $id): bool => $id > 0
         )));
-        if ($ids === [] || ! class_exists(DB::class)) {
+        if ($ids === []) {
             return [];
+        }
+
+        $hasDbTable = class_exists(DB::class) && (method_exists(DB::class, 'table') || method_exists(DB::class, '__callStatic'));
+        if (! $hasDbTable) {
+            return self::fetchDeviceSnmpBpsViaEloquent($ids);
         }
 
         $snmpRatesByDevice = [];
@@ -558,6 +563,90 @@ final class ExporterHealthService
         }
 
         return $snmpRatesByDevice;
+    }
+
+    /**
+     * Eloquent fallback used only when the DB query-builder facade is unavailable
+     * (e.g. lightweight unit-test doubles that stub Port::query() without DB::table()).
+     * Applies the exact same non-physical and known-member LAG exclusion rules.
+     *
+     * @param list<int> $ids
+     * @return array<int,float>
+     */
+    private static function fetchDeviceSnmpBpsViaEloquent(array $ids): array
+    {
+        if (! class_exists(Port::class)) {
+            return [];
+        }
+        try {
+            $ports = Port::query()
+                ->whereIn('device_id', $ids)
+                ->where('deleted', 0)
+                ->where('ifOperStatus', 'up')
+                ->get(['port_id', 'device_id', 'ifName', 'ifType', 'ifInOctets_rate', 'ifOutOctets_rate']);
+
+            $portTypeById = [];
+            foreach ($ports as $p) {
+                $pid = (int) ($p->port_id ?? 0);
+                if ($pid > 0) {
+                    $portTypeById[$pid] = is_string($p->ifType ?? null) ? trim($p->ifType) : '';
+                }
+            }
+
+            $knownLagAnyMember = [];
+            $knownLagEthMember = [];
+            if (class_exists(\App\Models\PortStack::class)) {
+                try {
+                    $stackRows = \App\Models\PortStack::query()
+                        ->whereIn('device_id', $ids)
+                        ->get(['high_port_id', 'low_port_id', 'ifStackStatus']);
+                    foreach ($stackRows as $sr) {
+                        $st = strtolower(trim((string) ($sr->ifStackStatus ?? '')));
+                        if ($st !== '' && $st !== 'active' && $st !== '1') {
+                            continue;
+                        }
+                        $lowId = (int) ($sr->low_port_id ?? 0);
+                        $highId = (int) ($sr->high_port_id ?? 0);
+                        if ($lowId <= 0 || $highId <= 0 || $lowId === $highId || ! isset($portTypeById[$highId])) {
+                            continue;
+                        }
+                        $knownLagAnyMember[$lowId] = true;
+                        if ($portTypeById[$highId] === 'ethernetCsmacd') {
+                            $knownLagEthMember[$lowId] = true;
+                        }
+                    }
+                } catch (\Throwable) {
+                }
+            }
+
+            $snmpRatesByDevice = [];
+            foreach ($ports as $p) {
+                $did = (int) ($p->device_id ?? 0);
+                $pid = (int) ($p->port_id ?? 0);
+                if ($did <= 0) {
+                    continue;
+                }
+                $type = is_string($p->ifType ?? null) ? trim($p->ifType) : '';
+                $isLag = LagMembers::isLagPort($p);
+                if ($isLag) {
+                    $membersKnown = $type === 'ieee8023adLag'
+                        ? isset($knownLagAnyMember[$pid])
+                        : isset($knownLagEthMember[$pid]);
+                    if ($membersKnown) {
+                        continue;
+                    }
+                } elseif ($type !== '' && in_array($type, DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES, true)) {
+                    continue;
+                }
+                $inRate = max(0.0, (float) ($p->ifInOctets_rate ?? 0.0));
+                $outRate = max(0.0, (float) ($p->ifOutOctets_rate ?? 0.0));
+                $snmpRatesByDevice[$did] = ($snmpRatesByDevice[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+            }
+
+            return $snmpRatesByDevice;
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     /** Format an age in seconds as a concise human string (e.g. "3 sec ago", "4 min ago"). */
