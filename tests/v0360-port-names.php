@@ -1589,17 +1589,18 @@ namespace {
         (object) ['port_id' => 191, 'device_id' => 1, 'ifIndex' => 1091, 'ifName' => '1/1/91', 'ifType' => 'ethernetCsmacd', 'ifDescr' => '1/1/91', 'ifAlias' => ''],
     ];
     \App\Models\PortStack::$records = [
-        (object) ['device_id' => 1, 'high_port_id' => 400, 'low_port_id' => 123, 'ifStackStatus' => 'active'],
-        (object) ['device_id' => 1, 'high_port_id' => 400, 'low_port_id' => 223, 'ifStackStatus' => 'active'],
-        (object) ['device_id' => 1, 'high_port_id' => 700, 'low_port_id' => 124, 'ifStackStatus' => '1'],
-        (object) ['device_id' => 1, 'high_port_id' => 700, 'low_port_id' => 224, 'ifStackStatus' => 'active'],
+        // LibreNMS format: high_port_id = member (child), low_port_id = aggregate (parent)
+        (object) ['device_id' => 1, 'high_port_id' => 123, 'low_port_id' => 400, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 223, 'low_port_id' => 400, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 124, 'low_port_id' => 700, 'ifStackStatus' => '1'],
+        (object) ['device_id' => 1, 'high_port_id' => 224, 'low_port_id' => 700, 'ifStackStatus' => 'active'],
         // Inactive row on 0/30 -> must be ignored!
-        (object) ['device_id' => 1, 'high_port_id' => 300, 'low_port_id' => 109, 'ifStackStatus' => 'notInService'],
+        (object) ['device_id' => 1, 'high_port_id' => 109, 'low_port_id' => 300, 'ifStackStatus' => 'notInService'],
         // Non-LAG VLAN stack -> must be ignored!
-        (object) ['device_id' => 1, 'high_port_id' => 900, 'low_port_id' => 109, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 109, 'low_port_id' => 900, 'ifStackStatus' => 'active'],
         // Partial/unauthorized LAG 9 (member 999 missing from authorized ports) -> entire LAG 9 rejected!
-        (object) ['device_id' => 1, 'high_port_id' => 901, 'low_port_id' => 191, 'ifStackStatus' => 'active'],
-        (object) ['device_id' => 1, 'high_port_id' => 901, 'low_port_id' => 999, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 191, 'low_port_id' => 901, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 999, 'low_port_id' => 901, 'ifStackStatus' => 'active'],
     ];
 
     if (method_exists(LagMembers::class, 'forDevice') && method_exists(FlowFormatter::class, 'collapseDirectionPorts')) {
