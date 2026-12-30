@@ -51,6 +51,13 @@ return [
     'heatmap_max_days' => max(7, min(180, (int) env('AKVORADO_FLOW_HEATMAP_MAX_DAYS', 28))),
     'ot_zones' => (string) env('AKVORADO_FLOW_OT_ZONES', '{}'),
     'ot_approved_matrix' => (string) env('AKVORADO_FLOW_OT_APPROVED_MATRIX', '{}'),
+    // Experimental pages are opt-in (off by default). Leave AKVORADO_FLOW_OT_SECURITY_ENABLED
+    // unset (null) so existing installations with configured ot_zones keep OT Security enabled
+    // on upgrade until an administrator explicitly toggles the setting.
+    'ot_security_enabled' => ($akvOtEnv = env('AKVORADO_FLOW_OT_SECURITY_ENABLED')) === null || $akvOtEnv === ''
+        ? null
+        : filter_var($akvOtEnv, FILTER_VALIDATE_BOOLEAN),
+    'firewall_readiness_enabled' => (bool) env('AKVORADO_FLOW_FIREWALL_READINESS_ENABLED', false),
     // Optional JSON object mapping LibreNMS location names (or "default") to timezone/shift/maintenance schedules.
     'site_schedules' => (string) env('AKVORADO_FLOW_SITE_SCHEDULES', '{}'),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection

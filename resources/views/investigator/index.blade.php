@@ -426,15 +426,16 @@
                                                 $peerNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($peerAddr);
                                                 $peerDev = $deviceForIp($peerAddr);
                                                 $isNewPeer = $peerNorm !== null && isset($newPeers[$peerNorm]);
-                                                $svcName = $fmt::serviceName((string) $flow['protocol'], (string) $flow['port']);
-                                                $protoLabel = strtoupper((string) $flow['protocol']).'/'.$flow['port'];
+                                                $isUnclassified = $fmt::isUnclassifiedFlow((string) $flow['protocol'], (string) $flow['port']);
+                                                $svcName = $isUnclassified ? null : $fmt::serviceName((string) $flow['protocol'], (string) $flow['port']);
+                                                $protoLabel = $isUnclassified ? 'Unclassified' : strtoupper((string) $flow['protocol']).'/'.$flow['port'];
                                             @endphp
                                             <tr>
                                                 <td>
                                                     @if($validIp($peerAddr))
-                                                        <a href="{{ $invUrl(['target' => $peerAddr]) }}"><code>{{ $peerAddr }}</code></a>
+                                                        <a href="{{ $invUrl(['target' => $peerAddr]) }}"><code>{{ $fmt::displayAddress((string) $peerAddr) }}</code></a>
                                                     @else
-                                                        <code>{{ $peerAddr }}</code>
+                                                        <code>{{ $fmt::displayAddress((string) $peerAddr) }}</code>
                                                     @endif
                                                     @include('akvorado-flow::hooks.ip-badge', ['dev' => $peerDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
                                                     @if($isNewPeer)

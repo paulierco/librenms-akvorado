@@ -4,6 +4,16 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
     $queryBuilder = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::class;
+    $hostCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::class;
+    $globalSvc = \LibreNMS\Plugins\AkvoradoFlow\Services\GlobalTrafficService::class;
+    $exporterScope = is_array($summary['exporterScope'] ?? null)
+        ? $summary['exporterScope']
+        : $globalSvc::exporterScopeSummary(
+            (int) ($summary['totalMapped'] ?? 0),
+            (int) ($summary['includedCount'] ?? 0),
+            (int) ($summary['sendingCount'] ?? ($summary['includedCount'] ?? 0)),
+            (bool) ($summary['observedAvailable'] ?? true)
+        );
     $baseParams = ['period' => $period, 'metric' => $metric, 'dimension' => $dimension]
         + (($limitType ?? 'avg') !== 'avg' ? ['limit_type' => $limitType] : [])
         + (!empty($locationId) ? ['location_id' => $locationId] : [])
@@ -42,41 +52,37 @@
         .akv-global-card.akv-global-full { grid-column:span 12; }
         .akv-global-card h4 { margin:0; font-size:14px; font-weight:650; }
         .akv-global-sub { color:var(--akv-g-muted); font-size:11px; margin:3px 0 10px; }
-        .akv-global-row { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(70px,0.85fr) minmax(82px,auto); align-items:center; gap:10px; padding:6px 10px; border-radius:5px; font-size:12px; transition:background-color .12s ease; }
+        .akv-global-row { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(60px,0.75fr) minmax(82px,auto); align-items:center; gap:10px; padding:6px 10px; border-radius:5px; font-size:12px; transition:background-color .12s ease; }
         .akv-global-row:nth-of-type(even) { background:var(--akv-g-stripe); }
         .akv-global-row:hover { background:var(--akv-g-hover); }
         .akv-global-row strong { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
-        .akv-global-label { display:flex; align-items:center; gap:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+        .akv-global-label { display:flex; align-items:center; gap:5px; overflow:hidden; min-width:0; }
+        .akv-global-label .akv-host-cell { width:100%; }
         .akv-global-meter { background:var(--akv-g-meter); border-radius:4px; height:6px; overflow:hidden; min-width:45px; }
         .akv-global-meter > span { display:block; height:100%; background:#3897f0; border-radius:4px; min-width:2px; }
-        .akv-global-badge { display:inline-block; padding:1px 6px; border-radius:4px; background:var(--akv-g-chip-bg); color:var(--akv-g-chip-ink); font-size:10px; font-weight:600; text-decoration:none!important; max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-        .akv-global-ptr { display:inline-block; padding:1px 6px; border-radius:4px; border:1px solid var(--akv-g-border); color:var(--akv-g-muted); font-size:10px; max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-        .akv-global-exclude { display:inline-block; padding:0 5px; border-radius:3px; border:1px solid var(--akv-g-border); color:var(--akv-g-muted); font-size:10px; font-weight:700; text-decoration:none!important; line-height:15px; }
-        .akv-global-exclude:hover { color:#c9302c; border-color:#c9302c; }
         .akv-global-chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:10px; }
         .akv-global-chip { display:inline-block; padding:4px 9px; border-radius:6px; background:var(--akv-g-chip-bg); color:var(--akv-g-chip-ink); font-size:12px; border:1px solid var(--akv-g-border); text-decoration:none!important; }
         .akv-global-pills { display:inline-flex; gap:3px; flex-wrap:wrap; }
-        .akv-global-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
+        .akv-global-table { width:100%; table-layout:fixed; font-size:12px; border-collapse:separate; border-spacing:0; }
         .akv-global-table th { padding:7px 10px; border-bottom:1px solid var(--akv-g-rule); text-align:left; color:var(--akv-g-muted); font-size:11px; }
-        .akv-global-table td { padding:7px 10px; border:0; text-align:left; transition:background-color .12s ease; }
+        .akv-global-table td { padding:7px 10px; border:0; text-align:left; vertical-align:middle; transition:background-color .12s ease; }
+        .akv-global-table td .akv-host-cell { width:100%; }
         .akv-global-table tbody tr:nth-child(even) td { background:var(--akv-g-stripe); }
         .akv-global-table tbody tr:hover td { background:var(--akv-g-hover); }
         .akv-global-table tbody tr td:first-child { border-radius:5px 0 0 5px; }
         .akv-global-table tbody tr td:last-child { border-radius:0 5px 5px 0; }
-        .akv-global-table th:last-child, .akv-global-table td:last-child { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+        .akv-global-table th:last-child, .akv-global-table td:last-child { width:98px; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
         .akv-global-table code { background:transparent; color:var(--akv-g-muted); font-size:11px; padding:0; }
-        .akv-global-ambig { display:inline-block; margin-left:5px; padding:1px 6px; border-radius:4px; background:rgba(217,119,6,.14); border:1px solid rgba(217,119,6,.45); color:#b45309; font-size:10px; font-weight:600; vertical-align:middle; cursor:help; }
         @media (max-width:990px) { .akv-global-card { grid-column:span 12; } }
+        @media (max-width:650px) { .akv-global-row { grid-template-columns:minmax(0,1fr) auto; } .akv-global-meter { display:none; } .akv-global-table { table-layout:auto; min-width:440px; } }
     </style>
 
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Akvorado — Network-wide Top Talkers</strong>
-                @if(($summary['includedCount'] ?? 0) > 0)
-                    <small class="text-muted" style="margin-left:8px">
-                        Scoped to {{ $summary['includedCount'] }}@if(($summary['totalMapped'] ?? 0) > $summary['includedCount']) of {{ $summary['totalMapped'] }}@endif authorized exporter{{ $summary['includedCount'] === 1 ? '' : 's' }}
-                    </small>
+                @if(($summary['totalMapped'] ?? 0) > 0)
+                    <small class="text-muted" style="margin-left:8px">{{ $exporterScope['subtitle'] }}</small>
                 @endif
             </div>
             @if(!empty($summary['generatedAt']))
@@ -213,10 +219,10 @@
                 @if(!empty($summary['partial']))
                     <div class="alert alert-info" style="margin-top:12px">Some sections were unavailable: {{ implode(', ', $summary['partial']) }}.</div>
                 @endif
-                @if(($summary['totalMapped'] ?? 0) > ($summary['includedCount'] ?? 0))
-                    <div class="alert alert-info" style="margin-top:12px">
-                        Showing the top {{ $summary['includedCount'] }} observed exporters out of {{ $summary['totalMapped'] }} mapped authorized devices (Akvorado per-query limit).
-                    </div>
+                @if(!empty($exporterScope['activityUnavailable']))
+                    <div class="alert alert-warning" style="margin-top:12px">{{ $exporterScope['activityNotice'] }}</div>
+                @elseif(!empty($exporterScope['showLimitWarning']) && !empty($exporterScope['limitWarning']))
+                    <div class="alert alert-info" style="margin-top:12px">{{ $exporterScope['limitWarning'] }}</div>
                 @endif
 
                 <div class="akv-global-grid">
@@ -229,15 +235,14 @@
                             @php
                                 $canon = \LibreNMS\Plugins\AkvoradoFlow\Services\ExporterResolver::canonicalIp((string) ($row['label'] ?? ''));
                                 $devMeta = $canon !== null ? ($exporterMap[$canon] ?? null) : null;
+                                $expTabUrl = $devMeta !== null ? route('device.akvorado', ['device' => $devMeta['device_id'], 'period' => $period] + $focus) : null;
+                                $expHost = $devMeta !== null
+                                    ? $hostCell::describe((string) $devMeta['ip'], (string) $devMeta['hostname'], $expTabUrl)
+                                    : $hostCell::describe((string) ($row['label'] ?? ''), null, null, null, null, null, !empty($row['isOther']));
                             @endphp
                             <div class="akv-global-row">
-                                <span class="akv-global-label" title="{{ $row['label'] }}">
-                                    @if($devMeta !== null)
-                                        <a href="{{ route('device.akvorado', ['device' => $devMeta['device_id'], 'period' => $period] + $focus) }}">{{ $devMeta['hostname'] }}</a>
-                                        <code style="font-size:10px">{{ $devMeta['ip'] }}</code>
-                                    @else
-                                        {{ $row['label'] }}
-                                    @endif
+                                <span class="akv-global-label">
+                                    @include('akvorado-flow::partials.host-cell', ['host' => $expHost])
                                 </span>
                                 <div class="akv-global-meter"><span style="width:{{ min(100, 100 * ((float) $row['value']) / $maxExp) }}%"></span></div>
                                 <strong>{{ $fmt::bitrate((float) $row['value']) }}</strong>
@@ -250,31 +255,48 @@
                     {{-- Top by Dimension --}}
                     <div class="akv-global-card">
                         <h4>Top by {{ $dimensionOptions[$dimension] ?? $dimension }}</h4>
-                        <div class="akv-global-sub">Click a value to filter · click <strong>−</strong> to exclude noisy hosts or ports</div>
-                        @php $maxRank = max(1.0, (float) ($summary['rankings'][0]['value'] ?? 1)); @endphp
+                        <div class="akv-global-sub">Click a value to filter · hover or focus a row to exclude</div>
+                        @php
+                            $maxRank = max(1.0, (float) ($summary['rankings'][0]['value'] ?? 1));
+                            $isIpDim = in_array($dimension, ['SrcAddr', 'DstAddr'], true);
+                        @endphp
                         @forelse($summary['rankings'] as $row)
                             @php
-                                $rankFilter = $queryBuilder::rankingFilter($dimension, (string) $row['label']);
-                                $rankDev = in_array($dimension, ['SrcAddr', 'DstAddr'], true) ? $deviceForIp($row['label']) : null;
+                                $rawLabel = (string) ($row['label'] ?? '');
+                                $rankFilter = $queryBuilder::rankingFilter($dimension, $rawLabel);
+                                $rankDev = $isIpDim ? $deviceForIp($rawLabel) : null;
                                 $excludeChange = null;
-                                if (in_array($dimension, ['SrcAddr', 'DstAddr'], true) && $validIp($row['label'])) {
-                                    $excludeChange = ['exclude_host' => $row['label']];
-                                } elseif ($dimension === 'DstPort' && ($rankPort = $fmt::normalizePort($row['label'])) !== null) {
+                                if ($isIpDim && $validIp($rawLabel)) {
+                                    $excludeChange = ['exclude_host' => $rawLabel];
+                                } elseif ($dimension === 'DstPort' && ($rankPort = $fmt::normalizePort($rawLabel)) !== null) {
                                     $excludeChange = ['exclude_port' => $rankPort];
-                                } elseif ($row['label'] === '::') {
+                                } elseif ($rawLabel === '::') {
                                     $excludeChange = ['hide_non_ip' => '1'];
                                 }
+                                $displayRankLabel = $fmt::displayAddress($rawLabel);
                             @endphp
                             <div class="akv-global-row">
-                                <span class="akv-global-label" title="{{ $row['label'] }}">
-                                    @if($rankFilter !== [])
-                                        <a href="{{ $globalUrl($rankFilter) }}">{{ $row['label'] }}</a>
+                                <span class="akv-global-label" title="{{ $rawLabel === '::' ? 'Non-IP (::)' : $rawLabel }}">
+                                    @if($isIpDim)
+                                        @php
+                                            $rankHost = $hostCell::fromEnrichment(
+                                                $rawLabel,
+                                                $rankDev,
+                                                $rankFilter !== [] ? $globalUrl($rankFilter) : null,
+                                                $excludeChange !== null ? $globalUrl($excludeChange) : null,
+                                                !empty($row['isOther'])
+                                            );
+                                        @endphp
+                                        @include('akvorado-flow::partials.host-cell', ['host' => $rankHost, 'otherSuffix' => '(remainder)'])
                                     @else
-                                        {{ $row['label'] }}{{ !empty($row['isOther']) ? ' (remainder)' : '' }}
-                                    @endif
-                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $rankDev, 'deviceClass' => 'akv-global-badge', 'ptrClass' => 'akv-global-ptr', 'ambigClass' => 'akv-global-ambig'])
-                                    @if($excludeChange !== null)
-                                        <a class="akv-global-exclude" href="{{ $globalUrl($excludeChange) }}" title="Exclude {{ $row['label'] }}">−</a>
+                                        @if($rankFilter !== [])
+                                            <a style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" href="{{ $globalUrl($rankFilter) }}">{{ $displayRankLabel }}</a>
+                                        @else
+                                            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ $displayRankLabel }}{{ !empty($row['isOther']) ? ' (remainder)' : '' }}</span>
+                                        @endif
+                                        @if($excludeChange !== null)
+                                            <a class="akv-global-exclude" href="{{ $globalUrl($excludeChange) }}" title="Exclude {{ $displayRankLabel }}" aria-label="Exclude {{ $displayRankLabel }}">−</a>
+                                        @endif
                                     @endif
                                 </span>
                                 <div class="akv-global-meter"><span style="width:{{ min(100, 100 * ((float) $row['value']) / $maxRank) }}%"></span></div>
@@ -318,7 +340,7 @@
                                     @if($isPortNum)
                                         <a href="{{ $globalUrl(['dst_port' => $portStr]) }}">{{ $portStr }}</a>
                                         @if($svc)<small class="text-muted">({{ $svc }})</small>@endif
-                                        <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_port' => $portStr]) }}" title="Exclude port {{ $portStr }}">−</a>
+                                        <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_port' => $portStr]) }}" title="Exclude port {{ $portStr }}" aria-label="Exclude port {{ $portStr }}">−</a>
                                     @else
                                         {{ $portStr }}
                                     @endif
@@ -342,33 +364,26 @@
                                     <tbody>
                                         @foreach($summary['conversations'] as $flow)
                                             @php
-                                                $srcDev = $deviceForIp($flow['source']);
-                                                $dstDev = $deviceForIp($flow['destination']);
+                                                $srcIp = (string) ($flow['source'] ?? '');
+                                                $dstIp = (string) ($flow['destination'] ?? '');
+                                                $srcDev = $deviceForIp($srcIp);
+                                                $dstDev = $deviceForIp($dstIp);
+                                                $srcHost = $hostCell::fromEnrichment(
+                                                    $srcIp,
+                                                    $srcDev,
+                                                    $validIp($srcIp) ? $globalUrl(['src' => $srcIp]) : null,
+                                                    $validIp($srcIp) ? $globalUrl(['exclude_host' => $srcIp]) : ($srcIp === '::' ? $globalUrl(['hide_non_ip' => '1']) : null)
+                                                );
+                                                $dstHost = $hostCell::fromEnrichment(
+                                                    $dstIp,
+                                                    $dstDev,
+                                                    $validIp($dstIp) ? $globalUrl(['dst' => $dstIp]) : null,
+                                                    $validIp($dstIp) ? $globalUrl(['exclude_host' => $dstIp]) : null
+                                                );
                                             @endphp
                                             <tr>
-                                                <td>
-                                                    @if($validIp($flow['source']))
-                                                        <a href="{{ $globalUrl(['src' => $flow['source']]) }}">{{ $flow['source'] }}</a>
-                                                        <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_host' => $flow['source']]) }}" title="Exclude {{ $flow['source'] }}">−</a>
-                                                    @elseif(strcasecmp($flow['source'], 'Other') === 0)
-                                                        <span class="text-muted">Other</span>
-                                                    @else
-                                                        <code>{{ $flow['source'] }}</code>
-                                                        @if($flow['source'] === '::')<a class="akv-global-exclude" href="{{ $globalUrl(['hide_non_ip' => '1']) }}" title="Hide non-IP (::)">−</a>@endif
-                                                    @endif
-                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'deviceClass' => 'akv-global-badge', 'ptrClass' => 'akv-global-ptr', 'ambigClass' => 'akv-global-ambig'])
-                                                </td>
-                                                <td>
-                                                    @if($validIp($flow['destination']))
-                                                        <a href="{{ $globalUrl(['dst' => $flow['destination']]) }}">{{ $flow['destination'] }}</a>
-                                                        <a class="akv-global-exclude" href="{{ $globalUrl(['exclude_host' => $flow['destination']]) }}" title="Exclude {{ $flow['destination'] }}">−</a>
-                                                    @elseif(strcasecmp($flow['destination'], 'Other') === 0)
-                                                        <span class="text-muted">Other</span>
-                                                    @else
-                                                        <code>{{ $flow['destination'] }}</code>
-                                                    @endif
-                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'deviceClass' => 'akv-global-badge', 'ptrClass' => 'akv-global-ptr', 'ambigClass' => 'akv-global-ambig'])
-                                                </td>
+                                                <td>@include('akvorado-flow::partials.host-cell', ['host' => $srcHost])</td>
+                                                <td>@include('akvorado-flow::partials.host-cell', ['host' => $dstHost])</td>
                                                 <td>{{ $fmt::bitrate((float) $flow['bps']) }}</td>
                                             </tr>
                                         @endforeach

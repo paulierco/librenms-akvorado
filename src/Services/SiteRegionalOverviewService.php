@@ -181,6 +181,166 @@ final class SiteRegionalOverviewService
     }
 
     /**
+     * Hide LibreNMS site/group rows where EVERY mapped device is "not configured" by default.
+     * Groups containing any active, silent, unknown, idle, or down exporter are never hidden,
+     * and explicit scope filters still show matching all-unconfigured groups.
+     *
+     * @param list<array<string,mixed>> $groups
+     * @return array{groups:list<array<string,mixed>>,hiddenCount:int,hiddenDevices:int,unconfiguredGroupCount:int,showingUnconfigured:bool}
+     */
+    public static function filterVisibleGroups(array $groups, bool $showUnconfigured = false, bool $hasExplicitFilter = false): array
+    {
+        $isAllUnconfigured = static function (array $group): bool {
+            return (int) ($group['expected'] ?? 0) === 0
+                && (int) ($group['unknown'] ?? 0) === 0
+                && (int) ($group['active'] ?? 0) === 0
+                && (int) ($group['silent'] ?? 0) === 0
+                && (int) ($group['unconfigured'] ?? 0) > 0;
+        };
+
+        $unconfiguredGroups = 0;
+        $unconfiguredDevices = 0;
+        $visible = [];
+
+        foreach ($groups as $group) {
+            if ($isAllUnconfigured($group)) {
+                $unconfiguredGroups++;
+                $unconfiguredDevices += (int) ($group['unconfigured'] ?? $group['mapped'] ?? 0);
+                if ($showUnconfigured || $hasExplicitFilter) {
+                    $visible[] = $group;
+                }
+            } else {
+                $visible[] = $group;
+            }
+        }
+
+        $hidden = ($showUnconfigured || $hasExplicitFilter) ? 0 : $unconfiguredGroups;
+        $hiddenDevs = ($showUnconfigured || $hasExplicitFilter) ? 0 : $unconfiguredDevices;
+
+        return [
+            'groups' => $visible,
+            'hiddenCount' => $hidden,
+            'hiddenDevices' => $hiddenDevs,
+            'unconfiguredGroupCount' => $unconfiguredGroups,
+            'showingUnconfigured' => $showUnconfigured && ! $hasExplicitFilter && $unconfiguredGroups > 0,
+        ];
+    }
+
+    /**
+     * Build the Site Overview exporter card summary line with explicit non-zero status counts:
+     * "N sending (M degraded) · N no flows · N unverified" (omitting zero values).
+     * Shows the green "All expected exporters sending" status ONLY when every expected exporter is healthy.
+     *
+     * @param array<string,mixed> $overview
+     * @return array{allHealthy:bool,hasAttentionLink:bool,text:string,tone:string,parts:list<string>}
+     */
+    public static function exporterCardSummary(array $overview): array
+    {
+        $expected = (int) ($overview['expectedExporters'] ?? $overview['totalMapped'] ?? 0);
+        $active = (int) ($overview['activeExporters'] ?? 0);
+        $healthy = (int) ($overview['healthyExporters'] ?? 0);
+        $delayed = (int) ($overview['delayedExporters'] ?? 0);
+        $silent = (int) ($overview['silentExporters'] ?? 0);
+        $unknown = (int) ($overview['unknownExporters'] ?? 0);
+        $down = (int) ($overview['downExporters'] ?? 0);
+        $idle = (int) ($overview['idleExporters'] ?? 0);
+        $notCfg = (int) ($overview['notConfiguredExporters'] ?? 0);
+        $attention = (int) ($overview['attentionExporters'] ?? ($silent + $delayed + $unknown));
+        $knownAvail = (bool) ($overview['knownAvailable'] ?? true);
+        $collectorReachable = (bool) ($overview['collectorReachable'] ?? true);
+
+        $parts = [];
+        if ($active > 0) {
+            $parts[] = $delayed > 0
+                ? $active.' sending ('.$delayed.' degraded)'
+                : $active.' sending';
+        } elseif ($delayed > 0) {
+            $parts[] = $delayed.' degraded';
+        }
+        if ($silent > 0) {
+            $parts[] = $silent.' no flows';
+        }
+        if ($unknown > 0) {
+            $parts[] = $unknown.' unverified';
+        }
+
+        $allHealthy = $expected > 0
+            && $healthy === $expected
+            && $delayed === 0
+            && $silent === 0
+            && $unknown === 0
+            && $attention === 0
+            && $knownAvail
+            && $collectorReachable;
+
+        if ($allHealthy) {
+            return [
+                'allHealthy' => true,
+                'hasAttentionLink' => false,
+                'text' => 'All expected exporters sending',
+                'tone' => 'ok',
+                'parts' => $parts,
+            ];
+        }
+
+        if ($attention > 0) {
+            return [
+                'allHealthy' => false,
+                'hasAttentionLink' => true,
+                'text' => $parts !== [] ? implode(' · ', $parts) : $attention.' unverified',
+                'tone' => 'warn',
+                'parts' => $parts,
+            ];
+        }
+
+        if (! $collectorReachable || ! $knownAvail) {
+            return [
+                'allHealthy' => false,
+                'hasAttentionLink' => false,
+                'text' => $parts !== [] ? implode(' · ', $parts) : 'Exporter status could not be verified',
+                'tone' => 'warn',
+                'parts' => $parts,
+            ];
+        }
+
+        if ($expected > 0) {
+            $extra = $parts;
+            if ($down > 0) {
+                $extra[] = $down.' down';
+            }
+            if ($idle > 0) {
+                $extra[] = $idle.' idle';
+            }
+
+            return [
+                'allHealthy' => false,
+                'hasAttentionLink' => false,
+                'text' => $extra !== [] ? implode(' · ', $extra) : 'None sending',
+                'tone' => 'muted',
+                'parts' => $parts,
+            ];
+        }
+
+        if ($notCfg > 0) {
+            return [
+                'allHealthy' => false,
+                'hasAttentionLink' => false,
+                'text' => $notCfg.' not configured',
+                'tone' => 'muted',
+                'parts' => [],
+            ];
+        }
+
+        return [
+            'allHealthy' => false,
+            'hasAttentionLink' => false,
+            'text' => 'No mapped exporters in scope',
+            'tone' => 'muted',
+            'parts' => [],
+        ];
+    }
+
+    /**
      * Build the Site & Regional Overview data for the viewer's authorized devices.
      *
      * @return array<string,mixed>
@@ -445,7 +605,7 @@ final class SiteRegionalOverviewService
         $attentionCount = $silentCount + $delayedCount + $unknownCount;
         $expectedExporters = $activeCount + $silentCount + $idleCount + $downCount;
 
-        return [
+        $result = [
             'groupBy' => $groupBy,
             'groupByOptions' => $groupByOptions,
             'isAkvoradoDim' => $isAkvoradoDim,
@@ -475,5 +635,8 @@ final class SiteRegionalOverviewService
             'observedAvailable' => $collectorReachable,
             'generatedAt' => gmdate('Y-m-d H:i').' UTC',
         ];
+        $result['exporterCard'] = self::exporterCardSummary($result);
+
+        return $result;
     }
 }

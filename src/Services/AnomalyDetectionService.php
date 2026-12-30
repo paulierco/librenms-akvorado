@@ -24,6 +24,7 @@ final class AnomalyDetectionService
     public const DEFAULT_Z_THRESHOLD = 3.5;
     public const DEFAULT_MIN_BPS = 1_000_000.0; // 1 Mbps noise floor
     public const DEFAULT_MIN_PPS = 100.0;       // 100 pps noise floor
+    public const EPHEMERAL_PORT_MIN = 32768;    // Ephemeral / dynamic destination port cutoff
     public const BUSINESS_HOUR_START = 8;       // 08:00 default
     public const BUSINESS_HOUR_END = 18;        // 18:00 default
     public const DEFAULT_RESOLUTION = '1h';
@@ -671,6 +672,176 @@ final class AnomalyDetectionService
     }
 
     /**
+     * Return true when a destination port is an unnamed ephemeral port (>= 32768) that
+     * is neither an industrial OT port (OtSecurityService::OT_PORTS) nor a recognized
+     * service in FlowFormatter::serviceName().
+     */
+    public static function isEphemeralPort(string $protocol, string $port): bool
+    {
+        $norm = FlowFormatter::normalizePort($port);
+        if ($norm === null || ! ctype_digit($norm)) {
+            return false;
+        }
+        $portNum = (int) $norm;
+        if ($portNum < self::EPHEMERAL_PORT_MIN) {
+            return false;
+        }
+        if (! class_exists(OtSecurityService::class) && is_file(__DIR__.'/OtSecurityService.php')) {
+            require_once __DIR__.'/OtSecurityService.php';
+        }
+        if (isset(OtSecurityService::OT_PORTS[$portNum])) {
+            return false;
+        }
+        if (FlowFormatter::serviceName($protocol, (string) $portNum) !== null) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Detect unexpected destination ports absent from the learning baseline, filtering out
+     * unnamed ephemeral ports (>= 32768) BEFORE applying the row cap so real services are
+     * never crowded out.
+     *
+     * @param list<array{key:string,label:string,bps:float,extra?:array<string,mixed>}> $current
+     * @param list<array{key:string,label:string,bps:float}> $baseline
+     * @return array{
+     *     ports:list<array{key:string,label:string,bps:float,extra?:array<string,mixed>}>,
+     *     hiddenHighPortCount:int,
+     *     totalHighPortCount:int,
+     *     showHighPorts:bool
+     * }
+     */
+    public static function filterUnexpectedPorts(
+        array $current,
+        array $baseline,
+        float $minBps = 500_000.0,
+        int $limit = 10,
+        bool $showHighPorts = false
+    ): array {
+        $allNovel = self::detectNovelItems($current, $baseline, $minBps, max(count($current), $limit, 1));
+        $visible = [];
+        $highCount = 0;
+
+        foreach ($allNovel as $row) {
+            $proto = (string) ($row['extra']['proto'] ?? '');
+            $port = (string) ($row['extra']['port'] ?? '');
+            if (($proto === '' || $port === '') && str_contains((string) ($row['label'] ?? ''), '/')) {
+                [$lblProto, $lblPort] = explode('/', (string) $row['label'], 2);
+                if ($proto === '') {
+                    $proto = $lblProto;
+                }
+                if ($port === '') {
+                    $port = $lblPort;
+                }
+            }
+            if (self::isEphemeralPort($proto, $port)) {
+                $highCount++;
+                if ($showHighPorts) {
+                    $visible[] = $row;
+                }
+            } else {
+                $visible[] = $row;
+            }
+        }
+
+        return [
+            'ports' => array_slice($visible, 0, max(1, $limit)),
+            'hiddenHighPortCount' => $showHighPorts ? 0 : $highCount,
+            'totalHighPortCount' => $highCount,
+            'showHighPorts' => $showHighPorts,
+        ];
+    }
+
+    /**
+     * Compute SVG chart geometry for Expected Baseline vs. Observed Traffic.
+     * Scales the Y axis strictly to observed and expected values (never P95) so a single
+     * extreme historical P95 spike cannot flatten the observed curve; P95 values above the
+     * chart top are clipped to the top plot boundary and flagged for marker/tooltip rendering.
+     *
+     * @param list<array<string,mixed>> $series
+     * @return array{
+     *     width:int,height:int,padL:int,padR:int,padT:int,padB:int,plotW:int,plotH:int,
+     *     maxY:float,expPoints:string,obsPoints:string,p95Points:string,
+     *     clippedP95Count:int,
+     *     points:list<array{i:int,x:float,yExp:float,yObs:float,yP95:float,p95:float,p95Clipped:bool,pt:array<string,mixed>}>
+     * }
+     */
+    public static function chartGeometry(
+        array $series,
+        int $width = 1200,
+        int $height = 240,
+        int $padL = 74,
+        int $padR = 18,
+        int $padT = 22,
+        int $padB = 34
+    ): array {
+        $plotW = $width - $padL - $padR;
+        $plotH = $height - $padT - $padB;
+        $maxY = 1.0;
+        foreach ($series as $pt) {
+            $maxY = max($maxY, max(0.0, (float) ($pt['observed'] ?? 0.0)), max(0.0, (float) ($pt['expected'] ?? 0.0)));
+        }
+        $maxY *= 1.12;
+
+        $n = count($series);
+        $expPts = [];
+        $obsPts = [];
+        $p95Pts = [];
+        $points = [];
+        $clippedCount = 0;
+
+        foreach (array_values($series) as $i => $pt) {
+            $x = round($padL + ($plotW * $i / max(1, $n - 1)), 1);
+            $obs = max(0.0, (float) ($pt['observed'] ?? 0.0));
+            $exp = max(0.0, (float) ($pt['expected'] ?? 0.0));
+            $p95 = max(0.0, (float) ($pt['p95'] ?? 0.0));
+
+            $yExp = round($padT + $plotH * (1.0 - $exp / $maxY), 1);
+            $yObs = round($padT + $plotH * (1.0 - $obs / $maxY), 1);
+            $p95Clipped = $p95 > $maxY;
+            if ($p95Clipped) {
+                $clippedCount++;
+                $yP95 = (float) $padT;
+            } else {
+                $yP95 = round($padT + $plotH * (1.0 - $p95 / $maxY), 1);
+            }
+
+            $expPts[] = $x.','.$yExp;
+            $obsPts[] = $x.','.$yObs;
+            $p95Pts[] = $x.','.$yP95;
+            $points[] = [
+                'i' => $i,
+                'x' => $x,
+                'yExp' => $yExp,
+                'yObs' => $yObs,
+                'yP95' => $yP95,
+                'p95' => $p95,
+                'p95Clipped' => $p95Clipped,
+                'pt' => $pt,
+            ];
+        }
+
+        return [
+            'width' => $width,
+            'height' => $height,
+            'padL' => $padL,
+            'padR' => $padR,
+            'padT' => $padT,
+            'padB' => $padB,
+            'plotW' => $plotW,
+            'plotH' => $plotH,
+            'maxY' => $maxY,
+            'expPoints' => implode(' ', $expPts),
+            'obsPoints' => implode(' ', $obsPts),
+            'p95Points' => implode(' ', $p95Pts),
+            'clippedP95Count' => $clippedCount,
+            'points' => $points,
+        ];
+    }
+
+    /**
      * Classify conversation novelty with four explicit analytical statuses so conversations
      * that existed historically outside the top-N ranking are never falsely flagged as new.
      *
@@ -793,7 +964,8 @@ final class AnomalyDetectionService
         float $zThreshold = self::DEFAULT_Z_THRESHOLD,
         string $resolution = self::DEFAULT_RESOLUTION,
         ?int $referenceEnd = null,
-        bool $forceRefresh = false
+        bool $forceRefresh = false,
+        bool $showHighPorts = false
     ): array {
         $retentionDays = max(1, min(365, (int) config('akvorado-flow.retention_days', 8)));
         $learningDays = in_array($learningDays, [3, 5, 7, 14, 28, 56, 84], true) ? $learningDays : self::DEFAULT_LEARNING_DAYS;
@@ -1071,14 +1243,16 @@ final class AnomalyDetectionService
             ],
             FlowFormatter::portAnalytics($rows, $lim)
         );
-        $newPorts = (($raw['port_obs'] ?? null) !== null && ($raw['port_base'] ?? null) !== null)
-            ? self::detectNovelItems(
+        $portFilter = (($raw['port_obs'] ?? null) !== null && ($raw['port_base'] ?? null) !== null)
+            ? self::filterUnexpectedPorts(
                 $mapPorts(FlowFormatter::protocolPorts($raw['port_obs'], $obsLimit), $obsLimit),
                 $mapPorts(FlowFormatter::protocolPorts($raw['port_base'], $baseLimit), $baseLimit),
                 $minBps * 0.1,
-                10
+                10,
+                $showHighPorts
             )
-            : [];
+            : ['ports' => [], 'hiddenHighPortCount' => 0, 'totalHighPortCount' => 0, 'showHighPorts' => $showHighPorts];
+        $newPorts = $portFilter['ports'];
 
         // Verified novel conversations: run bounded targeted historical queries for candidates
         // missing from the historical ranking so long-standing low-rank flows (e.g. PLC->SCADA)
@@ -1335,6 +1509,9 @@ final class AnomalyDetectionService
             'outsideRankingConversations' => $outsideRankingConversations,
             'unverifiedConversations' => $unverifiedConversations,
             'newPorts' => $newPorts,
+            'hiddenHighPortCount' => $portFilter['hiddenHighPortCount'],
+            'totalHighPortCount' => $portFilter['totalHighPortCount'],
+            'showHighPorts' => $portFilter['showHighPorts'],
             'newCountries' => $newCountries,
             'newAsns' => $newAsns,
             'hasDstCountry' => $hasDstCountry,

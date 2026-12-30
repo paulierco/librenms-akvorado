@@ -61,6 +61,9 @@ final class InvestigationView
             if (isset($input['resolution']) && is_string($input['resolution']) && in_array($input['resolution'], ['5m', '15m', '1h', '1d'], true)) {
                 $params['resolution'] = $input['resolution'];
             }
+            if (in_array((string) ($input['show_high_ports'] ?? ''), ['1', 'true', 'yes'], true)) {
+                $params['show_high_ports'] = '1';
+            }
         }
         if (in_array($section, self::TRAFFIC_SECTIONS, true)) {
             $params += [
@@ -76,6 +79,9 @@ final class InvestigationView
             }
             if (isset($params['port']) && ($input['lag_members'] ?? null) === '1') {
                 $params['lag_members'] = '1';
+            }
+            if (($input['who_by'] ?? null) === 'destination') {
+                $params['who_by'] = 'destination';
             }
             if ($section === 'sankey') {
                 $params['sankey_view'] = FlowQuery::sankeyMode(is_string($input['sankey_view'] ?? null) ? $input['sankey_view'] : 'ports');

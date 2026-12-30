@@ -255,6 +255,33 @@
         </div>
 
         <div class="panel panel-default">
+            <div class="panel-heading"><strong>Experimental Pages (opt-in)</strong></div>
+            <div class="panel-body">
+                <p class="help-block" style="margin-top:0">Both pages are off by default. When disabled, they are hidden from menus and navigation and their page, CSV, and API routes return HTTP 404. On upgrade, OT Security stays enabled automatically if <code>ot_zones</code> was previously configured until you explicitly save this setting.</p>
+                <div class="row">
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[ot_security_enabled]" value="0">
+                                <input type="checkbox" id="akv-set-ot-enabled" name="settings[ot_security_enabled]" value="1" @checked($checked('ot_security_enabled', false))>
+                                Enable OT Security page &amp; API <small class="text-muted"><code>AKVORADO_FLOW_OT_SECURITY_ENABLED</code></small>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <div class="checkbox">
+                            <label>
+                                <input type="hidden" name="settings[firewall_readiness_enabled]" value="0">
+                                <input type="checkbox" id="akv-set-fw-enabled" name="settings[firewall_readiness_enabled]" value="1" @checked($checked('firewall_readiness_enabled', false))>
+                                Enable Firewall Readiness page &amp; CSV export <small class="text-muted"><code>AKVORADO_FLOW_FIREWALL_READINESS_ENABLED</code></small>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel panel-default">
             <div class="panel-heading"><strong>OT Security Zones &amp; Approved Communication Matrix</strong></div>
             <div class="panel-body">
                 <div class="form-group">

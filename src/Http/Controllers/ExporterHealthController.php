@@ -38,24 +38,19 @@ final class ExporterHealthController
         $statusFilter = is_string($request->query('status')) && in_array($request->query('status'), $allowedFilters, true)
             ? $request->query('status')
             : 'all';
+        $showUnconfigured = in_array((string) $request->query('show_unconfigured', ''), ['1', 'true', 'yes'], true);
 
         $health = $service->evaluate($request->user(), $locationId, $groupId, $os, $role);
-
-        $filteredRows = array_values(array_filter($health['rows'], static function (array $row) use ($statusFilter): bool {
-            if ($statusFilter === 'all') {
-                return true;
-            }
-            if ($statusFilter === 'attention') {
-                return in_array($row['status'], ['no_flows', 'delayed', 'unknown'], true);
-            }
-
-            return $row['status'] === $statusFilter;
-        }));
+        $visible = ExporterHealthService::filterVisibleRows($health['rows'], $statusFilter, $showUnconfigured);
 
         return view('akvorado-flow::health.index', [
             'health' => $health,
-            'rows' => $filteredRows,
+            'rows' => $visible['rows'],
             'statusFilter' => $statusFilter,
+            'showUnconfigured' => $showUnconfigured,
+            'hiddenUnconfiguredCount' => $visible['hiddenCount'],
+            'unconfiguredCount' => $visible['unconfiguredCount'],
+            'showingUnconfigured' => $visible['showingUnconfigured'],
             'locationId' => $locationId,
             'groupId' => $groupId,
             'os' => $os,

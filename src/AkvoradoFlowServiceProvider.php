@@ -90,10 +90,14 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
                 $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoGlobalMenu::class);
                 $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInvestigatorMenu::class);
                 $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoDependenciesMenu::class);
-                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoFirewallMenu::class);
+                if (PluginSettings::isFirewallReadinessEnabled()) {
+                    $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoFirewallMenu::class);
+                }
                 $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoPathMenu::class);
                 $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoHealthMenu::class);
-                $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoOtSecurityMenu::class);
+                if (PluginSettings::isOtSecurityEnabled()) {
+                    $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoOtSecurityMenu::class);
+                }
                 $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoInventoryMenu::class);
                 $plugins->publishHook(self::NAME, MenuEntryHook::class, AkvoradoSettingsMenu::class);
             }

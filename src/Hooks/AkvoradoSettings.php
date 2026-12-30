@@ -39,6 +39,8 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
 
         // Never expose secret bearer tokens into HTML input values.
         unset($effective['bearer_token']);
+        $effective['ot_security_enabled'] = PluginSettings::isOtSecurityEnabled($effective);
+        $effective['firewall_readiness_enabled'] = PluginSettings::isFirewallReadinessEnabled($effective);
 
         return [
             'settings' => $settings,

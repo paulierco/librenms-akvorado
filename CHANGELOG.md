@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.35.0
+
+> **Breaking / upgrade note — Experimental pages are now off by default:** **OT Security** and **Firewall Readiness** are now opt-in and disabled by default on new installations. When disabled, they are hidden from every menu, sub-navigation bar, and device-tab link, and their page, CSV export, and API endpoints return HTTP `404`.
+> - **How to turn them on:** Open **Overview → Plugins → Akvorado — Settings** and enable **Enable OT Security page & API** and/or **Enable Firewall Readiness page & CSV export**, or set `AKVORADO_FLOW_OT_SECURITY_ENABLED=true` and `AKVORADO_FLOW_FIREWALL_READINESS_ENABLED=true` in LibreNMS `.env`.
+> - **Upgrading with existing OT zones:** If `ot_zones` is already configured and `ot_security_enabled` has never been saved, **OT Security** stays enabled automatically until you explicitly toggle and save the setting.
+
+- **Hide "Not configured" Devices by Default (`ExporterHealthService`, `SiteRegionalOverviewService`, `ExporterInventory`):**
+  - Hid `not_configured` rows on **Exporter Health** and **Exporters**, and all-unconfigured sites/groups on **Site Overview**, replacing them with a single compact toggle line (for example, `83 not configured · Show` / `Hide`, backed by `?show_unconfigured=1`).
+  - Explicit filters or searches matching unconfigured devices (`status=not_configured`, search `q`, or scoped site filters) still show them; exporters with status `unknown`, `no_flows`, `delayed`, `idle`, or `device_down` are never hidden.
+- **Clearer Site Overview Exporter Card (`SiteRegionalOverviewService`, `overview/index.blade.php`):**
+  - Kept v0.34.6's `ExporterHealthService`-backed counts and `status=attention` link, updating the card summary to concise non-zero counts (`N sending (M degraded) · N no flows · N unverified`) and showing the green **All expected exporters sending** banner only when every expected exporter is healthy.
+- **Useful Sending Exporter Count on Network-Wide Top Talkers (`GlobalTrafficService`, `global/index.blade.php`):**
+  - Replaced `"Scoped to 50 of N authorized exporters"` and `"Showing the top 50 observed exporters out of N mapped authorized devices"` with the count of exporters actively sending flows, showing the per-query limit warning only when more than 50 exporters are sending and explicitly stating when exporter activity could not be measured.
+- **Anomalies — Ignore Ephemeral Ports by Default & Readable Chart (`AnomalyDetectionService`, `anomalies.blade.php`):**
+  - Excluded unnamed ephemeral destination ports (`>= 32768`, keeping `OtSecurityService::OT_PORTS` and named services from `FlowFormatter::serviceName()`) from **Unexpected Destination Ports** and `totalSignals` before the 10-row cap, with a `N high ports hidden · Show` (`?show_high_ports=1`) toggle.
+  - Scaled the **Expected Baseline vs. Observed Traffic** SVG chart strictly to observed and expected values (`AnomalyDetectionService::chartGeometry()`), clipping extreme P95 spikes to the top plot boundary with a visible marker and real P95 value in its tooltip, and expanded the chart to full card width without changing anomaly detection thresholds.
+- **Plain Wording & Shared Two-Line Host Cell (`HostCell`, `partials/host-cell.blade.php`, `FlowFormatter`, `FlowQuery`):**
+  - Replaced repeated `"completed buckets only"` KPI subtitles with a single tooltip; displayed `::` as `Non-IP` and protocol `0`/`HOPOPT` + port `0` as `Unclassified` without altering filter parameters or links; fixed dimension chart headings (e.g. `"Top source IPs over time"`) and replaced `"L3BPS"` with `"L3 bitrate"`.
+  - Standardized host rendering with one shared `partials/host-cell.blade.php` partial (LibreNMS display name on line 1 truncated with full-name tooltip, IP on line 2, or IP only when unnamed) across **Top Talkers** (device and network-wide), **Conversations**, **Exporter Health**, and **Exporters** (fixing **Exporters** to show LibreNMS display names instead of raw IP hostnames).
+  - Updated exclude (`−`) buttons to reveal cleanly on row hover and keyboard focus (always visible on touch devices) with accessible `aria-label`s, zero layout shift, and clean single-line alignment in network-wide **Top Conversations**.
+- **Device Tab Top Talkers — "Who talks to whom" (`FlowFormatter::whoTalksToWhom()`, `panel.blade.php`, `chart-script.blade.php`):**
+  - Replaced the side-by-side **Most active peers** lists and `⇄` divider with one grouped **Who talks to whom** table built directly from `$panel['conversations']` (no extra Akvorado query), showing up to 8 real groups plus `"Other"` last, up to 5 real peers plus `"Other"` last per group, `+N more` links to **Conversations** for hidden peers and hidden groups, exact `in`/`out` switch ports (`—` if unknown, never guessed), per-pair services on peer rows, and a keyboard-accessible URL-synced **By source / By destination** switch that stays preserved across host clicks, `+N more` links, and filter/port form submissions without page reload.
+  - Preserved `topSources` and `topDestinations` in the REST API and spike report and removed unused `.akv-peers-*` CSS.
+
 ## v0.34.7
 
 - **Targeted Per-IP Switch Port Resolution for Lower-Volume Talkers (`FlowQuery`, `FlowFormatter`, `TrafficService`):**

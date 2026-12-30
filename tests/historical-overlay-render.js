@@ -386,3 +386,81 @@ assert.equal(mirrorBtn.textContent, 'Mirrored In/Out ✓');
 assert(v11Texts.some(t=>t.includes('P95 In 2.5 kfps')) && v11Texts.some(t=>t.includes('P95 Out 1.2 kfps')),
     'mirrored mode draws P95 In above and P95 Out below zero axis');
 console.log('PASS v0.11.0 features: fps formatting, P95 reference lines, Mirror In/Out toggle, and talker timeline');
+
+// v0.35.0 PR #19 fix #4: setWhoBy() keeps who_by synced on filter links, +N more links, sync-section links,
+// and filter/port-selector hidden inputs, and removes who_by cleanly when "By source" is selected.
+const whoFilterLink={href:'https://nms.test/device/5/akvorado?period=60&section=talkers&src=198.51.100.1'};
+const whoMoreLink={href:'https://nms.test/device/5/akvorado?period=60&section=flows&src=198.51.100.1'};
+const whoGroupMoreLink={href:'https://nms.test/device/5/akvorado?period=60&section=flows'};
+const whoSyncLink={href:'https://nms.test/device/5/akvorado?period=360&section=talkers'};
+const whoFormInput={name:'who_by', value:'', disabled:true};
+const whoPortInput={name:'who_by', value:'', disabled:true};
+const whoTabs=['source','destination'].map(mode=>({
+    dataset:{akvWhoBy:mode},
+    attrs:{},
+    tabIndex:mode==='source'?0:-1,
+    handlers:{},
+    setAttribute(k,v){this.attrs[k]=v;},
+    addEventListener(ev,fn){this.handlers[ev]=fn;},
+    focus(){}
+}));
+const whoPanels=['source','destination'].map(mode=>({dataset:{akvWhoPanel:mode}, hidden:mode!=='source'}));
+let whoHistoryUrl='https://nms.test/device/5/akvorado?period=60&section=talkers';
+const whoDeviceTab={
+    querySelectorAll:s=>{
+        if(s.includes('data-akv-sync-section')) return [whoSyncLink];
+        if(s.includes('data-akv-current-who-by')) return [whoFormInput];
+        return [];
+    }
+};
+const whoRoot={
+    dataset:{akvInitialized:'false', akvInitialSection:'talkers', akvBaseUrl:'https://nms.test/device/5/akvorado?period=60&section=talkers'},
+    closest:s=>s==='[data-akv-device-tab]'?whoDeviceTab:null,
+    querySelectorAll:s=>{
+        if(s==='[data-akv-who-by]') return whoTabs;
+        if(s==='[data-akv-who-panel]') return whoPanels;
+        if(s.includes('data-akv-filter-link') && s.includes('data-akv-who-more-link')) return [whoFilterLink, whoMoreLink, whoGroupMoreLink];
+        if(s==='a[data-akv-filter-link]') return [whoFilterLink];
+        if(s==='a[data-akv-who-more-link]') return [whoMoreLink, whoGroupMoreLink];
+        if(s==='[data-akv-current-who-by]') return [whoPortInput];
+        return [];
+    },
+    querySelector:()=>null
+};
+vm.runInNewContext(script,{
+    URL,
+    document:{
+        activeElement:{tagName:'BODY'},
+        addEventListener(){},
+        querySelectorAll:()=>[whoRoot]
+    },
+    window:{
+        location:{href:whoHistoryUrl},
+        history:{replaceState(_s,_t,u){whoHistoryUrl=u;}},
+        addEventListener(){}
+    },
+    getComputedStyle:()=>({getPropertyValue:()=>''})
+});
+// Switch to By destination
+whoTabs[1].handlers.click();
+assert(whoHistoryUrl.includes('who_by=destination'), 'URL includes who_by=destination');
+assert(whoRoot.dataset.akvBaseUrl.includes('who_by=destination'), 'base URL includes who_by=destination');
+assert(whoFilterLink.href.includes('who_by=destination'), 'filter link updated with who_by=destination');
+assert(whoMoreLink.href.includes('who_by=destination'), 'peer +N more link updated with who_by=destination');
+assert(whoGroupMoreLink.href.includes('who_by=destination'), 'group +N more link updated with who_by=destination');
+assert(whoSyncLink.href.includes('who_by=destination'), 'top sync-section link updated with who_by=destination');
+assert.equal(whoFormInput.value, 'destination', 'device tab filter form hidden input set to destination');
+assert.equal(whoFormInput.disabled, false, 'device tab filter form hidden input enabled');
+assert.equal(whoPortInput.value, 'destination', 'port selector hidden input set to destination');
+assert.equal(whoPortInput.disabled, false, 'port selector hidden input enabled');
+// Switch back to By source -> who_by removed everywhere!
+whoTabs[0].handlers.click();
+assert(!whoHistoryUrl.includes('who_by'), 'URL removes who_by for By source');
+assert(!whoRoot.dataset.akvBaseUrl.includes('who_by'), 'base URL removes who_by for By source');
+assert(!whoFilterLink.href.includes('who_by'), 'filter link removes who_by for By source');
+assert(!whoMoreLink.href.includes('who_by'), 'peer +N more link removes who_by for By source');
+assert(!whoGroupMoreLink.href.includes('who_by'), 'group +N more link removes who_by for By source');
+assert(!whoSyncLink.href.includes('who_by'), 'top sync-section link removes who_by for By source');
+assert.equal(whoFormInput.disabled, true, 'device tab filter form hidden input disabled for By source');
+assert.equal(whoPortInput.disabled, true, 'port selector hidden input disabled for By source');
+console.log('PASS v0.35.0 PR #19 fix #4: setWhoBy keeps who_by in sync across filter links, +N more links, and forms');

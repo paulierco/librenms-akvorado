@@ -93,4 +93,69 @@
         margin: 10px 0; padding: 8px 12px; border-radius: 6px; font-size: 12px;
         border: 1px solid rgba(217, 119, 6, .4); background: rgba(217, 119, 6, .08);
     }
+    .akv-unconfigured-bar {
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        margin: 10px 0 4px; padding: 7px 10px; border-radius: 5px;
+        font-size: 12px; color: var(--akv-muted);
+        border: 1px dashed var(--akv-border); background: var(--akv-stripe);
+    }
+    .akv-unconfigured-bar a { font-weight: 600; color: var(--akv-accent); text-decoration: none; }
+    .akv-unconfigured-bar a:hover, .akv-unconfigured-bar a:focus-visible { text-decoration: underline; }
+    /* Shared two-line host cell (Item 8) and zero-shift hover/focus exclude buttons (Item 7). */
+    .akv-host-cell {
+        display: inline-flex; align-items: center; gap: 6px;
+        max-width: 100%; min-width: 0; vertical-align: middle;
+    }
+    .akv-host-lines {
+        display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; line-height: 1.3;
+    }
+    .akv-host-name-row, .akv-host-ip-row { display: block; min-width: 0; max-width: 100%; }
+    .akv-host-name {
+        display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        font-weight: 600; color: var(--akv-ink); text-decoration: none;
+    }
+    a.akv-host-name { color: var(--akv-accent); }
+    a.akv-host-name:hover, a.akv-host-name:focus-visible { text-decoration: underline; }
+    .akv-host-name.is-ptr { font-weight: 500; color: var(--akv-muted); font-size: 11px; }
+    .akv-host-name.is-ambiguous { color: #b45309; cursor: help; }
+    html.dark .akv-host-name.is-ambiguous, body.dark .akv-host-name.is-ambiguous { color: #fbbf24; }
+    .akv-host-ip {
+        display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11px; color: var(--akv-muted); text-decoration: none;
+    }
+    .akv-host-cell.has-name a.akv-host-ip,
+    html.dark .akv-page .akv-host-cell.has-name a.akv-host-ip,
+    body.dark .akv-page .akv-host-cell.has-name a.akv-host-ip { color: var(--akv-muted); }
+    .akv-host-cell.has-name a.akv-host-ip:hover,
+    .akv-host-cell.has-name a.akv-host-ip:focus-visible { color: var(--akv-accent); text-decoration: underline; }
+    .akv-host-cell.ip-only .akv-host-ip { font-size: 12px; color: var(--akv-ink); }
+    .akv-host-cell.ip-only a.akv-host-ip { color: var(--akv-accent); }
+    a.akv-host-ip:hover, a.akv-host-ip:focus-visible { text-decoration: underline; }
+    .akv-host-other { font-family: inherit; color: var(--akv-muted) !important; font-style: normal; }
+    .akv-exclude-btn, .akv-global-exclude {
+        display: inline-flex; align-items: center; justify-content: center;
+        flex: 0 0 auto; min-width: 18px; height: 18px; padding: 0 4px;
+        border-radius: 3px; border: 1px solid var(--akv-border);
+        color: var(--akv-muted); font-size: 11px; font-weight: 700; line-height: 1;
+        text-decoration: none !important; opacity: 0;
+        transition: opacity .12s ease, color .12s ease, border-color .12s ease;
+    }
+    tr:hover .akv-exclude-btn, tr:focus-within .akv-exclude-btn,
+    tr:hover .akv-global-exclude, tr:focus-within .akv-global-exclude,
+    .akv-global-row:hover .akv-exclude-btn, .akv-global-row:focus-within .akv-exclude-btn,
+    .akv-global-row:hover .akv-global-exclude, .akv-global-row:focus-within .akv-global-exclude,
+    .akv-host-cell:hover .akv-exclude-btn, .akv-host-cell:focus-within .akv-exclude-btn,
+    .akv-exclude-btn:focus, .akv-exclude-btn:focus-visible,
+    .akv-global-exclude:focus, .akv-global-exclude:focus-visible {
+        opacity: 1;
+    }
+    .akv-exclude-btn:hover, .akv-exclude-btn:focus-visible,
+    .akv-global-exclude:hover, .akv-global-exclude:focus-visible {
+        color: #c9302c; border-color: #c9302c;
+        outline: 2px solid rgba(40, 111, 188, .45); outline-offset: 1px;
+    }
+    @media (hover: none) and (pointer: coarse) {
+        .akv-exclude-btn, .akv-global-exclude { opacity: 1; }
+    }
 </style>

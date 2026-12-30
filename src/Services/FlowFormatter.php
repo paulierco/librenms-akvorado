@@ -1084,6 +1084,251 @@ final class FlowFormatter
         ];
     }
 
+    /** Human-readable display text for an address (`::` -> `Non-IP`). Never use for filter values or links. */
+    public static function displayAddress(string $address): string
+    {
+        $trimmed = trim($address);
+
+        return $trimmed === '::' ? 'Non-IP' : $trimmed;
+    }
+
+    /** True when protocol 0 (or HOPOPT) and destination port 0 represent unclassified/non-L4 traffic. */
+    public static function isUnclassifiedFlow(string $protocol, string $port): bool
+    {
+        $proto = strtoupper(trim($protocol));
+        $portNorm = self::normalizePort($port) ?? trim($port);
+
+        return in_array($proto, ['0', 'HOPOPT'], true) && $portNorm === '0';
+    }
+
+    /** Human-readable metric phrase (replaces raw acronyms like "L3BPS"). */
+    public static function metricLabel(string $metric): string
+    {
+        return match ($metric) {
+            'l3bps' => 'L3 bitrate',
+            'l2bps' => 'L2 bitrate',
+            'pps' => 'packets/s',
+            'fps' => 'flows/s',
+            'bytes' => 'estimated bytes per bucket',
+            default => 'L3 bitrate',
+        };
+    }
+
+    /**
+     * Build the grouped "Who talks to whom" table directly from `$panel['conversations']`
+     * (zero extra Akvorado queries).
+     *
+     * - Groups by source (`source`) or destination (`destination`), ordered by group total
+     *   with "Other" always last.
+     * - Group totals equal the exact sum of all conversations belonging to that group.
+     * - Switch port uses `in` on source rows and `out` on destination rows, preferring each
+     *   pair's own ports first and exact same-direction observations second; never guesses
+     *   from opposite directions or directional fallbacks (returns null -> "—" if unknown).
+     * - Service ports are attached only to peer (child) rows for that exact pair.
+     * - Caps output at `$maxGroups` (default 8) groups and `$maxPeers` (default 5) peers per group.
+     *
+     * @param list<array{source:string,destination:string,bps:float}> $conversations
+     * @param array<string,mixed> $convInterfaces
+     * @param array<string,mixed> $servicePorts
+     * @return array{
+     *     groupBy:string,
+     *     conversationCount:int,
+     *     totalGroups:int,
+     *     hiddenGroupCount:int,
+     *     groups:list<array{
+     *         address:string,
+     *         isOther:bool,
+     *         totalBps:float,
+     *         port:array{primary:?string,more:int,all:list<string>,dir:string},
+     *         totalPeerCount:int,
+     *         morePeerCount:int,
+     *         peers:list<array{
+     *             address:string,
+     *             source:string,
+     *             destination:string,
+     *             isOther:bool,
+     *             bps:float,
+     *             port:array{primary:?string,more:int,all:list<string>,dir:string},
+     *             service:array{ports:list<array<string,mixed>>,more:int}
+     *         }>
+     *     }>
+     * }
+     */
+    public static function whoTalksToWhom(
+        array $conversations,
+        string $groupBy = 'source',
+        array $convInterfaces = [],
+        array $servicePorts = [],
+        int $maxGroups = 8,
+        int $maxPeers = 5
+    ): array {
+        $groupBy = $groupBy === 'destination' ? 'destination' : 'source';
+        $parentField = $groupBy === 'destination' ? 'destination' : 'source';
+        $childField = $groupBy === 'destination' ? 'source' : 'destination';
+        $parentPortDir = $groupBy === 'destination' ? 'out' : 'in';
+        $childPortDir = $groupBy === 'destination' ? 'in' : 'out';
+
+        $byPair = is_array($convInterfaces['byPair'] ?? null) ? $convInterfaces['byPair'] : [];
+        $bySource = is_array($convInterfaces['bySource'] ?? null) ? $convInterfaces['bySource'] : [];
+        $byDestination = is_array($convInterfaces['byDestination'] ?? null) ? $convInterfaces['byDestination'] : [];
+        $svcByPair = is_array($servicePorts['byPair'] ?? null) ? $servicePorts['byPair'] : [];
+
+        // Deduplicate identical (source, destination) rows if present, preserving exact totals.
+        $pairTotals = [];
+        foreach ($conversations as $conv) {
+            $src = trim((string) ($conv['source'] ?? ''));
+            $dst = trim((string) ($conv['destination'] ?? ''));
+            $bps = (float) ($conv['bps'] ?? 0.0);
+            if ($src === '' || $dst === '' || $bps <= 0.0 || ! is_finite($bps)) {
+                continue;
+            }
+            $pairKey = $src."\0".$dst;
+            if (! isset($pairTotals[$pairKey])) {
+                $pairTotals[$pairKey] = ['source' => $src, 'destination' => $dst, 'bps' => 0.0];
+            }
+            $pairTotals[$pairKey]['bps'] += $bps;
+        }
+
+        $formatPortBucket = static function (array $bucket, string $dir): array {
+            if ($bucket === []) {
+                return ['primary' => null, 'more' => 0, 'all' => [], 'dir' => $dir];
+            }
+            arsort($bucket, SORT_NUMERIC);
+            $all = array_values(array_map('strval', array_keys($bucket)));
+
+            return [
+                'primary' => $all[0],
+                'more' => max(0, count($all) - 1),
+                'all' => $all,
+                'dir' => $dir,
+            ];
+        };
+
+        $grouped = [];
+        foreach ($pairTotals as $pair) {
+            $parent = $pair[$parentField];
+            $grouped[$parent][] = $pair;
+        }
+
+        $allGroups = [];
+        foreach ($grouped as $parentAddr => $rows) {
+            $parentIsOther = strcasecmp((string) $parentAddr, 'Other') === 0;
+            $groupTotal = 0.0;
+            $parentPortBucket = [];
+            $allPeers = [];
+
+            foreach ($rows as $row) {
+                $groupTotal += $row['bps'];
+                $src = $row['source'];
+                $dst = $row['destination'];
+                $pairKey = $src."\0".$dst;
+                $peerAddr = $row[$childField];
+                $peerIsOther = strcasecmp($peerAddr, 'Other') === 0;
+
+                // Collect pair's own ports for both parent direction and peer direction.
+                $peerPortBucket = [];
+                foreach ($byPair[$pairKey] ?? [] as $pIf) {
+                    $pBps = (float) ($pIf['bps'] ?? $row['bps']);
+                    $parentIf = $pIf[$parentPortDir] ?? null;
+                    if (is_string($parentIf) && self::isUsableInterfaceName($parentIf)) {
+                        $parentPortBucket[$parentIf] = ($parentPortBucket[$parentIf] ?? 0.0) + $pBps;
+                    }
+                    $childIf = $pIf[$childPortDir] ?? null;
+                    if (is_string($childIf) && self::isUsableInterfaceName($childIf)) {
+                        $peerPortBucket[$childIf] = ($peerPortBucket[$childIf] ?? 0.0) + $pBps;
+                    }
+                }
+
+                // If pair had no port in the child's exact direction, check exact same-direction
+                // targeted observations only (never opposite direction, never directional fallback).
+                if ($peerPortBucket === [] && ! $peerIsOther) {
+                    $exactPeerMap = $childPortDir === 'in' ? $bySource : $byDestination;
+                    foreach ($exactPeerMap[$peerAddr] ?? [] as $e) {
+                        $ifN = (string) ($e['ifName'] ?? '');
+                        if (self::isUsableInterfaceName($ifN)) {
+                            $peerPortBucket[$ifN] = ($peerPortBucket[$ifN] ?? 0.0) + (float) ($e['bps'] ?? 0.0);
+                        }
+                    }
+                }
+
+                $svc = is_array($svcByPair[$pairKey] ?? null) ? $svcByPair[$pairKey] : ['ports' => [], 'more' => 0];
+                $allPeers[] = [
+                    'address' => $peerAddr,
+                    'source' => $src,
+                    'destination' => $dst,
+                    'isOther' => $peerIsOther,
+                    'bps' => $row['bps'],
+                    'port' => $formatPortBucket($peerPortBucket, $childPortDir),
+                    'service' => [
+                        'ports' => is_array($svc['ports'] ?? null) ? $svc['ports'] : [],
+                        'more' => (int) ($svc['more'] ?? 0),
+                    ],
+                ];
+            }
+
+            if ($parentPortBucket === [] && ! $parentIsOther) {
+                $exactParentMap = $parentPortDir === 'in' ? $bySource : $byDestination;
+                foreach ($exactParentMap[$parentAddr] ?? [] as $e) {
+                    $ifN = (string) ($e['ifName'] ?? '');
+                    if (self::isUsableInterfaceName($ifN)) {
+                        $parentPortBucket[$ifN] = ($parentPortBucket[$ifN] ?? 0.0) + (float) ($e['bps'] ?? 0.0);
+                    }
+                }
+            }
+
+            $realPeers = [];
+            $otherPeers = [];
+            foreach ($allPeers as $peerRow) {
+                if ($peerRow['isOther']) {
+                    $otherPeers[] = $peerRow;
+                } else {
+                    $realPeers[] = $peerRow;
+                }
+            }
+            usort($realPeers, static fn (array $a, array $b): int => ($b['bps'] <=> $a['bps'])
+                ?: strcasecmp($a['address'], $b['address']));
+            usort($otherPeers, static fn (array $a, array $b): int => ($b['bps'] <=> $a['bps'])
+                ?: strcasecmp($a['address'], $b['address']));
+
+            $visibleRealPeers = array_slice($realPeers, 0, max(1, $maxPeers));
+            $visiblePeers = array_merge($visibleRealPeers, $otherPeers);
+            $allGroups[] = [
+                'address' => (string) $parentAddr,
+                'isOther' => $parentIsOther,
+                'totalBps' => $groupTotal,
+                'port' => $formatPortBucket($parentPortBucket, $parentPortDir),
+                'totalPeerCount' => count($allPeers),
+                'morePeerCount' => max(0, count($realPeers) - count($visibleRealPeers)),
+                'peers' => $visiblePeers,
+            ];
+        }
+
+        $realGroups = [];
+        $otherGroups = [];
+        foreach ($allGroups as $grpRow) {
+            if ($grpRow['isOther']) {
+                $otherGroups[] = $grpRow;
+            } else {
+                $realGroups[] = $grpRow;
+            }
+        }
+        usort($realGroups, static fn (array $a, array $b): int => ($b['totalBps'] <=> $a['totalBps'])
+            ?: strcasecmp($a['address'], $b['address']));
+        usort($otherGroups, static fn (array $a, array $b): int => ($b['totalBps'] <=> $a['totalBps'])
+            ?: strcasecmp($a['address'], $b['address']));
+
+        $visibleRealGroups = array_slice($realGroups, 0, max(1, $maxGroups));
+        $visibleGroups = array_merge($visibleRealGroups, $otherGroups);
+
+        return [
+            'groupBy' => $groupBy,
+            'conversationCount' => count($conversations),
+            'totalGroups' => count($allGroups),
+            'hiddenGroupCount' => max(0, count($realGroups) - count($visibleRealGroups)),
+            'groups' => $visibleGroups,
+        ];
+    }
+
     /** Aggregated over TOP RETURNED conversations only. */
     public static function topTalkers(array $conversations, string $side = 'source', int $limit = 8): array
     {

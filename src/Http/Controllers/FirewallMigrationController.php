@@ -11,6 +11,7 @@ use InvalidArgumentException;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FirewallMigrationService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 
 final class FirewallMigrationController
 {
@@ -18,6 +19,7 @@ final class FirewallMigrationController
     {
         abort_unless(AkvoradoFlowServiceProvider::isEnabled(), 404);
         abort_if((string) config('akvorado-flow.url', '') === '', 404);
+        abort_unless(PluginSettings::isFirewallReadinessEnabled(), 404);
 
         $viewer = $request->user();
         $rawSources = is_string($request->query('sources')) ? trim($request->query('sources')) : '';
@@ -58,6 +60,7 @@ final class FirewallMigrationController
     {
         abort_unless(AkvoradoFlowServiceProvider::isEnabled(), 404);
         abort_if((string) config('akvorado-flow.url', '') === '', 404);
+        abort_unless(PluginSettings::isFirewallReadinessEnabled(), 404);
 
         $viewer = $request->user();
         $rawSources = is_string($request->query('sources')) ? trim($request->query('sources')) : '';

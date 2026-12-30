@@ -3,13 +3,41 @@
 @section('content')
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
+    $ovSvc = \LibreNMS\Plugins\AkvoradoFlow\Services\SiteRegionalOverviewService::class;
     $groupBy = $overview['groupBy'] ?? 'location';
     $groupByOptions = $overview['groupByOptions'] ?? [];
     $boundary = $overview['boundary'] ?? 'all';
+    $showUncfg = !empty($showUnconfigured);
+    $hasExplicitScope = !empty($locationId) || !empty($groupId) || !empty($os) || !empty($role);
+    if (isset($visibleLibreNmsGroups) && is_array($visibleLibreNmsGroups)) {
+        $ovGroups = $visibleLibreNmsGroups;
+        $hiddenGroups = (int) ($hiddenUnconfiguredGroups ?? 0);
+        $totalUncfgGroups = (int) ($unconfiguredGroupCount ?? $hiddenGroups);
+        $showingUncfgGroups = !empty($showingUnconfigured);
+    } else {
+        $fallbackPart = $ovSvc::filterVisibleGroups(is_array($overview['libreNmsGroups'] ?? null) ? $overview['libreNmsGroups'] : [], $showUncfg, $hasExplicitScope);
+        $ovGroups = $fallbackPart['groups'];
+        $hiddenGroups = $fallbackPart['hiddenCount'];
+        $totalUncfgGroups = $fallbackPart['unconfiguredGroupCount'];
+        $showingUncfgGroups = $fallbackPart['showingUnconfigured'];
+    }
+    $groupNounPlural = match ($groupBy) {
+        'location' => 'sites',
+        'os' => 'OS groups',
+        'role' => 'roles',
+        default => 'groups',
+    };
+    $groupNounSingular = match ($groupBy) {
+        'location' => 'site',
+        'os' => 'OS group',
+        'role' => 'role',
+        default => 'group',
+    };
     $baseParams = array_filter([
         'period' => $period,
         'group_by' => $groupBy,
         'boundary' => $boundary !== 'all' ? $boundary : null,
+        'show_unconfigured' => $showUncfg ? '1' : null,
         'location_id' => $locationId,
         'group_id' => $groupId,
         'os' => $os,
@@ -40,8 +68,10 @@
         .akv-ov-kpi-val { font-size:26px; font-weight:700; margin:4px 0 2px; font-variant-numeric:tabular-nums; }
         .akv-ov-kpi-sub { font-size:12px; color:var(--akv-o-muted); }
         .akv-ov-up { color:#16a34a; font-weight:600; }
+        html.dark .akv-ov-up, body.dark .akv-ov-up { color:#4ade80; }
         .akv-ov-down { color:#2563eb; font-weight:600; }
-        .akv-ov-warn { color:#d97706; font-weight:600; }
+        .akv-ov .akv-ov-warn, .akv-ov a.akv-ov-warn { color:#d97706; font-weight:600; }
+        html.dark .akv-ov .akv-ov-warn, html.dark .akv-ov a.akv-ov-warn, body.dark .akv-ov .akv-ov-warn, body.dark .akv-ov a.akv-ov-warn { color:#fbbf24; }
         .akv-ov-card { border:1px solid var(--akv-o-border); border-radius:8px; padding:16px 18px; margin-top:14px; }
         .akv-ov-card h4 { margin:0 0 2px; font-size:15px; font-weight:600; }
         .akv-ov-sub { font-size:12px; color:var(--akv-o-muted); margin-bottom:12px; }
@@ -55,6 +85,7 @@
         .akv-ov-meta { text-align:right; font-size:11px; color:var(--akv-o-muted); white-space:nowrap; }
         .akv-ov-pills { display:inline-flex; gap:3px; flex-wrap:wrap; }
         @media (max-width:990px) { .akv-ov-kpis { grid-template-columns:1fr; } .akv-ov-row { grid-template-columns:140px minmax(0,1fr) 90px; } .akv-ov-meta { display:none; } }
+        @media (max-width:560px) { .akv-ov-row { grid-template-columns:minmax(0,1fr) auto; row-gap:5px; } .akv-ov-bar { grid-column:1 / -1; height:6px; order:3; } }
     </style>
 
     <div class="panel panel-default">
@@ -83,6 +114,7 @@
             @endif
             <form method="GET" action="{{ route('akvorado.overview') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
                 <input type="hidden" name="period" value="{{ $period }}">
+                @if($showUncfg)<input type="hidden" name="show_unconfigured" value="1">@endif
                 <div class="form-group">
                     <label style="display:block;font-size:11px">Time range</label>
                     <div class="akv-ov-pills" role="group" aria-label="Time range presets">
@@ -172,40 +204,24 @@
                 </div>
                 @php
                     $expectedExp = (int) ($overview['expectedExporters'] ?? $overview['totalMapped'] ?? 0);
-                    $notCfgExp = (int) ($overview['notConfiguredExporters'] ?? 0);
-                    $unknownExp = (int) ($overview['unknownExporters'] ?? 0);
-                    $downExp = (int) ($overview['downExporters'] ?? 0);
-                    $idleExp = (int) ($overview['idleExporters'] ?? 0);
-                    $attentionExp = (int) ($overview['attentionExporters'] ?? $overview['silentExporters'] ?? 0);
-                    $knownAvail = $overview['knownAvailable'] ?? true;
+                    $expCard = is_array($overview['exporterCard'] ?? null)
+                        ? $overview['exporterCard']
+                        : $ovSvc::exporterCardSummary($overview);
                 @endphp
                 <div class="akv-ov-kpi">
                     <div class="akv-ov-kpi-label">Active exporters</div>
                     <div class="akv-ov-kpi-val">{{ $overview['activeExporters'] }} / {{ $expectedExp }}</div>
                     <div class="akv-ov-kpi-sub">
-                        @if($attentionExp > 0)
-                            <a class="akv-ov-warn" href="{{ route('akvorado.health', array_filter(['status' => 'attention', 'location_id' => $locationId, 'group_id' => $groupId, 'os' => $os, 'role' => $role])) }}">
-                                {{ $attentionExp }} require investigation →
+                        @if(!empty($expCard['allHealthy']))
+                            <span class="akv-ov-up">{{ $expCard['text'] }}</span>
+                        @elseif(!empty($expCard['hasAttentionLink']))
+                            <a class="akv-ov-warn" href="{{ route('akvorado.health', array_filter(['status' => 'attention', 'location_id' => $locationId, 'group_id' => $groupId, 'os' => $os, 'role' => $role])) }}" title="Inspect exporters that require investigation">
+                                {{ $expCard['text'] }} →
                             </a>
-                            @if($unknownExp > 0)<span class="text-muted"> · {{ $unknownExp }} unverified</span>@endif
-                            @if($downExp > 0)<span class="text-muted"> · {{ $downExp }} down</span>@endif
-                            @if($idleExp > 0)<span class="text-muted"> · {{ $idleExp }} idle</span>@endif
-                            @if($notCfgExp > 0)<span class="text-muted"> · {{ $notCfgExp }} not configured</span>@endif
-                        @elseif(! $knownAvail)
-                            <span class="akv-ov-warn">Exporter status could not be verified</span>
-                        @elseif($expectedExp > 0)
-                            @if((int) ($overview['activeExporters'] ?? 0) === $expectedExp)
-                                <span class="akv-ov-up">All expected exporters sending</span>
-                            @else
-                                <span class="akv-ov-up">No flow outages</span>
-                                @if($downExp > 0)<span class="text-muted"> · {{ $downExp }} down</span>@endif
-                                @if($idleExp > 0)<span class="text-muted"> · {{ $idleExp }} idle</span>@endif
-                            @endif
-                            @if($notCfgExp > 0)<span class="text-muted"> · {{ $notCfgExp }} not configured</span>@endif
-                        @elseif($notCfgExp > 0)
-                            <span class="text-muted">{{ $notCfgExp }} devices not configured to export</span>
+                        @elseif(($expCard['tone'] ?? '') === 'warn')
+                            <span class="akv-ov-warn">{{ $expCard['text'] }}</span>
                         @else
-                            No mapped exporters in scope
+                            <span class="text-muted">{{ $expCard['text'] }}</span>
                         @endif
                     </div>
                 </div>
@@ -246,8 +262,8 @@
                         <p class="text-muted" style="font-size:12px">No traffic reported for <code>{{ $groupBy }}</code> in this window.</p>
                     @endforelse
                 @else
-                    @php $maxBps = max(1.0, (float) ($overview['libreNmsGroups'][0]['bps'] ?? 1)); @endphp
-                    @forelse($overview['libreNmsGroups'] as $row)
+                    @php $maxBps = max(1.0, (float) ($ovGroups[0]['bps'] ?? 1)); @endphp
+                    @forelse($ovGroups as $row)
                         @php
                             $drillParams = ['period' => $period];
                             if ($row['filterParam'] !== null && $row['filterValue'] !== null) {
@@ -286,8 +302,21 @@
                             </span>
                         </div>
                     @empty
-                        <p class="text-muted" style="font-size:12px">No mapped exporters match the current scope filters.</p>
+                        <p class="text-muted" style="font-size:12px">{{ $hiddenGroups > 0 ? 'All '.$groupNounPlural.' in scope contain only unconfigured devices.' : 'No mapped exporters match the current scope filters.' }}</p>
                     @endforelse
+                    @if($hiddenGroups > 0)
+                        <div class="akv-unconfigured-bar" data-akv-unconfigured-bar>
+                            <span>{{ $hiddenGroups }} {{ $hiddenGroups === 1 ? $groupNounSingular : $groupNounPlural }} not configured</span>
+                            <span aria-hidden="true">·</span>
+                            <a href="{{ $ovUrl(['show_unconfigured' => '1']) }}" data-akv-unconfigured-toggle>Show</a>
+                        </div>
+                    @elseif($showingUncfgGroups && $totalUncfgGroups > 0)
+                        <div class="akv-unconfigured-bar" data-akv-unconfigured-bar>
+                            <span>{{ $totalUncfgGroups }} not configured {{ $totalUncfgGroups === 1 ? $groupNounSingular : $groupNounPlural }} shown</span>
+                            <span aria-hidden="true">·</span>
+                            <a href="{{ $ovUrl(['show_unconfigured' => null]) }}" data-akv-unconfigured-toggle>Hide</a>
+                        </div>
+                    @endif
                 @endif
             </div>
 

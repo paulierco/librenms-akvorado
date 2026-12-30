@@ -14,9 +14,10 @@
 <details>
     <summary style="cursor:pointer;font-size:12px;font-weight:600">Custom time range</summary>
     <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-top:8px">
-        @foreach(array_diff_key($settings, ['start' => true, 'end' => true]) as $key => $value)
+        @foreach(array_diff_key($settings, ['start' => true, 'end' => true, 'who_by' => true]) as $key => $value)
             <input type="hidden" name="{{ $key }}" value="{{ $value }}" @if($key === 'section') data-akv-current-section @endif>
         @endforeach
+        <input type="hidden" name="who_by" value="{{ ($settings['who_by'] ?? '') === 'destination' ? 'destination' : '' }}" data-akv-current-who-by @if(($settings['who_by'] ?? '') !== 'destination') disabled @endif>
         <div class="form-group">
             <label for="akv-range-start">Start (UTC)</label>
             <input class="form-control" id="akv-range-start" name="range_start" type="datetime-local" step="1" value="{{ gmdate('Y-m-d\TH:i:s', $start) }}" required>

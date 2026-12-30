@@ -454,6 +454,48 @@ final class FlowQuery
             static fn ($field) => in_array($field, $advertised, true), ARRAY_FILTER_USE_KEY);
     }
 
+    /** Plain-English plural chart heading for a ranked dimension (e.g. "Top source IPs over time"). */
+    public static function dimensionSeriesHeading(string $dimension): string
+    {
+        return match ($dimension) {
+            'SrcAddr' => 'Top source IPs over time',
+            'DstAddr' => 'Top destination IPs over time',
+            'DstPort' => 'Top destination ports over time',
+            'SrcPort' => 'Top source ports over time',
+            'SrcAS' => 'Top source ASNs over time',
+            'DstAS' => 'Top destination ASNs over time',
+            'Proto' => 'Top protocols over time',
+            'EType' => 'Top EtherTypes over time',
+            'InIfName' => 'Top input interfaces over time',
+            'OutIfName' => 'Top output interfaces over time',
+            'SrcCountry' => 'Top source countries over time',
+            'DstCountry' => 'Top destination countries over time',
+            'InIfBoundary' => 'Top ingress boundaries over time',
+            'OutIfBoundary' => 'Top egress boundaries over time',
+            'InIfConnectivity' => 'Top ingress connectivity types over time',
+            'OutIfConnectivity' => 'Top egress connectivity types over time',
+            'InIfDescription' => 'Top ingress interface descriptions over time',
+            'OutIfDescription' => 'Top egress interface descriptions over time',
+            'InIfProvider' => 'Top ingress providers over time',
+            'OutIfProvider' => 'Top egress providers over time',
+            'NextHop' => 'Top next hops over time',
+            'BGPNextHop' => 'Top BGP next hops over time',
+            'ASPath' => 'Top BGP AS paths over time',
+            'BGPCommunities' => 'Top BGP communities over time',
+            'TCPFlags' => 'Top TCP flags over time',
+            'ForwardingStatus' => 'Top forwarding statuses over time',
+            'Dscp' => 'Top QoS / DSCP classes over time',
+            'IPTTL' => 'Top IP TTL values over time',
+            'SrcNetPrefix' => 'Top source prefixes over time',
+            'DstNetPrefix' => 'Top destination prefixes over time',
+            'SrcVlan' => 'Top source VLANs over time',
+            'DstVlan' => 'Top destination VLANs over time',
+            'SrcMAC' => 'Top source MACs over time',
+            'DstMAC' => 'Top destination MACs over time',
+            default => 'Top groups over time',
+        };
+    }
+
     public static function layer2Options(array $dimensions): array
     {
         $options = [];

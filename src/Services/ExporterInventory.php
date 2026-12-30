@@ -165,6 +165,12 @@ final class ExporterInventory
         return $rates;
     }
 
+    /** True when AKVORADO_FLOW_EXPORTER_MAP contains invalid JSON. */
+    public function hasInvalidMap(): bool
+    {
+        return $this->resolver->hasInvalidMap();
+    }
+
     /**
      * Device status: mapping, widget membership and observed activity.
      * Never merges the three into a single claim.
@@ -174,7 +180,15 @@ final class ExporterInventory
     public function status(object $device, array $inventory, array $observed): array
     {
         $resolved = $this->resolver->resolve($device);
-        if ($resolved === null) { return ['status' => 'unmapped', 'ip' => null, 'mapping' => null, 'activity' => 'unknown']; }
+        if ($resolved === null) {
+            return [
+                'status' => 'unmapped',
+                'ip' => null,
+                'mapping' => null,
+                'activity' => 'unknown',
+                'mapInvalid' => $this->resolver->hasInvalidMap(),
+            ];
+        }
         $canonical = self::canonicalIp((string) $resolved['ip']) ?? '';
         $listed = isset($inventory['addresses'][$canonical]);
         $knownName = isset($inventory['names'][(string) ($device->sysName ?? '')]) || isset($inventory['names'][self::baseName((string) ($device->hostname ?? ''))]);
@@ -185,6 +199,90 @@ final class ExporterInventory
             'status' => $status, 'ip' => $resolved['ip'], 'mapping' => $resolved['method'],
             'confirmed' => $resolved['confirmed'] ?? false,
             'activity' => $activity, 'rateBps' => $rateBps, 'probeMinutes' => $observed['minutes'] ?? null,
+        ];
+    }
+
+    /**
+     * True when a device is unmapped (and the exporter map JSON is valid) or is an unconfirmed
+     * candidate confirmed neither known to Akvorado nor observed sending flows.
+     * Devices with `not_listed` + `unknown` activity, `status === 'unknown'`, confirmed mappings,
+     * or `unmapped` while the exporter map is invalid JSON are NEVER classified as not configured.
+     *
+     * @param array<string,mixed> $exporter
+     */
+    public static function isNotConfigured(array $exporter, bool $mapInvalid = false): bool
+    {
+        if (! empty($exporter['confirmed'])) {
+            return false;
+        }
+        $status = (string) ($exporter['status'] ?? 'unknown');
+        if ($status === 'unmapped') {
+            return ! ($mapInvalid || ! empty($exporter['mapInvalid']));
+        }
+        $activity = (string) ($exporter['activity'] ?? 'unknown');
+        if ($status === 'known' || $status === 'unknown') {
+            return false;
+        }
+        if ($activity === 'observed' || $activity === 'unknown') {
+            return false;
+        }
+
+        return $status === 'not_listed' && $activity === 'not_observed';
+    }
+
+    /**
+     * Filter and sort evaluated inventory rows while hiding "not configured" devices by default.
+     * Explicit search or `showUnconfigured=true` keeps them visible; unknown or confirmed/known
+     * silent devices are never hidden.
+     *
+     * @param list<array{device:object,exporter:array<string,mixed>}> $rows
+     * @return array{rows:list<array{device:object,exporter:array<string,mixed>}>,hiddenCount:int,unconfiguredCount:int,showingUnconfigured:bool}
+     */
+    public static function partitionRows(
+        array $rows,
+        bool $observedOnly,
+        string $sort,
+        bool $showUnconfigured = false,
+        bool $hasExplicitSearch = false,
+        bool $mapInvalid = false
+    ): array {
+        $unconfiguredCount = 0;
+        foreach ($rows as $row) {
+            if (self::isNotConfigured($row['exporter'], $mapInvalid)) {
+                $unconfiguredCount++;
+            }
+        }
+
+        if ($observedOnly) {
+            $visible = self::filterAndSortRows($rows, true, $sort);
+
+            return [
+                'rows' => $visible,
+                'hiddenCount' => 0,
+                'unconfiguredCount' => $unconfiguredCount,
+                'showingUnconfigured' => false,
+            ];
+        }
+
+        if (! $showUnconfigured && ! $hasExplicitSearch) {
+            $filtered = array_values(array_filter(
+                $rows,
+                static fn (array $row): bool => ! self::isNotConfigured($row['exporter'], $mapInvalid)
+            ));
+
+            return [
+                'rows' => self::filterAndSortRows($filtered, false, $sort),
+                'hiddenCount' => $unconfiguredCount,
+                'unconfiguredCount' => $unconfiguredCount,
+                'showingUnconfigured' => false,
+            ];
+        }
+
+        return [
+            'rows' => self::filterAndSortRows($rows, false, $sort),
+            'hiddenCount' => 0,
+            'unconfiguredCount' => $unconfiguredCount,
+            'showingUnconfigured' => $showUnconfigured && ! $hasExplicitSearch && $unconfiguredCount > 0,
         ];
     }
 

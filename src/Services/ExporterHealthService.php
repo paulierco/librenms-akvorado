@@ -282,6 +282,77 @@ final class ExporterHealthService
         return $rows;
     }
 
+    /**
+     * Filter exporter health rows by status tab while hiding "not_configured" devices
+     * by default on the "all" view. Unknown, failing, delayed, idle, and down exporters
+     * are never hidden; selecting the explicit "not_configured" status filter always shows them.
+     *
+     * @param list<array<string,mixed>> $rows
+     * @return array{rows:list<array<string,mixed>>,hiddenCount:int,unconfiguredCount:int,showingUnconfigured:bool}
+     */
+    public static function filterVisibleRows(array $rows, string $statusFilter = 'all', bool $showUnconfigured = false): array
+    {
+        $unconfiguredCount = 0;
+        foreach ($rows as $row) {
+            if (($row['status'] ?? '') === 'not_configured') {
+                $unconfiguredCount++;
+            }
+        }
+
+        if ($statusFilter === 'not_configured') {
+            $matched = array_values(array_filter(
+                $rows,
+                static fn (array $row): bool => ($row['status'] ?? '') === 'not_configured'
+            ));
+
+            return [
+                'rows' => $matched,
+                'hiddenCount' => 0,
+                'unconfiguredCount' => $unconfiguredCount,
+                'showingUnconfigured' => false,
+            ];
+        }
+
+        if ($statusFilter !== 'all') {
+            $matched = array_values(array_filter($rows, static function (array $row) use ($statusFilter): bool {
+                $status = (string) ($row['status'] ?? '');
+                if ($statusFilter === 'attention') {
+                    return in_array($status, ['no_flows', 'delayed', 'unknown'], true);
+                }
+
+                return $status === $statusFilter;
+            }));
+
+            return [
+                'rows' => $matched,
+                'hiddenCount' => 0,
+                'unconfiguredCount' => $unconfiguredCount,
+                'showingUnconfigured' => false,
+            ];
+        }
+
+        if ($showUnconfigured) {
+            return [
+                'rows' => array_values($rows),
+                'hiddenCount' => 0,
+                'unconfiguredCount' => $unconfiguredCount,
+                'showingUnconfigured' => $unconfiguredCount > 0,
+            ];
+        }
+
+        $visible = array_values(array_filter(
+            $rows,
+            static fn (array $row): bool => ($row['status'] ?? '') !== 'not_configured'
+        ));
+
+        return [
+            'rows' => $visible,
+            'hiddenCount' => $unconfiguredCount,
+            'unconfiguredCount' => $unconfiguredCount,
+            'showingUnconfigured' => false,
+        ];
+    }
+
     /** Format an age in seconds as a concise human string (e.g. "3 sec ago", "4 min ago"). */
     public static function formatAge(?int $seconds): string
     {
@@ -480,7 +551,9 @@ final class ExporterHealthService
 
             $disagreement = self::computeFlowSnmpDisagreement($bitrateBps, $snmpBps);
 
-            $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
+            $name = class_exists(HostCell::class)
+                ? HostCell::deviceDisplayName($device)
+                : trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
             $rows[] = [
                 'device_id' => (int) $device->device_id,
                 'hostname' => $name,

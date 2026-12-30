@@ -227,9 +227,9 @@ namespace {
         && str_contains($hoBlade, "15 => '15 minutes'") && str_contains($pcBlade, "15 => 'Last 15 minutes'")
         && str_contains($hmBlade, 'data-akv-hm-tz-toggle'),
         'inventory observed-only filter, 15m sub-view presets, and heatmap local tooltips present');
-    ok(str_contains($panelBlade, 'akv-rank-row') && str_contains($panelBlade, 'akv-peers-arrow')
+    ok(str_contains($panelBlade, 'akv-rank-row') && str_contains($panelBlade, 'akv-who-arrow')
         && str_contains($panelBlade, '--akv-stripe') && str_contains($globalBlade, '--akv-g-stripe'),
-        'v0.9.2 borderless zebra rows, aligned rank bars, and ⇄ peers divider present');
+        'v0.9.2 borderless zebra rows, aligned rank bars, and Who talks to whom grouping present');
 
     echo "All v0.9.x feature tests passed.\n";
 }

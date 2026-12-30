@@ -9,6 +9,7 @@ use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
 use LibreNMS\Plugins\AkvoradoFlow\Services\OtSecurityService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 
 /**
  * Dedicated OT Security Dashboard & Zone Communication Matrix controller.
@@ -21,7 +22,8 @@ final class OtSecurityController
             (! class_exists(AkvoradoFlowServiceProvider::class) || AkvoradoFlowServiceProvider::isEnabled())
             && config('akvorado-flow.inventory_enabled', true)
             && config('akvorado-flow.device_tab', true)
-            && (string) config('akvorado-flow.url', '') !== '',
+            && (string) config('akvorado-flow.url', '') !== ''
+            && PluginSettings::isOtSecurityEnabled(),
             404
         );
 
