@@ -20,11 +20,24 @@
     $sched = $anomalies['schedule'] ?? ['timezone' => 'UTC', 'mode' => 'business', 'site' => 'default'];
     $refEnd = $anomalies['referenceEnd'] ?? null;
     $refInput = is_int($refEnd) ? gmdate('Y-m-d\TH:i', $refEnd) : '';
+    $switchPortMap = is_array($data['switchPortMap'] ?? null) ? $data['switchPortMap'] : [];
+    $showSwitchPorts = empty($anomalies['ifName']);
+    $obsStartTs = isset($anomalies['obsStartTs']) && is_int($anomalies['obsStartTs']) ? $anomalies['obsStartTs'] : null;
+    $obsEndTs = isset($anomalies['endTs']) && is_int($anomalies['endTs']) ? $anomalies['endTs'] : null;
+    $drillWindow = ['period' => 1440];
+    if ($obsStartTs !== null && $obsEndTs !== null && $obsEndTs > $obsStartTs) {
+        $span = $obsEndTs - $obsStartTs;
+        $minRetentionTs = time() - \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionSeconds() + 60;
+        if ($span >= 300 && $span <= \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::maxRangeSeconds() && $obsStartTs >= $minRetentionTs) {
+            $drillWindow = ['start' => $obsStartTs, 'end' => $obsEndTs];
+        }
+    }
+    $anomDrillUrl = static fn (array $extra = []): string => route('device.akvorado', ['device' => $device->device_id] + $extra + $drillWindow);
 @endphp
 <div class="panel panel-default akv-anom">
     <style>
-        .akv-anom { --akv-a-border:rgba(128,128,128,.24); --akv-a-muted:#6c757d; --akv-a-grid:rgba(128,128,128,.16); --akv-a-stripe:rgba(128,128,128,.045); --akv-a-ink:#1f2937; }
-        html.dark .akv-anom, body.dark .akv-anom, [data-bs-theme="dark"] .akv-anom { --akv-a-border:rgba(255,255,255,.14); --akv-a-muted:#9ca3af; --akv-a-grid:rgba(255,255,255,.10); --akv-a-stripe:rgba(255,255,255,.035); --akv-a-ink:#f3f4f6; }
+        .akv-anom { --akv-a-border:rgba(128,128,128,.24); --akv-a-muted:#6c757d; --akv-a-grid:rgba(128,128,128,.16); --akv-a-stripe:rgba(128,128,128,.045); --akv-a-ink:#1f2937; --akv-a-surface:#f7f9fc; --akv-a-link:#286fbc; --akv-a-chip:#ecf3ff; --akv-a-meter:#eef1f7; }
+        html.dark .akv-anom, body.dark .akv-anom, [data-bs-theme="dark"] .akv-anom { --akv-a-border:rgba(255,255,255,.14); --akv-a-muted:#9ca3af; --akv-a-grid:rgba(255,255,255,.10); --akv-a-stripe:rgba(255,255,255,.035); --akv-a-ink:#f3f4f6; --akv-a-surface:#272b30; --akv-a-link:#94b8de; --akv-a-chip:#3e444c; --akv-a-meter:#3e444c; }
         .akv-anom-grid { display:grid; grid-template-columns:repeat(12,1fr); gap:14px; margin-top:14px; }
         .akv-anom-card { grid-column:span 6; border:1px solid var(--akv-a-border); border-radius:8px; padding:14px 16px; }
         .akv-anom-card.full { grid-column:span 12; }
@@ -32,7 +45,7 @@
         .akv-anom-sub { font-size:11px; color:var(--akv-a-muted); margin-bottom:10px; }
         .akv-anom-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
         .akv-anom-table th { padding:7px 9px; border-bottom:1px solid var(--akv-a-grid); color:var(--akv-a-muted); font-size:11px; text-align:left; }
-        .akv-anom-table td { padding:7px 9px; border:0; }
+        .akv-anom-table td { padding:7px 9px; border:0; vertical-align:middle; }
         .akv-anom-table tbody tr:nth-child(even) td { background:var(--akv-a-stripe); }
         .akv-anom-badge { display:inline-block; padding:1px 6px; border-radius:4px; font-size:10px; font-weight:600; }
         .akv-anom-badge.crit { background:rgba(220,38,38,.16); color:#dc2626; }
@@ -41,6 +54,15 @@
         html.dark .akv-anom-badge.crit, body.dark .akv-anom-badge.crit { color:#f87171; }
         html.dark .akv-anom-badge.off, body.dark .akv-anom-badge.off { color:#fbbf24; }
         html.dark .akv-anom-badge.svc, body.dark .akv-anom-badge.svc { color:#93c5fd; }
+        .akv-anom-code-link { text-decoration:none !important; }
+        .akv-anom-code-link:hover code { text-decoration:underline; }
+        html.dark .akv-anom code, body.dark .akv-anom code, [data-bs-theme="dark"] .akv-anom code { background:rgba(248,113,113,.14); color:#fca5a5; }
+        .akv-anom .akv-port-cell { display:inline-flex; flex-wrap:nowrap; align-items:center; gap:4px; white-space:nowrap; }
+        .akv-anom .akv-port-badge { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; border-radius:4px; border:1px solid var(--akv-a-border); background:var(--akv-a-surface); color:var(--akv-a-ink); font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:10px; font-weight:600; line-height:1.45; text-decoration:none !important; white-space:nowrap; }
+        .akv-anom a.akv-port-badge { color:var(--akv-a-link); }
+        .akv-anom a.akv-port-badge:hover { background:var(--akv-a-chip); border-color:var(--akv-a-link); text-decoration:none !important; }
+        .akv-anom .akv-port-arrow, .akv-anom .akv-port-dir { color:var(--akv-a-muted); font-size:10px; font-weight:600; }
+        .akv-anom .akv-port-more { display:inline-block; padding:0 4px; border-radius:3px; background:var(--akv-a-meter); color:var(--akv-a-muted); font-size:10px; font-weight:600; cursor:help; }
         @media (max-width:990px) { .akv-anom-card { grid-column:span 12; } }
     </style>
     <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
@@ -91,16 +113,16 @@
             <div class="form-group">
                 <label for="akv-anom-min" style="display:block;font-size:11px">Min traffic floor</label>
                 <select id="akv-anom-min" name="min_mbps" class="form-control input-sm">
-                    @foreach([0.5 => '0.5 Mbps', 1.0 => '1 Mbps', 5.0 => '5 Mbps', 10.0 => '10 Mbps', 50.0 => '50 Mbps'] as $mb => $lbl)
-                        <option value="{{ $mb }}" @selected(abs($minMbps - $mb) < 0.05)>{{ $lbl }}</option>
+                    @foreach(['0.5' => '0.5 Mbps', '1.0' => '1 Mbps', '5.0' => '5 Mbps', '10.0' => '10 Mbps', '50.0' => '50 Mbps'] as $mb => $lbl)
+                        <option value="{{ $mb }}" @selected(abs($minMbps - (float) $mb) < 0.05)>{{ $lbl }}</option>
                     @endforeach
                 </select>
             </div>
             <div class="form-group">
                 <label for="akv-anom-z" style="display:block;font-size:11px">Sensitivity (Modified Z-score)</label>
                 <select id="akv-anom-z" name="z_threshold" class="form-control input-sm">
-                    @foreach([2.5 => 'High (Z ≥ 2.5)', 3.5 => 'Standard (Z ≥ 3.5)', 5.0 => 'Strict (Z ≥ 5.0)'] as $z => $lbl)
-                        <option value="{{ $z }}" @selected(abs($zThreshold - $z) < 0.05)>{{ $lbl }}</option>
+                    @foreach(['2.5' => 'High (Z ≥ 2.5)', '3.5' => 'Standard (Z ≥ 3.5)', '5.0' => 'Strict (Z ≥ 5.0)'] as $z => $lbl)
+                        <option value="{{ $z }}" @selected(abs($zThreshold - (float) $z) < 0.05)>{{ $lbl }}</option>
                     @endforeach
                 </select>
             </div>
@@ -247,14 +269,41 @@
 
                 <div class="akv-anom-card">
                     <h4>Unexpected Destination Ports</h4>
-                    <div class="akv-anom-sub">Services active in the last 24h that were absent from the {{ $learningDays }}-day baseline</div>
+                    <div class="akv-anom-sub">Services active in the last {{ $windowLabel }} that were absent from the {{ $learningDays }}-day baseline</div>
                     @if(count($newPorts) > 0)
                         <div class="table-responsive"><table class="akv-anom-table">
-                            <thead><tr><th>Protocol / Port</th><th>Service</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
+                            <thead><tr><th>Protocol / Port</th><th>Service</th>@if($showSwitchPorts)<th>Switch port</th>@endif<th style="text-align:right">Avg L3 bitrate</th></tr></thead>
                             <tbody>
                                 @foreach($newPorts as $p)
+                                    @php
+                                        $pFilter = [];
+                                        if (!empty($p['extra']['proto']) && ctype_digit((string) $p['extra']['proto'])) {
+                                            $pFilter['proto'] = (string) $p['extra']['proto'];
+                                        }
+                                        if (!empty($p['extra']['port']) && ctype_digit((string) $p['extra']['port'])) {
+                                            $pFilter['dst_port'] = (string) $p['extra']['port'];
+                                        }
+                                        if (!empty($data['selectedPort'])) {
+                                            $pFilter['port'] = $data['selectedPort']->port_id;
+                                        }
+                                        $pIfs = is_array($p['interfaces'] ?? null) ? $p['interfaces'] : [];
+                                        $pPrimary = $pIfs[0] ?? null;
+                                        $pExtra = array_slice($pIfs, 1);
+                                        $pExtraList = [];
+                                        foreach ($pExtra as $alt) {
+                                            $aIn = $alt['in'] ?? null;
+                                            $aOut = $alt['out'] ?? null;
+                                            $pExtraList[] = ($aIn && $aOut) ? ($aIn === $aOut ? $aIn : $aIn.' → '.$aOut) : ($aIn ? 'in: '.$aIn : 'out: '.$aOut);
+                                        }
+                                    @endphp
                                     <tr>
-                                        <td><code>{{ $p['label'] }}</code></td>
+                                        <td>
+                                            @if($pFilter !== [])
+                                                <a class="akv-anom-code-link" href="{{ $anomDrillUrl($pFilter) }}" title="Inspect {{ $p['label'] }} traffic in this {{ $windowLabel }} window"><code>{{ $p['label'] }}</code></a>
+                                            @else
+                                                <code>{{ $p['label'] }}</code>
+                                            @endif
+                                        </td>
                                         <td>
                                             @if(!empty($p['extra']['service']))
                                                 <span class="akv-anom-badge svc">{{ $p['extra']['service'] }}</span>
@@ -262,7 +311,53 @@
                                                 <span class="text-muted">—</span>
                                             @endif
                                         </td>
-                                        <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $p['bps']) }}</td>
+                                        @if($showSwitchPorts)
+                                            <td>
+                                                @if($pPrimary !== null)
+                                                    @php
+                                                        $inName = $pPrimary['in'] ?? null;
+                                                        $outName = $pPrimary['out'] ?? null;
+                                                        $inMeta = $inName !== null ? ($switchPortMap[$inName] ?? null) : null;
+                                                        $outMeta = $outName !== null ? ($switchPortMap[$outName] ?? null) : null;
+                                                    @endphp
+                                                    <span class="akv-port-cell">
+                                                        @if($inName !== null && $outName !== null && $inName === $outName)
+                                                            @if($inMeta !== null)
+                                                                <a class="akv-port-badge" href="{{ $anomDrillUrl($pFilter + ['port' => $inMeta['port_id']]) }}" title="Switch port {{ $inName }}{{ $inMeta['ifAlias'] !== '' ? ' — '.$inMeta['ifAlias'] : '' }} · Click to inspect {{ $p['label'] }} on this port">{{ $inName }}</a>
+                                                            @else
+                                                                <span class="akv-port-badge" title="Observed switch interface {{ $inName }}">{{ $inName }}</span>
+                                                            @endif
+                                                        @else
+                                                            @if($inName !== null)
+                                                                @if($outName === null)<span class="akv-port-dir">in:</span>@endif
+                                                                @if($inMeta !== null)
+                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($pFilter + ['port' => $inMeta['port_id']]) }}" title="Ingress switch port {{ $inName }}{{ $inMeta['ifAlias'] !== '' ? ' — '.$inMeta['ifAlias'] : '' }} · Click to inspect {{ $p['label'] }} on this port">{{ $inName }}</a>
+                                                                @else
+                                                                    <span class="akv-port-badge" title="Observed ingress switch interface {{ $inName }}">{{ $inName }}</span>
+                                                                @endif
+                                                            @endif
+                                                            @if($inName !== null && $outName !== null)
+                                                                <span class="akv-port-arrow" aria-hidden="true">→</span>
+                                                            @endif
+                                                            @if($outName !== null)
+                                                                @if($inName === null)<span class="akv-port-dir">out:</span>@endif
+                                                                @if($outMeta !== null)
+                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($pFilter + ['port' => $outMeta['port_id']]) }}" title="Egress switch port {{ $outName }}{{ $outMeta['ifAlias'] !== '' ? ' — '.$outMeta['ifAlias'] : '' }} · Click to inspect {{ $p['label'] }} on this port">{{ $outName }}</a>
+                                                                @else
+                                                                    <span class="akv-port-badge" title="Observed egress switch interface {{ $outName }}">{{ $outName }}</span>
+                                                                @endif
+                                                            @endif
+                                                        @endif
+                                                        @if(count($pExtraList) > 0)
+                                                            <span class="akv-port-more" title="Also observed on: {{ implode(', ', $pExtraList) }}">+{{ count($pExtraList) }}</span>
+                                                        @endif
+                                                    </span>
+                                                @else
+                                                    <span class="text-muted">—</span>
+                                                @endif
+                                            </td>
+                                        @endif
+                                        <td style="text-align:right;font-weight:600;white-space:nowrap">{{ $fmt::bitrate((float) $p['bps']) }}</td>
                                     </tr>
                                 @endforeach
                             </tbody>
@@ -277,14 +372,74 @@
                     <div class="akv-anom-sub">Top source → destination pairs verified absent from the {{ $learningDays }}-day baseline via targeted historical lookup</div>
                     @if(count($newConvs) > 0)
                         <div class="table-responsive"><table class="akv-anom-table">
-                            <thead><tr><th>Source</th><th>Destination</th><th>Status</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
+                            <thead><tr><th>Source</th><th>Destination</th>@if($showSwitchPorts)<th>Switch port</th>@endif<th>Status</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
                             <tbody>
                                 @foreach($newConvs as $c)
+                                    @php
+                                        $cSrc = (string) ($c['extra']['source'] ?? '');
+                                        $cDst = (string) ($c['extra']['destination'] ?? '');
+                                        $cFilter = array_filter(['src' => $cSrc, 'dst' => $cDst], static fn (string $v): bool => $v !== '');
+                                        $cIfs = is_array($c['interfaces'] ?? null) ? $c['interfaces'] : [];
+                                        $cPrimary = $cIfs[0] ?? null;
+                                        $cExtra = array_slice($cIfs, 1);
+                                        $cExtraList = [];
+                                        foreach ($cExtra as $alt) {
+                                            $aIn = $alt['in'] ?? null;
+                                            $aOut = $alt['out'] ?? null;
+                                            $cExtraList[] = ($aIn && $aOut) ? ($aIn === $aOut ? $aIn : $aIn.' → '.$aOut) : ($aIn ? 'in: '.$aIn : 'out: '.$aOut);
+                                        }
+                                    @endphp
                                     <tr>
-                                        <td><a href="{{ route('akvorado.investigator', ['target' => $c['extra']['source'] ?? '']) }}"><code>{{ $c['extra']['source'] ?? '' }}</code></a></td>
-                                        <td><a href="{{ route('akvorado.investigator', ['target' => $c['extra']['destination'] ?? '']) }}"><code>{{ $c['extra']['destination'] ?? '' }}</code></a></td>
+                                        <td><a href="{{ route('akvorado.investigator', ['target' => $cSrc]) }}"><code>{{ $cSrc }}</code></a></td>
+                                        <td><a href="{{ route('akvorado.investigator', ['target' => $cDst]) }}"><code>{{ $cDst }}</code></a></td>
+                                        @if($showSwitchPorts)
+                                            <td>
+                                                @if($cPrimary !== null)
+                                                    @php
+                                                        $inName = $cPrimary['in'] ?? null;
+                                                        $outName = $cPrimary['out'] ?? null;
+                                                        $inMeta = $inName !== null ? ($switchPortMap[$inName] ?? null) : null;
+                                                        $outMeta = $outName !== null ? ($switchPortMap[$outName] ?? null) : null;
+                                                    @endphp
+                                                    <span class="akv-port-cell">
+                                                        @if($inName !== null && $outName !== null && $inName === $outName)
+                                                            @if($inMeta !== null)
+                                                                <a class="akv-port-badge" href="{{ $anomDrillUrl($cFilter + ['port' => $inMeta['port_id']]) }}" title="Switch port {{ $inName }}{{ $inMeta['ifAlias'] !== '' ? ' — '.$inMeta['ifAlias'] : '' }} · Click to inspect">{{ $inName }}</a>
+                                                            @else
+                                                                <span class="akv-port-badge" title="Observed switch interface {{ $inName }}">{{ $inName }}</span>
+                                                            @endif
+                                                        @else
+                                                            @if($inName !== null)
+                                                                @if($outName === null)<span class="akv-port-dir">in:</span>@endif
+                                                                @if($inMeta !== null)
+                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($cFilter + ['port' => $inMeta['port_id']]) }}" title="Ingress switch port {{ $inName }}{{ $inMeta['ifAlias'] !== '' ? ' — '.$inMeta['ifAlias'] : '' }} · Click to inspect">{{ $inName }}</a>
+                                                                @else
+                                                                    <span class="akv-port-badge" title="Observed ingress switch interface {{ $inName }}">{{ $inName }}</span>
+                                                                @endif
+                                                            @endif
+                                                            @if($inName !== null && $outName !== null)
+                                                                <span class="akv-port-arrow" aria-hidden="true">→</span>
+                                                            @endif
+                                                            @if($outName !== null)
+                                                                @if($inName === null)<span class="akv-port-dir">out:</span>@endif
+                                                                @if($outMeta !== null)
+                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($cFilter + ['port' => $outMeta['port_id']]) }}" title="Egress switch port {{ $outName }}{{ $outMeta['ifAlias'] !== '' ? ' — '.$outMeta['ifAlias'] : '' }} · Click to inspect">{{ $outName }}</a>
+                                                                @else
+                                                                    <span class="akv-port-badge" title="Observed egress switch interface {{ $outName }}">{{ $outName }}</span>
+                                                                @endif
+                                                            @endif
+                                                        @endif
+                                                        @if(count($cExtraList) > 0)
+                                                            <span class="akv-port-more" title="Also observed on: {{ implode(', ', $cExtraList) }}">+{{ count($cExtraList) }}</span>
+                                                        @endif
+                                                    </span>
+                                                @else
+                                                    <span class="text-muted">—</span>
+                                                @endif
+                                            </td>
+                                        @endif
                                         <td><span class="akv-anom-badge off">{{ $c['statusLabel'] ?? 'Newly observed within available telemetry' }}</span></td>
-                                        <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $c['bps']) }}</td>
+                                        <td style="text-align:right;font-weight:600;white-space:nowrap">{{ $fmt::bitrate((float) $c['bps']) }}</td>
                                     </tr>
                                 @endforeach
                             </tbody>

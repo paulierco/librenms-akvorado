@@ -222,8 +222,17 @@ final class AkvoradoTab implements DeviceTab
             $forceRefresh = in_array((string) $request->query('refresh', ''), ['1', 'true', 'yes'], true)
                 && Gate::allows('plugin.admin');
 
+            $switchPortMap = [];
+            if ($port === null) {
+                $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
+                $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
+                    ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifAlias']);
+                $switchPortMap = self::buildSwitchPortMap($ports);
+            }
+
             return [
                 'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh),
+                'switchPortMap' => $switchPortMap,
                 'exporterReady' => false,
                 'selectedPort' => $port,
                 'period' => $minutes,
@@ -336,25 +345,7 @@ final class AkvoradoTab implements DeviceTab
         $panel['queryMs'] = (int) round((microtime(true) - $t0) * 1000);
         // Only authorized, visible ports may be targets of switch-port / Sankey click-through.
         // Ignore ambiguous ifNames; never pick a random port from a stack.
-        $switchPortMap = [];
-        $duplicates = [];
-        foreach ($ports as $candidate) {
-            $name = trim((string) ($candidate->ifName ?? ''));
-            $portId = (int) ($candidate->port_id ?? 0);
-            if ($name === '' || $portId <= 0) {
-                continue;
-            }
-            if (isset($switchPortMap[$name])) {
-                $duplicates[$name] = true;
-            }
-            $switchPortMap[$name] = [
-                'port_id' => $portId,
-                'ifAlias' => trim((string) ($candidate->ifAlias ?? '')),
-            ];
-        }
-        foreach ($duplicates as $name => $_) {
-            unset($switchPortMap[$name]);
-        }
+        $switchPortMap = self::buildSwitchPortMap($ports);
         $panel['switchPortMap'] = $switchPortMap;
         if ($showSankey) {
             $panel['sankeyPortMap'] = array_map(static fn (array $p): int => $p['port_id'], $switchPortMap);
@@ -386,6 +377,37 @@ final class AkvoradoTab implements DeviceTab
             'layer2Options' => $layer2Options,
             'focus' => $focus, 'bounds' => $bounds,
         ];
+    }
+
+    /**
+     * Index authorized, unambiguous switch interfaces by ifName for click-through badges.
+     *
+     * @param iterable<int,object> $ports
+     * @return array<string,array{port_id:int,ifAlias:string}>
+     */
+    private static function buildSwitchPortMap(iterable $ports): array
+    {
+        $switchPortMap = [];
+        $duplicates = [];
+        foreach ($ports as $candidate) {
+            $name = trim((string) ($candidate->ifName ?? ''));
+            $portId = (int) ($candidate->port_id ?? 0);
+            if ($name === '' || $portId <= 0) {
+                continue;
+            }
+            if (isset($switchPortMap[$name])) {
+                $duplicates[$name] = true;
+            }
+            $switchPortMap[$name] = [
+                'port_id' => $portId,
+                'ifAlias' => trim((string) ($candidate->ifAlias ?? '')),
+            ];
+        }
+        foreach ($duplicates as $name => $_) {
+            unset($switchPortMap[$name]);
+        }
+
+        return $switchPortMap;
     }
 
 }

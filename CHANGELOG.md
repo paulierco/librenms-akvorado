@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.34.2
+
+- **Switch Port (`ifName`) Column on Anomalies — Unexpected Destination Ports & New Conversations:**
+  - Added a clickable **Switch port** (`InIfName → OutIfName`) column to **Unexpected Destination Ports** and **New Conversations** on switch-level **Anomalies** (`section=anomalies`) views.
+  - Uses targeted, cached Akvorado Sankey lookups (`['Proto', 'DstPort', 'InIfName', 'OutIfName']` and `['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName']`) scoped strictly to the detected unexpected ports and new conversations so high-volume baseline traffic (e.g. `TCP/443`) cannot crowd them out of top-N rankings; degrades gracefully if unavailable and skips extra lookups when already scoped to a single interface.
+  - Clicking a matched LibreNMS switch port badge (with `ifAlias` tooltip) opens that interface on the switch's Akvorado tab filtered directly to the unexpected protocol/port (or conversation) and exact anomaly window; clicking any **Protocol / Port** pill also drills directly into that service in the anomaly window.
+  - Fixed PHP float array key truncation on the **Anomalies** filter form (`0.5 Mbps`, `Z ≥ 2.5`, `Z ≥ 3.5` options now preserve exact decimal values and selected state without PHP 8.2+ deprecation notices) and improved dark-mode contrast on protocol/port code badges.
+
 ## v0.34.1
 
 - **Context-Aware Site & Fleet Links from Device Tabs:**

@@ -1053,85 +1053,8 @@ final class AnomalyDetectionService
             $ppsStatus = 'observation_unavailable';
         }
 
-        // Verified novel conversations: run bounded targeted historical queries for candidates
-        // missing from the top-50 historical ranking so long-standing low-rank flows (e.g. PLC->SCADA)
-        // are never falsely classified as new.
-        $mapConv = static fn (array $rows): array => array_map(
-            static fn (array $r): array => [
-                'key' => $r['source'].'->'.$r['destination'],
-                'label' => $r['source'].' → '.$r['destination'],
-                'bps' => (float) $r['bps'],
-                'extra' => ['source' => $r['source'], 'destination' => $r['destination']],
-            ],
-            $rows
-        );
-        $convCurrent = ($raw['conv_obs'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_obs'], 25)) : [];
-        $convBaseline = ($raw['conv_base'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_base'], 50)) : null;
-
-        $targetedPresence = [];
-        if ($convBaseline !== null && $convCurrent !== []) {
-            $candidates = self::detectNovelItems($convCurrent, $convBaseline, $minBps * 0.25, self::MAX_TARGETED_CONV_CHECKS);
-            $verifyReqs = [];
-            foreach ($candidates as $cand) {
-                $src = (string) ($cand['extra']['source'] ?? '');
-                $dst = (string) ($cand['extra']['destination'] ?? '');
-                if (filter_var($src, FILTER_VALIDATE_IP) === false || filter_var($dst, FILTER_VALIDATE_IP) === false) {
-                    continue;
-                }
-                $verifyReqs[$cand['key']] = [
-                    'endpoint' => 'graph/line',
-                    'payload' => [
-                        'start' => $baseStartIso,
-                        'end' => $obsStartIso,
-                        'filter' => '('.$baseFilter.') AND SrcAddr = '.$src.' AND DstAddr = '.$dst,
-                        'dimensions' => [],
-                        'limit' => 1,
-                        'limitType' => 'avg',
-                        'units' => 'l3bps',
-                        'points' => 4,
-                    ],
-                ];
-            }
-            if ($verifyReqs !== []) {
-                try {
-                    $verifyRes = $this->client->postPool($verifyReqs);
-                    foreach ($verifyReqs as $k => $_) {
-                        $res = $verifyRes[$k] ?? null;
-                        if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
-                            $targetedPresence[$k] = null;
-                            continue;
-                        }
-                        $pts = self::extractLinePoints($res['data']);
-                        $observedHistorically = false;
-                        foreach ($pts as $p) {
-                            if ($p['value'] > 0.0) {
-                                $observedHistorically = true;
-                                break;
-                            }
-                        }
-                        $targetedPresence[$k] = $observedHistorically;
-                    }
-                } catch (\Throwable) {
-                    foreach ($verifyReqs as $k => $_) {
-                        $targetedPresence[$k] = null;
-                    }
-                }
-            }
-        }
-
-        $convNovelty = self::classifyConversationNovelty(
-            $convCurrent,
-            $convBaseline,
-            $targetedPresence,
-            $minBps * 0.25,
-            10
-        );
-        $newConversations = $convNovelty['confirmedNew'];
-        $outsideRankingConversations = $convNovelty['outsideRanking'];
-        $unverifiedConversations = $convNovelty['unverified'];
-
-        // Unexpected destination ports — use FlowFormatter::portAnalytics() (up to 50 historical / 25 recent)
-        // instead of the 12-slice donut chart formatter.
+        // Unexpected destination ports — compute before secondary pool so we can resolve
+        // switch interfaces (InIfName/OutIfName) for them in parallel with conversation verification.
         $mapPorts = static fn (array $rows, int $lim): array => array_map(
             static fn (array $r): array => [
                 'key' => $r['label'],
@@ -1149,6 +1072,204 @@ final class AnomalyDetectionService
                 10
             )
             : [];
+
+        // Verified novel conversations: run bounded targeted historical queries for candidates
+        // missing from the top-50 historical ranking so long-standing low-rank flows (e.g. PLC->SCADA)
+        // are never falsely classified as new.
+        $mapConv = static fn (array $rows): array => array_map(
+            static fn (array $r): array => [
+                'key' => $r['source'].'->'.$r['destination'],
+                'label' => $r['source'].' → '.$r['destination'],
+                'bps' => (float) $r['bps'],
+                'extra' => ['source' => $r['source'], 'destination' => $r['destination']],
+            ],
+            $rows
+        );
+        $convCurrent = ($raw['conv_obs'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_obs'], 25)) : [];
+        $convBaseline = ($raw['conv_base'] ?? null) !== null ? $mapConv(FlowFormatter::conversations($raw['conv_base'], 50)) : null;
+
+        $targetedPresence = [];
+        $verifyReqs = [];
+        $convVerifyKeys = [];
+        $convIfClauses = [];
+        if ($convBaseline !== null && $convCurrent !== []) {
+            $candidates = self::detectNovelItems($convCurrent, $convBaseline, $minBps * 0.25, self::MAX_TARGETED_CONV_CHECKS);
+            foreach ($candidates as $cand) {
+                $src = (string) ($cand['extra']['source'] ?? '');
+                $dst = (string) ($cand['extra']['destination'] ?? '');
+                if (filter_var($src, FILTER_VALIDATE_IP) === false || filter_var($dst, FILTER_VALIDATE_IP) === false) {
+                    continue;
+                }
+                $reqKey = 'conv::'.$cand['key'];
+                $convVerifyKeys[$reqKey] = $cand['key'];
+                $convIfClauses[] = '(SrcAddr = '.$src.' AND DstAddr = '.$dst.')';
+                $verifyReqs[$reqKey] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $baseStartIso,
+                        'end' => $obsStartIso,
+                        'filter' => '('.$baseFilter.') AND SrcAddr = '.$src.' AND DstAddr = '.$dst,
+                        'dimensions' => [],
+                        'limit' => 1,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 4,
+                    ],
+                ];
+            }
+        }
+
+        // On entire-switch views ($ifName === null), enrich Unexpected Destination Ports and
+        // New Conversations with observed switch interfaces (InIfName / OutIfName) via targeted
+        // filters so high-volume normal ports (e.g. TCP/443) cannot crowd them out of top-N.
+        $portIfMap = [];
+        $convIfMap = [];
+        $portIfClauses = [];
+        if ($ifName === null && $newPorts !== []) {
+            foreach ($newPorts as $np) {
+                $pNum = (string) ($np['extra']['port'] ?? '');
+                $prNum = (string) ($np['extra']['proto'] ?? '');
+                if (! ctype_digit($pNum) || (int) $pNum < 1 || (int) $pNum > 65535) {
+                    continue;
+                }
+                if ($prNum !== '' && ctype_digit($prNum) && (int) $prNum <= 255) {
+                    $portIfClauses[] = '(Proto = '.$prNum.' AND DstPort = '.$pNum.')';
+                } else {
+                    $portIfClauses[] = 'DstPort = '.$pNum;
+                }
+            }
+        }
+
+        $ifCacheKey = null;
+        $ifCached = null;
+        if ($ifName === null && ($portIfClauses !== [] || $convIfClauses !== [])) {
+            $ifCacheKey = 'akvorado-flow-v0342-anom-if:'.hash('sha256', json_encode([
+                'url' => (string) config('akvorado-flow.url', ''),
+                'filter' => $baseFilter,
+                'obsStart' => $obsStartIso,
+                'end' => $endIso,
+                'ports' => $portIfClauses,
+                'convs' => $convIfClauses,
+            ]));
+            try {
+                $cachedIf = $forceRefresh ? null : Cache::get($ifCacheKey);
+                if (is_array($cachedIf)) {
+                    $ifCached = $cachedIf;
+                    $portIfMap = is_array($cachedIf['ports'] ?? null) ? $cachedIf['ports'] : [];
+                    $convIfMap = is_array($cachedIf['convs'] ?? null) ? $cachedIf['convs'] : [];
+                }
+            } catch (\Throwable) {
+                $ifCached = null;
+            }
+            if ($ifCached === null) {
+                if ($portIfClauses !== []) {
+                    $verifyReqs['__port_if'] = [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $obsStartIso,
+                            'end' => $endIso,
+                            'filter' => '('.$baseFilter.') AND ('.implode(' OR ', $portIfClauses).')',
+                            'dimensions' => ['Proto', 'DstPort', 'InIfName', 'OutIfName'],
+                            'limit' => 60,
+                            'limitType' => 'avg',
+                            'units' => 'l3bps',
+                            'bidirectional' => false,
+                        ],
+                    ];
+                }
+                if ($convIfClauses !== []) {
+                    $verifyReqs['__conv_if'] = [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $obsStartIso,
+                            'end' => $endIso,
+                            'filter' => '('.$baseFilter.') AND ('.implode(' OR ', $convIfClauses).')',
+                            'dimensions' => ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'],
+                            'limit' => 40,
+                            'limitType' => 'avg',
+                            'units' => 'l3bps',
+                            'bidirectional' => false,
+                        ],
+                    ];
+                }
+            }
+        }
+
+        if ($verifyReqs !== []) {
+            try {
+                $verifyRes = $this->client->postPool($verifyReqs);
+                foreach ($convVerifyKeys as $reqKey => $convKey) {
+                    $res = $verifyRes[$reqKey] ?? null;
+                    if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
+                        $targetedPresence[$convKey] = null;
+                        continue;
+                    }
+                    $pts = self::extractLinePoints($res['data']);
+                    $observedHistorically = false;
+                    foreach ($pts as $p) {
+                        if ($p['value'] > 0.0) {
+                            $observedHistorically = true;
+                            break;
+                        }
+                    }
+                    $targetedPresence[$convKey] = $observedHistorically;
+                }
+                if ($ifCached === null && $ifCacheKey !== null) {
+                    $ifOk = true;
+                    if (isset($verifyReqs['__port_if'])) {
+                        $pRes = $verifyRes['__port_if'] ?? null;
+                        if (is_array($pRes) && ! empty($pRes['ok']) && is_array($pRes['data'] ?? null)) {
+                            $portIfMap = FlowFormatter::portInterfaces($pRes['data'], 80);
+                        } else {
+                            $ifOk = false;
+                        }
+                    }
+                    if (isset($verifyReqs['__conv_if'])) {
+                        $cRes = $verifyRes['__conv_if'] ?? null;
+                        if (is_array($cRes) && ! empty($cRes['ok']) && is_array($cRes['data'] ?? null)) {
+                            $convIfMap = FlowFormatter::conversationInterfaces($cRes['data'], 60)['byPair'];
+                        } else {
+                            $ifOk = false;
+                        }
+                    }
+                    if ($ifOk && $cacheTtl > 0) {
+                        try {
+                            Cache::put($ifCacheKey, ['ports' => $portIfMap, 'convs' => $convIfMap], $cacheTtl);
+                        } catch (\Throwable) {
+                            // Non-fatal cache write failure
+                        }
+                    }
+                }
+            } catch (\Throwable) {
+                foreach ($convVerifyKeys as $convKey) {
+                    $targetedPresence[$convKey] = null;
+                }
+            }
+        }
+
+        foreach ($newPorts as $idx => $np) {
+            $newPorts[$idx]['interfaces'] = $ifName !== null
+                ? [['in' => $ifName, 'out' => $ifName, 'bps' => (float) ($np['bps'] ?? 0.0)]]
+                : ($portIfMap[$np['key']] ?? []);
+        }
+
+        $convNovelty = self::classifyConversationNovelty(
+            $convCurrent,
+            $convBaseline,
+            $targetedPresence,
+            $minBps * 0.25,
+            10
+        );
+        $newConversations = $convNovelty['confirmedNew'];
+        foreach ($newConversations as $idx => $nc) {
+            $cSrc = (string) ($nc['extra']['source'] ?? '');
+            $cDst = (string) ($nc['extra']['destination'] ?? '');
+            $newConversations[$idx]['interfaces'] = $ifName !== null
+                ? [['in' => $ifName, 'out' => $ifName, 'bps' => (float) ($nc['bps'] ?? 0.0)]]
+                : ($convIfMap[$cSrc."\0".$cDst] ?? []);
+        }
+        $outsideRankingConversations = $convNovelty['outsideRanking'];
+        $unverifiedConversations = $convNovelty['unverified'];
 
         // New destination countries & ASNs (when advertised)
         $mapRank = static function (?array $payload, string $dim): array {

@@ -689,6 +689,78 @@ final class FlowFormatter
     }
 
     /**
+     * Index Akvorado observed switch interfaces (`InIfName`, `OutIfName`) from a 4-column
+     * `['Proto', 'DstPort', 'InIfName', 'OutIfName']` Sankey response, keyed by canonical
+     * `PROTO/PORT` (matching `portAnalytics()` labels, e.g. `TCP/443`, `UDP/53`).
+     *
+     * @return array<string, list<array{in:?string,out:?string,bps:float}>>
+     */
+    public static function portInterfaces(array $payload, int $limit = 80): array
+    {
+        $rows = $payload['rows'] ?? null;
+        $rates = $payload['xps'] ?? null;
+        if (! is_array($rows) || ! is_array($rates) || count($rows) !== count($rates)) {
+            return [];
+        }
+
+        $buckets = [];
+        $processed = 0;
+        $cap = max(1, min(250, $limit));
+        $placeholderPorts = ['', '0', 'other'];
+
+        foreach ($rows as $i => $row) {
+            if ($processed >= $cap) {
+                break;
+            }
+            if (! is_array($row) || count($row) < 4 || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $bps = $rates[$i] ?? null;
+            if (! is_numeric($bps) || (float) $bps <= 0.0 || ! is_finite((float) $bps)) {
+                continue;
+            }
+            $rawPort = trim((string) ($row[1] ?? ''));
+            if (in_array(strtolower($rawPort), $placeholderPorts, true)) {
+                continue;
+            }
+            $port = self::normalizePort($rawPort);
+            if ($port === null || $port === '0') {
+                continue;
+            }
+            $rawProto = trim((string) ($row[0] ?? '?'));
+            $protocol = match (strtolower($rawProto)) {
+                '6', 'tcp' => 'TCP',
+                '17', 'udp' => 'UDP',
+                '1', 'icmp' => 'ICMP',
+                '58', 'icmpv6' => 'ICMPv6',
+                default => $rawProto,
+            };
+            $inIf = self::isUsableInterfaceName($row[2] ?? null) ? trim((string) $row[2]) : null;
+            $outIf = self::isUsableInterfaceName($row[3] ?? null) ? trim((string) $row[3]) : null;
+            if ($inIf === null && $outIf === null) {
+                continue;
+            }
+            $processed++;
+
+            $svcKey = substr($protocol.'/'.$port, 0, 80);
+            $ifKey = ($inIf ?? '')."\0".($outIf ?? '');
+            if (! isset($buckets[$svcKey][$ifKey])) {
+                $buckets[$svcKey][$ifKey] = ['in' => $inIf, 'out' => $outIf, 'bps' => 0.0];
+            }
+            $buckets[$svcKey][$ifKey]['bps'] += (float) $bps;
+        }
+
+        $out = [];
+        foreach ($buckets as $svcKey => $entries) {
+            $list = array_values($entries);
+            usort($list, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
+            $out[$svcKey] = array_slice($list, 0, 4);
+        }
+
+        return $out;
+    }
+
+    /**
      * Aggregate top observed TCP/UDP service ports per conversation pair, source IP, and
      * destination IP directly from already-fetched `detailedFlows` (zero extra API calls).
      *
