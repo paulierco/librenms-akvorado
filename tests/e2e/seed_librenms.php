@@ -417,7 +417,8 @@ try {
 
         case 'flush-cache': {
             Cache::flush();
-            echo json_encode(['ok' => true], JSON_THROW_ON_ERROR)."\n";
+            Artisan::call('cache:clear');
+            echo json_encode(['ok' => true, 'store' => config('cache.default')], JSON_THROW_ON_ERROR)."\n";
             break;
         }
 

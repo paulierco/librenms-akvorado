@@ -1060,22 +1060,33 @@ def run_stopped_phase(args: argparse.Namespace) -> dict[str, Any]:
     ]
 
     timings: list[str] = []
+    failures: list[str] = []
     for label, path, required_groups in pages:
         st, body, elapsed = admin_sess.get(path, timeout=20.0)
+        page_errs: list[str] = []
         if st != 200:
-            raise CheckFailure(f"A4 #9 {label} returned HTTP {st} with Akvorado stopped")
+            page_errs.append(f"HTTP {st}")
         if elapsed >= 15.0:
-            raise CheckFailure(f"A4 #9 {label} took {elapsed:.2f}s (must be < 15s)")
+            page_errs.append(f"took {elapsed:.2f}s (must be < 15s)")
         vis = visible_html_text(body)
         for group in required_groups:
             if not any(phrase in vis for phrase in group):
-                raise CheckFailure(
-                    f"A4 #9 {label} missing exact visible error message {group!r} (stripped <script>/<style>/comments)"
-                )
-        assert_no_fake_zero_metrics(label, body)
+                page_errs.append(f"missing exact visible error {group!r}")
+        try:
+            assert_no_fake_zero_metrics(label, body)
+        except CheckFailure as zerr:
+            page_errs.append(str(zerr))
+        if page_errs:
+            msg = f"A4 #9 {label} ({elapsed:.2f}s): " + "; ".join(page_errs)
+            print("FAIL " + msg, flush=True)
+            failures.append(msg)
+        else:
+            print(f"PASS A4 #9 {label}: HTTP 200 in {elapsed:.2f}s (exact visible error, no fake 0)", flush=True)
         timings.append(f"{label}={elapsed:.2f}s")
 
     assert_no_php_errors(read_librenms_log_since(args.compose_file, args.project, log_path, log_offset), "akvorado-stopped")
+    if failures:
+        raise CheckFailure(" | ".join(failures))
     print("PASS A4 #9 Akvorado stopped (<15s, exact visible errors, no fake 0): " + ", ".join(timings), flush=True)
     return {"timings": timings}
 

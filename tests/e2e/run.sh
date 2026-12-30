@@ -303,6 +303,10 @@ python3 "${SCRIPT_DIR}/report.py" mcp-rows "$mcp_q_cold" "$mcp_q_warm" "$mcp_a_c
 
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php cleanup-scale
 
+echo ""
+cat "$SPEED_MD"
+echo ""
+
 # 9. A4 #9: Stop Akvorado console, flush cache, verify all pages open < 15s with clear error (never fake 0)
 echo "Stopping akvorado-console for A4 #9 outage check ..."
 dc stop akvorado-console
