@@ -287,7 +287,7 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Target host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=16343, help="Target UDP port (default: 16343)")
     parser.add_argument("--manifest", required=True, help="Output JSON manifest path")
-    parser.add_argument("--delay-ms", type=float, default=2.0, help="Delay between UDP datagrams in ms")
+    parser.add_argument("--delay-ms", type=float, default=3.0, help="Delay between UDP datagrams in ms")
     args = parser.parse_args()
 
     streams = traffic_plan()
@@ -303,6 +303,10 @@ def main() -> int:
 
     summary: dict[str, dict[str, int]] = {}
 
+    # Build per-stream datagram queues and interleave across all switches/streams so every
+    # switch spans multiple distinct TimeReceived seconds (Akvorado v2.0.0 Sankey divides by
+    # MAX(TimeReceived) - MIN(TimeReceived), which divides by zero if all flows land in 1 second).
+    stream_jobs: list[dict[str, Any]] = []
     for st in streams:
         exporter = st["exporter"]
         sw = st["switch"]
@@ -322,26 +326,6 @@ def main() -> int:
                 "all_l2_bytes": 0, "entering_l2_bytes": 0, "leaving_l2_bytes": 0,
             },
         )
-
-        remaining = n_samples
-        while remaining > 0:
-            batch = min(SAMPLES_PER_DATAGRAM, remaining)
-            encoded_samples = []
-            for _ in range(batch):
-                sample_seq[exporter] += 1
-                encoded_samples.append(
-                    build_flow_sample(sample_seq[exporter], st["in_if"], st["out_if"], raw_hdr)
-                )
-            dgram_seq[exporter] += 1
-            uptime_ms = 600_000 + int((time.monotonic() - t0) * 1000)
-            pkt = build_sflow_datagram(exporter, dgram_seq[exporter], uptime_ms, encoded_samples)
-            sock.sendto(pkt, (args.host, args.port))
-            total_datagrams += 1
-            total_samples += batch
-            remaining -= batch
-            if args.delay_ms > 0:
-                time.sleep(args.delay_ms / 1000.0)
-
         l3 = n_samples * SAMPLING_RATE * L3_BYTES_PER_PACKET
         l2 = n_samples * SAMPLING_RATE * L2_BYTES_PER_PACKET
         sw_sum["all_samples"] += n_samples
@@ -350,6 +334,49 @@ def main() -> int:
         sw_sum[f"{kind}_samples"] += n_samples
         sw_sum[f"{kind}_l3_bytes"] += l3
         sw_sum[f"{kind}_l2_bytes"] += l2
+
+        batches: list[int] = []
+        rem = n_samples
+        while rem > 0:
+            b = min(SAMPLES_PER_DATAGRAM, rem)
+            batches.append(b)
+            rem -= b
+
+        stream_jobs.append({
+            "exporter": exporter,
+            "in_if": st["in_if"],
+            "out_if": st["out_if"],
+            "raw_hdr": raw_hdr,
+            "batches": batches,
+        })
+
+    # Spread each stream evenly across the total timeline using fractional scheduling
+    # so 50-datagram streams (S3) and 100-datagram streams (S1, S2) all start at t=0 and end at t=end.
+    max_batches = max(len(j["batches"]) for j in stream_jobs)
+    scheduled: list[tuple[float, dict[str, Any], int]] = []
+    for s_idx, job in enumerate(stream_jobs):
+        n_b = len(job["batches"])
+        for b_idx, batch_size in enumerate(job["batches"]):
+            pos = (b_idx / max(1, n_b - 1)) if n_b > 1 else 0.5
+            scheduled.append((pos * max_batches + s_idx * 1e-4, job, batch_size))
+    scheduled.sort(key=lambda item: item[0])
+
+    for _, job, batch in scheduled:
+        exporter = job["exporter"]
+        encoded_samples = []
+        for _ in range(batch):
+            sample_seq[exporter] += 1
+            encoded_samples.append(
+                build_flow_sample(sample_seq[exporter], job["in_if"], job["out_if"], job["raw_hdr"])
+            )
+        dgram_seq[exporter] += 1
+        uptime_ms = 600_000 + int((time.monotonic() - t0) * 1000)
+        pkt = build_sflow_datagram(exporter, dgram_seq[exporter], uptime_ms, encoded_samples)
+        sock.sendto(pkt, (args.host, args.port))
+        total_datagrams += 1
+        total_samples += batch
+        if args.delay_ms > 0:
+            time.sleep(args.delay_ms / 1000.0)
 
     end_ts = int(time.time())
     sock.close()

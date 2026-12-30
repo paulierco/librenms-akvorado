@@ -52,7 +52,22 @@ case "$MODE" in
       && php artisan config:clear \
       && php artisan view:clear \
       && php artisan route:clear
-    echo "Installed community/librenms-akvorado $VERSION successfully."
+    # Verify Composer actually installed the requested version (never silently stay on an older version)
+    INSTALLED_VER="$(php -r '
+      $j = json_decode((string) file_get_contents("/opt/librenms/vendor/composer/installed.json"), true);
+      foreach (($j["packages"] ?? $j ?? []) as $p) {
+        if (($p["name"] ?? "") === "community/librenms-akvorado") {
+          echo ltrim((string) ($p["version"] ?? ""), "v");
+          exit(0);
+        }
+      }
+      exit(1);
+    ')"
+    if [ "$INSTALLED_VER" != "$VERSION" ]; then
+      echo "ERROR: Expected community/librenms-akvorado $VERSION in vendor/composer/installed.json, got ${INSTALLED_VER:-missing}." >&2
+      exit 1
+    fi
+    echo "Installed community/librenms-akvorado $VERSION successfully (verified in vendor/composer/installed.json)."
     ;;
 
   *)

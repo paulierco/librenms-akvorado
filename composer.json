@@ -15,7 +15,7 @@
     "librenms/plugin-interfaces": "^1.0",
     "illuminate/support": "^12.41.1 || ^13.0",
     "illuminate/http": "^12.41.1 || ^13.0",
-    "laravel/mcp": "^1.4"
+    "laravel/mcp": "^1.2.1"
   },
   "require-dev": {
     "laravel/framework": "^12.41.1 || ^13.0",

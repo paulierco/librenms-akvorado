@@ -67,7 +67,7 @@ Verified automatically by the real Akvorado + LibreNMS end-to-end test suite in 
 
 | Component | Oldest verified release | Newest verified release | Notes |
 | --- | --- | --- | --- |
-| **LibreNMS** | **26.12.0** | **26.12.2** | Requires PHP 8.2+ (8.4 in LibreNMS 26.12.x), Laravel 12.41.1+ or 13.x (for `laravel/mcp ^1.4`), and `App\Graphs\Rrd\RrdSeriesReader` (introduced in 26.12.0, required by the historical RRD double-counting check). |
+| **LibreNMS** | **26.12.0** | **26.12.2** | Requires PHP 8.2+ (8.4 in LibreNMS 26.12.x), Laravel 12.41.1+ or 13.x (`laravel/mcp ^1.2.1`, matching LibreNMS 26.12.x's locked `1.2.1` as well as `1.4+`), and `App\Graphs\Rrd\RrdSeriesReader` (introduced in 26.12.0, required by the historical RRD double-counting check). |
 | **Akvorado** | **2.0.0** | **2026.12.0** | Requires Akvorado v2 (`orchestrator`/`inlet`/`outlet`/`console`) with `/api/v0/console/*` endpoints and static/SNMP interface metadata. |
 
 A separate non-blocking weekly GitHub Actions workflow also tests against LibreNMS `edge` (`master`) and Akvorado `main`.
@@ -86,7 +86,7 @@ If a switch exposes no `ports_stack` rows (for example, some AOS7 models) or a m
 
 ## Install
 
-Use LibreNMS 26.12.0 or newer with Composer plugins and the device tab registry. As of **v0.38.0**, the plugin requires **PHP 8.2 or later** and **Laravel 12.41.1+ or 13.x** (support for Laravel 11 was dropped to support the official `laravel/mcp ^1.4` package). The LibreNMS web server must be able to reach the Akvorado Console API.
+Use LibreNMS 26.12.0 or newer with Composer plugins and the device tab registry. As of **v0.38.0**, the plugin requires **PHP 8.2 or later** and **Laravel 12.41.1+ or 13.x** (support for Laravel 11 was dropped to support the official `laravel/mcp` package; `v0.39.0` lowers the constraint to `^1.2.1` so `./lnms plugin:add` succeeds on LibreNMS 26.12.x, which pins `laravel/mcp 1.2.1` in its lockfile). The LibreNMS web server must be able to reach the Akvorado Console API.
 
 From the LibreNMS install directory, as the user that runs LibreNMS updates:
 
@@ -138,7 +138,7 @@ AKVORADO_FLOW_EXPORTER_MAP='{"123":"192.0.2.10","switch.example.net":"192.0.2.20
 | AKVORADO_FLOW_CUSTOM_PORT_NAMES | Empty | Custom display-only port service names (`UDP/51835=WireGuard`, `8443=UniFi`, one per line; blank lines and `#` comments preserved) |
 | AKVORADO_FLOW_COMMUNITY_PORT_NAMES | false | Opt-in bundled Wikipedia community port names (CC BY-SA 4.0, loaded offline with zero external requests) |
 | AKVORADO_FLOW_EXPORTER_RECORD_MODES | `{}` | Per-exporter JSON map (`{"device_id":"leaving"|"entering"}`) choosing which sFlow/NetFlow records to count instead of scaling double-counted totals |
-| AKVORADO_FLOW_MCP_ENABLED | false | Opt-in built-in read-only MCP server at `POST /api/v1/akvorado/mcp` (requires `laravel/mcp ^1.4`; returns HTTP 404 when off) |
+| AKVORADO_FLOW_MCP_ENABLED | false | Opt-in built-in read-only MCP server at `POST /api/v1/akvorado/mcp` (requires `laravel/mcp ^1.2.1`; returns HTTP 404 when off) |
 | AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
 | AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
 
@@ -200,7 +200,7 @@ Reported prefix grouping uses the prefixes recorded by Akvorado. Click a specifi
 
 ## Use with AI apps (MCP)
 
-The plugin includes an optional, read-only Model Context Protocol (MCP) server at `POST /api/v1/akvorado/mcp` powered by `laravel/mcp` (`^1.4`). It supports both the stateless `2026-07-28` protocol and legacy `initialize`-based clients (`2025-11-25`, `2025-06-18`). It uses the same shared analytics service, record modes, LAG names, custom port names, and LibreNMS device/port permissions as the web UI and REST API v1.
+The plugin includes an optional, read-only Model Context Protocol (MCP) server at `POST /api/v1/akvorado/mcp` powered by `laravel/mcp` (`^1.2.1`). It supports both the stateless `2026-07-28` protocol and legacy `initialize`-based clients (`2025-11-25`, `2025-06-18`). It uses the same shared analytics service, record modes, LAG names, custom port names, and LibreNMS device/port permissions as the web UI and REST API v1.
 
 ### Setup
 
