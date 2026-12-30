@@ -355,7 +355,10 @@
         .akv-viz .akv-native-graph {min-width:0;border:1px solid var(--akv-border);padding:9px;border-radius:7px;background:var(--akv-graph-bg)}
         .akv-viz .akv-native-graph .akv-row {margin:0 0 4px}
         .akv-viz .akv-native-graph img {display:block;width:100%;height:auto;max-height:350px;object-fit:contain;background:var(--akv-graph-bg)}
-        .akv-viz .akv-sankey-frame {overflow-x:auto; background:var(--akv-surface); border:1px solid var(--akv-info-border);border-radius:9px; margin-top:10px; padding:10px}
+        .akv-viz .akv-health-picker { margin:12px 0 14px; padding:14px 16px; border:1px solid var(--akv-border); border-radius:8px; background:var(--akv-surface); }
+        .akv-viz .akv-health-picker-form { display:flex; flex-wrap:wrap; gap:8px 10px; align-items:center; margin-top:8px; }
+        .akv-viz .akv-health-quick { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:10px; }
+        .akv-viz .akv-sankey-frame {overflow-x:auto; background:var(--akv-surface); border:1px solid var(--akv-info-border);border-radius:9px; margin-top:10px; padding:14px 12px}
         .akv-viz .akv-sankey-frame.akv-sankey-fullscreen { position:fixed;inset:0;z-index:9999;background:var(--akv-surface,#fff);padding:24px;margin:0;border-radius:0;overflow:auto;display:flex;flex-direction:column;justify-content:center }
         .akv-viz .akv-sankey-frame.akv-sankey-fullscreen svg { max-height:85vh;width:100% }
         .akv-viz .akv-cat-pills { display:flex;flex-wrap:wrap;gap:5px;margin-top:10px;padding-top:8px;border-top:1px solid var(--akv-border) }
@@ -1010,8 +1013,9 @@
                         <p class="akv-info" style="margin-top:9px">{{ number_format($filteredPaths['excludedShare'], 1) }}% of the ranked-path bitrate is hidden by this filter.</p>
                     @endif
                     @if(!empty($sankey['hasUnresolved']))
+                        @php $unresShare = (float) ($sankey['unresolvedShare'] ?? 0); @endphp
                         <p class="akv-info" style="margin-top:9px">
-                            {{ number_format((float) $sankey['unresolvedShare'], 1) }}% of the unfiltered ranked-path bitrate has an unknown ingress interface.
+                            {{ $unresShare < 0.1 ? '<0.1' : number_format($unresShare, 1) }}% of the unfiltered ranked-path bitrate has an unknown ingress interface.
                             <a href="{{ $drillUrl(['section' => 'diagnostics', 'sankey_view' => null, 'sankey_paths' => null]) }}">Check exporter-wide flow diagnostics</a>.
                         </p>
                     @endif
@@ -1072,7 +1076,62 @@
                         @endforeach
                     </div>
                 @else
-                    <div class="akv-empty">Select an individual LibreNMS port to see polled discard/error rates.</div>
+                    @php
+                        // Build naturally sorted port options + observed active interfaces for direct 1-click Port Health selection.
+                        $healthPorts = $switchPortMap;
+                        uksort($healthPorts, 'strnatcasecmp');
+                        $observedIfScores = [];
+                        foreach (($convInterfaces['byPair'] ?? []) as $pairRows) {
+                            foreach ($pairRows as $pr) {
+                                $pBps = (float) ($pr['bps'] ?? 0.0);
+                                foreach (['in', 'out'] as $dk) {
+                                    $ifN = $pr[$dk] ?? null;
+                                    if (is_string($ifN) && isset($healthPorts[$ifN])) {
+                                        $observedIfScores[$ifN] = ($observedIfScores[$ifN] ?? 0.0) + $pBps;
+                                    }
+                                }
+                            }
+                        }
+                        arsort($observedIfScores, SORT_NUMERIC);
+                        $quickHealthPorts = array_slice(array_keys($observedIfScores), 0, 12);
+                    @endphp
+                    <div class="akv-health-picker">
+                        <div style="font-size:13px;font-weight:600">Select an individual LibreNMS port to see polled discard/error rates</div>
+                        @if($canDrill && $healthPorts !== [])
+                            <form method="get" action="{{ route('device.akvorado', ['device' => $panel['deviceId']]) }}" class="akv-health-picker-form">
+                                @foreach(($panel['queryArgs'] ?? []) as $field => $value)
+                                    @if(in_array($field, ['period','metric','dimension','limit_type','start','end'], true) && is_scalar($value))
+                                        <input type="hidden" name="{{ $field }}" value="{{ $value }}" />
+                                    @endif
+                                @endforeach
+                                <input type="hidden" name="section" value="health" />
+                                @if(count($healthPorts) > 8)
+                                    <label class="sr-only" for="akv-health-port-filter-{{ $panel['deviceId'] }}">Filter ports</label>
+                                    <input type="search" id="akv-health-port-filter-{{ $panel['deviceId'] }}" data-akv-health-port-filter class="form-control input-sm" placeholder="Filter ports…" style="width:155px" />
+                                @endif
+                                <label class="sr-only" for="akv-health-port-select-{{ $panel['deviceId'] }}">Switch port</label>
+                                <select id="akv-health-port-select-{{ $panel['deviceId'] }}" name="port" class="form-control input-sm" data-akv-health-port-select style="min-width:240px;max-width:420px" required>
+                                    <option value="">Choose a port on this device…</option>
+                                    @foreach($healthPorts as $ifName => $pMeta)
+                                        <option value="{{ $pMeta['port_id'] }}">{{ $ifName }}@if($pMeta['ifAlias'] !== '') — {{ \Illuminate\Support\Str::limit($pMeta['ifAlias'], 50) }}@endif</option>
+                                    @endforeach
+                                </select>
+                                <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-stethoscope" aria-hidden="true"></i> Inspect port health</button>
+                                <a class="btn btn-default btn-sm" href="{{ $drillUrl(['section' => 'port-visibility', 'port' => null]) }}"><i class="fa fa-eye" aria-hidden="true"></i> All ports table</a>
+                            </form>
+                            @if($quickHealthPorts !== [])
+                                <div class="akv-health-quick">
+                                    <span style="font-size:11px;color:var(--akv-muted);font-weight:600">Active in flows:</span>
+                                    @foreach($quickHealthPorts as $qIf)
+                                        @php $qMeta = $healthPorts[$qIf]; @endphp
+                                        <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $qMeta['port_id'], 'section' => 'health', 'lag_members' => null]) }}" title="Inspect Port health for {{ $qIf }}{{ $qMeta['ifAlias'] !== '' ? ' — '.$qMeta['ifAlias'] : '' }}">{{ $qIf }}</a>
+                                    @endforeach
+                                </div>
+                            @endif
+                        @else
+                            <div class="akv-empty" style="padding:10px 0 4px">Select an individual LibreNMS port above to see polled discard/error rates.</div>
+                        @endif
+                    </div>
                 @endif
                 <div class="akv-info">The rates above are the latest polled snapshots. The synchronized historical LibreNMS SNMP graphs appear in the traffic and port-health sections. Standard IF-MIB discards do not independently establish physical buffer drops.</div>
                 <div class="akv-info">Flow traffic may be sampled or observed more than once. Do not interpret flow estimates as wire-rate, packet loss, latency, or TCP retransmission measurements.</div>

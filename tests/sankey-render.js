@@ -57,4 +57,25 @@ for(const [label,expected] of [['443/https','443'],['211/914c/g','211'],['70000/
     named.all.find(x=>x.tag==='path'&&x.handlers.click).handlers.click();
     assert.equal(new URL(named.navigated()).searchParams.get('dst_port'),expected,'port filter for '+label);
 }
+// Relaxed vertical layout: one dominant interface (95%) alongside many tiny interfaces (1%)
+// must keep every node bar >= 14px tall and adjacent labels separated by >= 34px (no crowding).
+const skewed=run(['InIfName','OutIfName'],[
+    {values:['RDS','bridge'],bps:950000000},
+    {values:['wireguard3','RDS'],bps:30000000},
+    {values:['bridge','wireguard3'],bps:15000000},
+    {values:['vxlan2','destination port unknown'],bps:5000000},
+    {values:['source port unknown','Other'],bps:800000},
+    {values:['wireguard1','zerotier1'],bps:400000},
+    {values:['wireguard2','zerotier1'],bps:300000},
+    {values:['Other','Other'],bps:200000},
+],{'RDS':1,'bridge':2,'wireguard3':3,'vxlan2':4,'wireguard1':5,'wireguard2':6,'zerotier1':7});
+const leftRects=skewed.all.filter(x=>x.tag==='rect'&&Number(x.attrs.x)===25).sort((a,b)=>Number(a.attrs.y)-Number(b.attrs.y));
+assert(leftRects.length===8,'expected 8 left-column nodes');
+leftRects.forEach(r=>assert(Number(r.attrs.height)>=14,'every node bar keeps >= 14px minimum height, got '+r.attrs.height));
+for(let i=1;i<leftRects.length;i++){
+    const prevEnd=Number(leftRects[i-1].attrs.y)+Number(leftRects[i-1].attrs.height);
+    const curStart=Number(leftRects[i].attrs.y);
+    assert(curStart-prevEnd>=20,'adjacent nodes keep >= 20px vertical gap, got '+(curStart-prevEnd));
+}
+assert(skewed.all.some(x=>x.tag==='text'&&x.textContent==='destination port unknown'),'full destination port unknown label fits without truncation');
 console.log('PASS Sankey renderer: node layout, right-edge heading alignment, hover highlighting, safe click-to-filter, query scope and three-stage support');

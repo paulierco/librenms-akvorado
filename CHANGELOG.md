@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.34.5
+
+- **Spacious, Uncrowded Communications Map (Sankey):**
+  - Increased vertical height, doubled inter-node breathing room (`gap: 22px`), and added a `14px` minimum visual bar height (with vertically centered proportional ribbons) so lower-volume interfaces at the bottom no longer collide or stack on top of each other when one dominant uplink carries most traffic.
+  - Widened label truncation limits (`26`/`24` chars) so labels such as `destination port unknown` fit cleanly without cutting off, and formatted tiny sub-`0.1%` unknown-ingress banners as `<0.1%` instead of `0.0%`.
+- **Direct Port Picker Inside Port Health Tab:**
+  - When viewing **Port health** on `"All observed switch traffic"`, added an inline port selector (with live search filter for switches with > 8 ports, an `Inspect port health` button that preserves the time range and stays on the **Port health** tab, quick-pick pills for interfaces currently active in flows, and a shortcut to the **All ports table**).
+
 ## v0.34.4
 
 - **Consistent Full-Width Layout & Navigation Across All 10 Global Akvorado Pages:**

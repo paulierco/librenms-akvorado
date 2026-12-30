@@ -76,30 +76,66 @@
         });
         if(total<=0)return;
         const maxNodes=Math.max(...layers.map(col=>col.size));
-        const W=1150,H=Math.max(390,Math.min(820,Math.round(maxNodes*29+90)));
-        const top=46,bottom=22,gap=11,nodeW=13;
+        const top=50,bottom=28,gap=22,nodeW=14,minNodeH=14;
+        const W=1150,H=Math.max(480,Math.min(1020,Math.round(maxNodes*(minNodeH+gap+14)+top+bottom+40)));
         const svg=frame.querySelector('svg');svg.replaceChildren();
         svg.setAttribute('viewBox','0 0 '+W+' '+H);
         const series=layers.map(layer=>Array.from(layer.values()).sort((a,b)=>b.weight-a.weight||a.name.localeCompare(b.name)));
-        const scale=Math.max(0.00000000000001,Math.min(...series.map(nodes=>(H-top-bottom-Math.max(0,nodes.length-1)*gap)/total)));
+        const availH=H-top-bottom;
+        function stageScale(nodes){
+            const usable=Math.max(40,availH-Math.max(0,nodes.length-1)*gap);
+            let s=usable/total;
+            for(let iter=0;iter<6;iter++){
+                let fixedH=0,flexWeight=0;
+                nodes.forEach(n=>{
+                    if(n.weight*s<minNodeH)fixedH+=minNodeH;
+                    else flexWeight+=n.weight;
+                });
+                if(flexWeight<=0)return 0.00000000000001;
+                const rem=usable-fixedH;
+                if(rem<=0)return 0.00000000000001;
+                s=Math.max(0.00000000000001,rem/flexWeight);
+            }
+            return s;
+        }
+        const scale=Math.max(0.00000000000001,Math.min(...series.map(stageScale)));
         const stageX=i=>25+i*(W-75)/(stages-1);
         const lookup=layers.map(()=>new Map());
         series.forEach((nodes,stage)=>{
-            const occupied=nodes.reduce((sum,node)=>sum+node.weight*scale,0)+Math.max(0,nodes.length-1)*gap;
-            let current=top+Math.max(0,(H-top-bottom-occupied)/2);
+            nodes.forEach(node=>{
+                node.rawHeight=node.weight*scale;
+                node.height=Math.max(minNodeH,node.rawHeight);
+            });
+            const occupied=nodes.reduce((sum,node)=>sum+node.height,0)+Math.max(0,nodes.length-1)*gap;
+            let current=top+Math.max(0,(availH-occupied)/2);
             nodes.forEach((node,j)=>{
-                node.y=current;node.height=node.weight*scale;node.x=stageX(stage);
+                node.y=current;node.x=stageX(stage);
                 node.leftUsed=0;node.rightUsed=0;
+                node.leftTotal=0;node.rightTotal=0;
                 node.color=palette[(j+stage*3)%palette.length];
                 lookup[stage].set(node.name,node);
                 current+=node.height+gap;
             });
             const headingX = stage === stages - 1 ? stageX(stage) + nodeW : (stage > 0 ? stageX(stage) + nodeW / 2 : stageX(stage));
             const headingAnchor = stage === stages - 1 ? 'end' : (stage > 0 ? 'middle' : 'start');
-            svg.appendChild(svgEl('text',{x:headingX,y:23,'font-size':13,'font-weight':700,'text-anchor':headingAnchor,fill:t.heading},dimensions[stage]));
+            svg.appendChild(svgEl('text',{x:headingX,y:24,'font-size':13,'font-weight':700,'text-anchor':headingAnchor,fill:t.heading},dimensions[stage]));
         });
         const under=svgEl('g',{'fill-opacity':'.42'});
         const edges=Array.from(links.values()).sort((a,b)=>a.stage-b.stage || series[a.stage].findIndex(n=>n.name===a.from)-series[b.stage].findIndex(n=>n.name===b.from) || b.weight-a.weight);
+        // Pre-compute each edge's visual ribbon thickness so thin flows sit vertically centered inside relaxed node bars.
+        edges.forEach(edge=>{
+            const from=lookup[edge.stage].get(edge.from),to=lookup[edge.stage+1].get(edge.to);
+            if(!from||!to)return;
+            edge.thickness=Math.max(1.2,edge.weight*scale);
+            from.rightTotal+=edge.thickness;
+            to.leftTotal+=edge.thickness;
+        });
+        series.forEach(nodes=>nodes.forEach(node=>{
+            node.rightFactor=node.rightTotal>node.height?(node.height/node.rightTotal):1;
+            node.leftFactor=node.leftTotal>node.height?(node.height/node.leftTotal):1;
+            node.rightUsed=Math.max(0,(node.height-node.rightTotal*node.rightFactor)/2);
+            node.leftUsed=Math.max(0,(node.height-node.leftTotal*node.leftFactor)/2);
+        }));
         const baseUrl=root.dataset.akvBaseUrl;
         function navigate(actions){
             if(!baseUrl || !actions.length)return;
@@ -120,12 +156,13 @@
         edges.forEach(edge=>{
             const from=lookup[edge.stage].get(edge.from),to=lookup[edge.stage+1].get(edge.to);
             if(!from||!to)return;
-            const thickness=Math.max(0.15,edge.weight*scale);
+            const tFrom=edge.thickness*from.rightFactor;
+            const tTo=edge.thickness*to.leftFactor;
             const x1=from.x+nodeW,x2=to.x;
             const y1=from.y+from.rightUsed,y2=to.y+to.leftUsed;
-            from.rightUsed+=thickness;to.leftUsed+=thickness;
+            from.rightUsed+=tFrom;to.leftUsed+=tTo;
             const cx=x1+(x2-x1)*0.48;
-            const path=`M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2} L${x2},${y2+thickness} C${cx},${y2+thickness} ${cx},${y1+thickness} ${x1},${y1+thickness} Z`;
+            const path=`M${x1},${y1} C${cx},${y1} ${cx},${y2} ${x2},${y2} L${x2},${y2+tTo} C${cx},${y2+tTo} ${cx},${y1+tFrom} ${x1},${y1+tFrom} Z`;
             const ribbon=svgEl('path',{d:path,fill:from.color,stroke:'none'});
             ribbon.appendChild(svgEl('title',{},edge.from+' → '+edge.to+' · '+bps(edge.weight)));
             const actions=[action(dimensions[edge.stage],edge.from,ports),action(dimensions[edge.stage+1],edge.to,ports)].filter(Boolean);
@@ -153,11 +190,11 @@
         series.forEach((nodes,stage)=>nodes.forEach(node=>{
             const g=svgEl('g');
             const y=node.y;
-            const rect=svgEl('rect',{x:node.x,y,width:nodeW,height:Math.max(1,node.height),rx:1.5,fill:node.color,stroke:t.edge,'stroke-width':.55});
+            const rect=svgEl('rect',{x:node.x,y,width:nodeW,height:node.height,rx:2.5,fill:node.color,stroke:t.edge,'stroke-width':.6});
             g.appendChild(rect);
             const isLast=stage===stages-1;
-            const x=isLast?node.x-8:node.x+nodeW+7;
-            const label=svgEl('text',{x,y:y+Math.max(3,node.height/2),'font-size':11,'font-weight':600,fill:t.label,'dominant-baseline':'middle','text-anchor':isLast?'end':'start',stroke:t.halo,'stroke-width':2.6,'paint-order':'stroke'},truncate(node.name,isLast?17:20));
+            const x=isLast?node.x-9:node.x+nodeW+9;
+            const label=svgEl('text',{x,y:y+node.height/2,'font-size':12,'font-weight':600,fill:t.label,'dominant-baseline':'middle','text-anchor':isLast?'end':'start',stroke:t.halo,'stroke-width':3,'paint-order':'stroke'},truncate(node.name,isLast?24:26));
             g.appendChild(label);
             g.appendChild(svgEl('title',{},dimensions[stage]+': '+node.name+' · '+bps(node.weight)));
             interactive(g,[action(dimensions[stage],node.name,ports)].filter(Boolean),dimensions[stage]+' '+node.name);

@@ -688,6 +688,27 @@
             });
         }
 
+        // Inline port search filter inside Port health tab picker.
+        const healthPortFilter = root.querySelector('[data-akv-health-port-filter]');
+        const healthPortSelect = root.querySelector('[data-akv-health-port-select]');
+        if (healthPortFilter && healthPortSelect && healthPortSelect.options) {
+            const origOpts = Array.from(healthPortSelect.options).map(o => ({ value: o.value, text: o.text }));
+            healthPortFilter.addEventListener('input', function () {
+                const needle = String(healthPortFilter.value || '').trim().toLowerCase();
+                const current = healthPortSelect.value;
+                healthPortSelect.innerHTML = '';
+                origOpts.forEach((opt, idx) => {
+                    if (idx === 0 || needle === '' || opt.text.toLowerCase().includes(needle)) {
+                        const el = document.createElement('option');
+                        el.value = opt.value;
+                        el.textContent = opt.text;
+                        if (opt.value === current) el.selected = true;
+                        healthPortSelect.appendChild(el);
+                    }
+                });
+            });
+        }
+
         try {
             const data=JSON.parse(root.querySelector('.akv-chart-payload').textContent);
             chartFor(root,'main',data.main,false,redrawHooks);
