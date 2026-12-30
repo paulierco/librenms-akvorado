@@ -7,7 +7,11 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Read-only LAG mapping from LibreNMS's discovered IF-MIB ifStack relationships.
+ * Read-only LAG mapping from LibreNMS's discovered port stack relationships.
+ *
+ * LibreNMS stores the member (stack child) in `high_port_id` and the aggregate (stack
+ * parent) in `low_port_id`. See Port::stackChildren() and LibreNMS\Modules\PortsStack.
+ *
  * This never guesses membership from an interface name, alias, or ifIndex range.
  */
 final class LagMembers
@@ -25,20 +29,25 @@ final class LagMembers
             return [];
         }
 
+        $type = $port->ifType ?? null;
+        if (is_string($type) && $type !== '' && $type !== 'ieee8023adLag') {
+            return []; // Only an aggregate has LAG members (a VLAN interface also has stack children).
+        }
+
         try {
-            // In IF-MIB, high is the aggregate/logical interface, low a member.
+            // LibreNMS keeps the aggregate on the low side and its members on the high side.
             // Some devices do not expose ifStack entries for LACP: return [] rather than guessing.
             $relationships = \App\Models\PortStack::query()
                 ->where('device_id', $deviceId)
-                ->where('high_port_id', $portId)
+                ->where('low_port_id', $portId)
                 ->whereIn('ifStackStatus', ['active', '1'])
                 ->limit(self::MAX_MEMBERS + 1)
-                ->get(['low_port_id']);
+                ->get(['high_port_id']);
 
             if ($relationships->count() > self::MAX_MEMBERS) {
                 return []; // Cannot safely construct an incomplete LAG filter.
             }
-            $ids = $relationships->pluck('low_port_id')
+            $ids = $relationships->pluck('high_port_id')
                 ->filter(static fn ($id) => (int) $id > 0 && (int) $id !== $portId)
                 ->unique()->values()->all();
             if ($ids === []) {
@@ -173,7 +182,7 @@ final class LagMembers
             return [];
         }
 
-        $groupedLowIds = [];
+        $memberIdsByLag = [];
         foreach ($stackRows as $row) {
             $r = is_array($row) ? $row : [
                 'high_port_id' => $row->high_port_id ?? null,
@@ -184,36 +193,36 @@ final class LagMembers
             if ($status !== null && ! in_array((string) $status, ['active', '1'], true)) {
                 continue;
             }
-            $highId = (int) ($r['high_port_id'] ?? 0);
-            $lowId = (int) ($r['low_port_id'] ?? 0);
-            if ($highId <= 0 || $lowId <= 0 || $highId === $lowId) {
+            $lagId = (int) ($r['low_port_id'] ?? 0);
+            $memberId = (int) ($r['high_port_id'] ?? 0);
+            if ($lagId <= 0 || $memberId <= 0 || $lagId === $memberId) {
                 continue;
             }
-            $groupedLowIds[$highId][$lowId] = true;
+            $memberIdsByLag[$lagId][$memberId] = true;
         }
 
         $map = [];
         $ambiguousMembers = [];
         $validLags = [];
 
-        foreach ($groupedLowIds as $highId => $lowSet) {
-            $parent = $portsById[$highId] ?? null;
+        foreach ($memberIdsByLag as $lagId => $memberSet) {
+            $parent = $portsById[$lagId] ?? null;
             if ($parent === null || $parent['ifType'] !== 'ieee8023adLag') {
                 continue;
             }
             if (($nameCounts[$parent['ifName']] ?? 0) !== 1) {
                 continue;
             }
-            $lowIds = array_keys($lowSet);
-            if ($lowIds === [] || count($lowIds) > self::MAX_MEMBERS) {
+            $memberIds = array_keys($memberSet);
+            if ($memberIds === [] || count($memberIds) > self::MAX_MEMBERS) {
                 continue;
             }
 
             // Require a complete, authorized member set (matches LagMembers::forPort()).
             $memberRecords = [];
             $complete = true;
-            foreach ($lowIds as $lowId) {
-                $member = $portsById[$lowId] ?? null;
+            foreach ($memberIds as $memberId) {
+                $member = $portsById[$memberId] ?? null;
                 if ($member === null || ($nameCounts[$member['ifName']] ?? 0) !== 1 || $member['ifName'] === $parent['ifName']) {
                     $complete = false;
                     break;
@@ -224,12 +233,12 @@ final class LagMembers
                 continue;
             }
 
-            $normalized = self::normalize($memberRecords, $highId);
-            if ($normalized === [] || count($normalized) !== count($lowIds)) {
+            $normalized = self::normalize($memberRecords, $lagId);
+            if ($normalized === [] || count($normalized) !== count($memberIds)) {
                 continue;
             }
 
-            $validLags[$highId] = [
+            $validLags[$lagId] = [
                 'parent' => $parent,
                 'members' => $normalized,
             ];
@@ -242,7 +251,7 @@ final class LagMembers
             }
         }
 
-        foreach ($validLags as $highId => $entry) {
+        foreach ($validLags as $lagId => $entry) {
             $parent = $entry['parent'];
             $members = $entry['members'];
             $conflict = false;
@@ -258,7 +267,7 @@ final class LagMembers
 
             $lagLabel = self::formatLagLabel($parent['ifName'], $parent['ifDescr']);
             $map[$parent['ifName']] = [
-                'lagPortId' => (int) $highId,
+                'lagPortId' => (int) $lagId,
                 'lagIfName' => $parent['ifName'],
                 'lagLabel' => $lagLabel,
                 'lagAlias' => $parent['ifAlias'],
@@ -266,7 +275,7 @@ final class LagMembers
             ];
             foreach ($members as $m) {
                 $map[$m['ifName']] = [
-                    'lagPortId' => (int) $highId,
+                    'lagPortId' => (int) $lagId,
                     'lagIfName' => $parent['ifName'],
                     'lagLabel' => $lagLabel,
                     'lagAlias' => $parent['ifAlias'],
@@ -309,7 +318,7 @@ final class LagMembers
         try {
             $stackRows = \App\Models\PortStack::query()
                 ->where('device_id', $deviceId)
-                ->whereIn('high_port_id', array_values($lagPortIds))
+                ->whereIn('low_port_id', array_values($lagPortIds))
                 ->whereIn('ifStackStatus', ['active', '1'])
                 ->get(['high_port_id', 'low_port_id', 'ifStackStatus']);
 

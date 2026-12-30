@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.36.1
+
+- **LAG members are read in the direction LibreNMS stores them (`LagMembers`):** LibreNMS keeps the member port in `ports_stack.high_port_id` and the aggregate in `low_port_id`, but the plugin read them the other way round. LAGs were therefore never recognized: switch ports showed `0/4 +1` instead of `LAG 4`, and **Include discovered LAG members**, LAG analysis and capacity forecasts found no members. A selected member port or VLAN interface is no longer treated as an aggregate.
+- LAG names still need LAG membership in LibreNMS. If a LAG keeps its original name, run `./lnms device:discover <device> -m ports-stack` and check that the device has rows in `ports_stack`.
+
 ## v0.36.0
 
 - **Shared Port Service Name Resolution (`PortNameResolver`, `FlowFormatter`):**
