@@ -6,6 +6,10 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
 use Illuminate\Support\Facades\Crypt;
 use InvalidArgumentException;
+
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use RuntimeException;
 
@@ -54,6 +58,7 @@ final class PluginSettings
         'site_schedules' => ['type' => 'json_object'],
         'custom_port_names' => ['type' => 'text'],
         'community_port_names' => ['type' => 'bool'],
+        'exporter_record_modes' => ['type' => 'json_object'],
     ];
 
     /** True when an OT zone JSON string defines at least one zone with one or more IP/CIDR entries. */
@@ -405,8 +410,15 @@ final class PluginSettings
             $out['custom_port_names'] = $existing['custom_port_names'];
         }
 
+        if (array_key_exists('exporter_record_modes', $input)) {
+            $rawModes = trim((string) ($input['exporter_record_modes'] ?? ''));
+            $out['exporter_record_modes'] = RecordMode::encodeMap(RecordMode::parseMapStrict($rawModes));
+        } elseif (isset($existing['exporter_record_modes']) && is_string($existing['exporter_record_modes']) && trim($existing['exporter_record_modes']) !== '') {
+            $out['exporter_record_modes'] = $existing['exporter_record_modes'];
+        }
+
         foreach (self::SCHEMA as $key => $spec) {
-            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix', 'site_schedules', 'custom_port_names'], true)) {
+            if (in_array($key, ['url', 'bearer_token', 'bearer_token_mode', 'allow_http', 'exporter_map', 'ot_zones', 'ot_approved_matrix', 'site_schedules', 'custom_port_names', 'exporter_record_modes'], true)) {
                 continue;
             }
             if ($spec['type'] === 'bool') {

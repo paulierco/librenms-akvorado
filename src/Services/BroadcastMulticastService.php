@@ -15,6 +15,10 @@ use Illuminate\Support\Facades\Log;
  * flows (multicast groups, broadcast destinations, mDNS, SSDP, IPv6 ND, and industrial
  * discovery protocols) and detects possible broadcast storms.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class BroadcastMulticastService
 {
     public const STORM_WARN_PPS = 1000.0;
@@ -248,6 +252,9 @@ final class BroadcastMulticastService
             }
         }
 
+        $recordMode = RecordMode::forDevice($device);
+        $mayDoubleCount = $recordMode !== RecordMode::ALL;
+
         return [
             'ok' => true,
             'ifName' => $port !== null ? trim((string) ($port->ifName ?: ($port->ifDescr ?? ''))) : null,
@@ -255,6 +262,9 @@ final class BroadcastMulticastService
             'multicastFlows' => $mcastGroups,
             'broadcastFlows' => $bcastFlows,
             'discoveryProtocols' => $discovery,
+            'recordMode' => $recordMode,
+            'mayDoubleCount' => $mayDoubleCount,
+            'doubleCountNotice' => $mayDoubleCount ? RecordMode::doubleCountNotice() : null,
             'caveat' => 'Sampled L3 flow telemetry (NetFlow/IPFIX/sFlow) may not capture L2-only ARP, unknown unicast flooding, or short broadcast bursts. Always correlate with the LibreNMS SNMP broadcast/multicast counters above.',
         ];
     }

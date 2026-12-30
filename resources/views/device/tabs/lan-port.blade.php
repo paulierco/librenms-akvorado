@@ -28,6 +28,9 @@
         <div>
             <strong>LAN Port Investigation</strong>
             <small class="text-muted"> · {{ $device->displayName() }} · <code>{{ $lan['ifName'] ?? '' }}</code>@if(!empty($lan['ifAlias'])) ({{ $lan['ifAlias'] }})@endif</small>
+            @if(!empty($lan['recordCountingLabel']))
+                <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $lan['recordCountingLabel'], 'tooltip' => $lan['recordCountingTooltip'] ?? ''])</span>
+            @endif
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
             <a href="{{ url('/device/'.$device->device_id.'/tab=logs/section=graylog/') }}" class="btn btn-default btn-xs"><i class="fa fa-file-text-o"></i> Graylog events</a>
@@ -35,6 +38,9 @@
         </div>
     </div>
     <div class="panel-body">
+        @if(!empty($lan['outUnavailableReason']))
+            <div class="alert alert-info" role="status" style="margin-bottom:12px">{{ $lan['outUnavailableReason'] }}</div>
+        @endif
         <div class="akv-lan-kpis">
             <div class="akv-lan-kpi">
                 <div class="akv-lan-kpi-lbl">Utilization</div>

@@ -84,6 +84,12 @@
                     <strong>Truncated exporter probe:</strong> Akvorado returned {{ (int) ($health['coverage']['exporterQueryLimit'] ?? 50) }} active exporters (at the query limit); lower-volume exporters beyond this cap may appear silent.
                 </div>
             @endif
+            @if(!empty($health['coverage']['unavailableBitrateCount']) && !empty($health['collectorReachable']))
+                <div class="akv-caveat-bar" role="status">
+                    <strong>Incomplete bitrates:</strong> {{ (int) $health['coverage']['unavailableBitrateCount'] }} exporter{{ ((int) $health['coverage']['unavailableBitrateCount']) === 1 ? '' : 's' }} could not be measured for {{ ((int) $health['coverage']['unavailableBitrateCount']) === 1 ? 'its' : 'their' }} configured record mode (query failed or cut off by the dimensions limit). Shown as <strong>Unavailable</strong> and excluded from Flow/SNMP ratio checks.
+                </div>
+            @endif
+            @include('akvorado-flow::partials.record-mode-badge', ['summary' => $health['recordModesSummary'] ?? null])
             <div class="akv-hlth-hero">
                 <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:10px">
                     <div>
@@ -214,10 +220,29 @@
                             <td><span class="akv-hlth-pill {{ $row['status'] }}">{{ $row['label'] }}</span></td>
                             <td style="white-space:nowrap;font-variant-numeric:tabular-nums">{{ $row['age_label'] }}</td>
                             <td style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">{{ $row['flow_rate_fps'] > 0 ? $fmt::flowRate((float) $row['flow_rate_fps']) : '—' }}</td>
-                            <td style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">{{ $row['bitrate_bps'] > 0 ? $fmt::bitrate((float) $row['bitrate_bps']) : '—' }}</td>
+                            <td style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">
+                                @if(!empty($row['bitrate_unavailable']) || ($row['bitrate_bps'] ?? null) === null)
+                                    @if(in_array($row['status'] ?? '', ['not_configured', 'device_down'], true))
+                                        —
+                                    @else
+                                        <span class="text-warning" style="font-weight:600">Unavailable</span>
+                                        @if(($row['record_mode'] ?? 'all') !== 'all')
+                                            <div style="font-size:10px;color:var(--akv-h-muted)">{{ $row['record_mode_label'] ?? '' }}</div>
+                                        @endif
+                                    @endif
+                                @elseif((float) $row['bitrate_bps'] > 0.0 || in_array($row['status'] ?? '', ['healthy', 'delayed'], true))
+                                    {{ $fmt::bitrate((float) $row['bitrate_bps']) }}
+                                    @if(($row['record_mode'] ?? 'all') !== 'all')
+                                        <div style="font-size:10px;color:var(--akv-h-muted)">{{ $row['record_mode_label'] ?? '' }}</div>
+                                    @endif
+                                @else
+                                    —
+                                @endif
+                            </td>
                             <td style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">
                                 @if($row['unknown_ingress_pct'] !== null)
-                                    <span class="{{ $row['unknown_ingress_pct'] > 20 ? 'text-danger' : '' }}" style="{{ $row['unknown_ingress_pct'] > 20 ? 'font-weight:700' : '' }}">
+                                    @php $unkIsWarn = $row['unknown_ingress_pct'] > 20 && ($row['record_mode'] ?? 'all') !== 'leaving'; @endphp
+                                    <span class="{{ $unkIsWarn ? 'text-danger' : '' }}" style="{{ $unkIsWarn ? 'font-weight:700' : '' }}">
                                         {{ number_format((float) $row['unknown_ingress_pct'], 1) }}%
                                     </span>
                                 @else
@@ -225,7 +250,14 @@
                                 @endif
                             </td>
                             <td style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">{{ $row['snmp_bps'] > 0 ? $fmt::bitrate((float) $row['snmp_bps']) : '—' }}</td>
-                            <td class="text-muted">{{ $row['reason'] }}</td>
+                            <td class="text-muted">
+                                {{ $row['reason'] }}
+                                @if(!empty($row['suggest_double_count_check']) && !empty($row['device_id']))
+                                    <div style="margin-top:3px">
+                                        <a href="{{ route('device.akvorado', ['device' => $row['device_id'], 'section' => 'diagnostics']).'#akv-double-counting' }}">Check for double counting →</a>
+                                    </div>
+                                @endif
+                            </td>
                         </tr>
                     @empty
                         <tr><td colspan="8" class="text-muted">{{ $hiddenUncfg > 0 ? 'No configured or active exporters match the current filter.' : 'No mapped exporters match the current filter.' }}</td></tr>

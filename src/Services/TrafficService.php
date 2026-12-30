@@ -7,6 +7,10 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class TrafficService
 {
     private const IP_IF_ROWS_PER_IP = 4;
@@ -119,12 +123,18 @@ final class TrafficService
             $interfaceName = (string) ($port->ifName ?? '');
             if ($interfaceName === '') { return ['ok' => false, 'message' => 'This port has no SNMP ifName for Akvorado interface matching.']; }
         }
-        $isAggregate = ($port->ifType ?? null) === 'ieee8023adLag';
-        $lagMembers = $isAggregate ? LagMembers::forPort($port) : [];
-        $lagIncluded = $includeLagMembers && count($lagMembers) > 0;
-        $interfaceScope = $lagIncluded
-            ? array_merge([$interfaceName], array_column($lagMembers, 'ifName'))
-            : $interfaceName;
+        $recordMode = RecordMode::forDevice($device);
+        $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, $includeLagMembers);
+        $isAggregate = $portScope['isAggregate'];
+        $lagMembers = $portScope['lagMembers'];
+        $lagIncluded = $portScope['lagIncluded'];
+        $interfaceScope = $portScope['inInterfaces'];
+        $outInterfaceScope = $portScope['outInterfaces'];
+        $outAvailable = $portScope['outAvailable'];
+        $outUnavailableReason = $portScope['outUnavailableReason'];
+        $outArg = ($outInterfaceScope !== $interfaceScope) ? $outInterfaceScope : null;
+        $effectiveBothDir = ($interfaceName !== null && ! $outAvailable) ? 'in' : 'both';
+        $allRecordsIfScope = ($recordMode === RecordMode::ALL) ? $interfaceScope : $outInterfaceScope;
         $minutes = FlowQuery::window($requestedMinutes ?? (int) config('akvorado-flow.window_minutes', 60));
         $metric = FlowQuery::metric($requestedMetric);
         $dimension = FlowQuery::dimension($requestedDimension);
@@ -149,13 +159,24 @@ final class TrafficService
         $detailedLimit = $this->boundedLimit(FlowQuery::DETAILED_FLOW_LIMIT);
         $convIfLimit = $this->boundedLimit(FlowQuery::CONVERSATION_IF_LIMIT);
         // Include the LAG flag, limitType, effective dimensions limit, and CSV subset mode so targeted exports do not pollute full panel caches.
-        $key = 'akvorado-flow-v0347:'.hash('sha256', json_encode([
+        // Only append the record mode when non-default so default ("all") cache keys remain byte-identical to v0.36.1.
+        $keyData = [
             $url, $exporter['ip'], $interfaceScope, $scope, $minutes, $metric, $dimension, $limitType, $focus,
             $now->getTimestamp(), $windowStart, $lagIncluded ? 'lag-members' : 'logical', $csvReport,
             $convLimit, $protoLimit, $rankLimit, $detailedLimit, $convIfLimit,
-        ], JSON_THROW_ON_ERROR));
+        ];
+        if ($recordMode !== RecordMode::ALL) {
+            $keyData[] = 'rm:'.$recordMode;
+            if ($outArg !== null) {
+                $keyData[] = ['out' => $outArg];
+            }
+            if (! $outAvailable) {
+                $keyData[] = 'out_unavail';
+            }
+        }
+        $key = 'akvorado-flow-v0347:'.hash('sha256', json_encode($keyData, JSON_THROW_ON_ERROR));
         try {
-            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $metric, $dimension, $limitType, $focus, $start, $interfaceScope, $lagIncluded, $isHistorical, $csvReport, $convLimit, $protoLimit, $portTimelineLimit, $rankLimit, $detailedLimit, $convIfLimit): array {
+            $data = Cache::remember($key, $ttl, function () use ($exporter, $index, $interfaceName, $minutes, $now, $metric, $dimension, $limitType, $focus, $start, $interfaceScope, $outInterfaceScope, $outArg, $outAvailable, $effectiveBothDir, $allRecordsIfScope, $recordMode, $lagIncluded, $isHistorical, $csvReport, $convLimit, $protoLimit, $portTimelineLimit, $rankLimit, $detailedLimit, $convIfLimit): array {
                 $ip = $exporter['ip'];
                 $needPackets = $csvReport === null;
                 $needConversations = $csvReport === null || in_array($csvReport, ['conversations', 'previous-period'], true);
@@ -168,31 +189,34 @@ final class TrafficService
                 // Issue primary and optional queries concurrently via Http::pool() (falls back cleanly for test stubs).
                 $batch = [];
                 if ($interfaceName === null) {
-                    $batch['traffic'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, null, $minutes, $now, $metric, 'both', null, 10, $focus, $start)];
+                    $batch['traffic'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, null, $minutes, $now, $metric, 'both', null, 10, $focus, $start, 'avg', $recordMode)];
                 } else {
-                    $batch['in'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'in', null, 10, $focus, $start)];
-                    $batch['out'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'out', null, 10, $focus, $start)];
+                    $batch['in'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'in', null, 10, $focus, $start, 'avg', $recordMode)];
+                    if ($outAvailable) {
+                        $batch['out'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $outInterfaceScope, $minutes, $now, $metric, 'out', null, 10, $focus, $start, 'avg', $recordMode)];
+                    }
                 }
                 if ($needPackets && ! ($metric === 'pps' && $interfaceScope === null)) {
-                    $batch['packets'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'pps', 'both', null, 10, $focus, $start)];
+                    $batch['packets'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'pps', $effectiveBothDir, null, 10, $focus, $start, 'avg', $recordMode, $outArg)];
                 }
                 if ($needConversations) {
-                    $batch['conversations'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr'], $convLimit, $focus, $start, $limitType)];
+                    $batch['conversations'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr'], $convLimit, $focus, $start, $limitType, $recordMode, $outArg, $effectiveBothDir)];
                 }
                 if ($needProtocolPorts) {
-                    $batch['protocolPorts'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['Proto', 'DstPort'], $protoLimit, $focus, $start, $limitType)];
+                    $batch['protocolPorts'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['Proto', 'DstPort'], $protoLimit, $focus, $start, $limitType, $recordMode, $outArg, $effectiveBothDir)];
                 }
                 if ($needPortTimeline) {
-                    $batch['portTimeline'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'l3bps', 'both', 'DstPort', $portTimelineLimit, $focus, $start, $limitType)];
+                    $batch['portTimeline'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, 'l3bps', $effectiveBothDir, 'DstPort', $portTimelineLimit, $focus, $start, $limitType, $recordMode, $outArg)];
                 }
                 if ($needRankings) {
-                    $batch['rankings'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', $dimension, $rankLimit, $focus, $start, $limitType)];
+                    $batch['rankings'] = ['endpoint' => 'graph/line', 'payload' => FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, $effectiveBothDir, $dimension, $rankLimit, $focus, $start, $limitType, $recordMode, $outArg)];
                 }
                 if ($needDetailedFlows) {
-                    $batch['detailedFlows'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'], $detailedLimit, $focus, $start, $limitType)];
+                    $batch['detailedFlows'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'], $detailedLimit, $focus, $start, $limitType, $recordMode, $outArg, $effectiveBothDir)];
                 }
                 if ($needConversationInterfaces) {
-                    $batch['conversationInterfaces'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $interfaceScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'], $convIfLimit, $focus, $start, $limitType)];
+                    // Switch port name discovery MUST always use all records so ingress ports are not lost in Leaving only mode.
+                    $batch['conversationInterfaces'] = ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::sankey($ip, $allRecordsIfScope, $minutes, $now, ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'], $convIfLimit, $focus, $start, $limitType)];
                 }
 
                 $responses = $this->postMany($batch);
@@ -213,7 +237,8 @@ final class TrafficService
                     }
                     $traffic = FlowFormatter::line($res['data'], $metric, $minutes, $isHistorical);
                 } else {
-                    foreach (['in', 'out'] as $direction) {
+                    $queriedDirs = $outAvailable ? ['in', 'out'] : ['in'];
+                    foreach ($queriedDirs as $direction) {
                         $res = $responses[$direction];
                         if ($res['ok']) {
                             $curve = FlowFormatter::line($res['data'], $metric, $minutes, $isHistorical);
@@ -239,9 +264,12 @@ final class TrafficService
                     // Never fall back to ALL switch traffic; that would mislabel
                     // other ports' data as belonging to the selected interface.
                     if ($trafficIn === null && $trafficOut === null) {
+                        if (! $outAvailable) {
+                            throw new \RuntimeException('Port-scoped Akvorado query failed (ingress direction)', 0, $responses['in']['error'] ?? null);
+                        }
                         try {
                             $traffic = FlowFormatter::line(
-                                $this->client->post('graph/line', FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', null, 10, $focus, $start)),
+                                $this->client->post('graph/line', FlowQuery::line($ip, $interfaceScope, $minutes, $now, $metric, 'both', null, 10, $focus, $start, 'avg', $recordMode, $outArg)),
                                 $metric, $minutes, $isHistorical
                             );
                             $portCombinedFallback = true;
@@ -404,8 +432,9 @@ final class TrafficService
                 if ($displayedIps !== []) {
                     $dimLimit = $this->boundedLimit(250);
                     $batches = self::partitionIpInterfaceBatches($displayedIps, $dimLimit);
+                    // Switch port name lookup always uses all records so ingress ports are still resolved in Leaving only mode.
                     $ipIfKey = 'akvorado-ip-if-v0347:'.hash('sha256', json_encode([
-                        $url, $exporter['ip'], $interfaceScope, $minutes, $limitType, $focus,
+                        $url, $exporter['ip'], $allRecordsIfScope, $minutes, $limitType, $focus,
                         $now->getTimestamp(), $windowStart, $displayedIps, $dimLimit, count($batches),
                     ], JSON_THROW_ON_ERROR));
                     $cachedIpIf = $this->cacheGet($ipIfKey);
@@ -430,7 +459,7 @@ final class TrafficService
                                     $ipIfRequests[$reqKey] = [
                                         'endpoint' => 'graph/sankey',
                                         'payload' => FlowQuery::ipInterfaces(
-                                            $exporter['ip'], $interfaceScope, $minutes, $now, $dir,
+                                            $exporter['ip'], $allRecordsIfScope, $minutes, $now, $dir,
                                             $batchIps, $batchLimit, $focus, $start, $limitType
                                         ),
                                     ];
@@ -495,16 +524,20 @@ final class TrafficService
                 $missingMemberDirs = [];
                 $memberKeys = [];
                 foreach (['in', 'out'] as $direction) {
-                    $groupKey = 'akvorado-lag-series-v0729:'.hash('sha256', json_encode([
+                    $groupKeyData = [
                         $url, $exporter['ip'], $memberNames, $direction, $minutes,
                         $now->getTimestamp(), $start?->getTimestamp(), $focus,
-                    ], JSON_THROW_ON_ERROR));
+                    ];
+                    if ($recordMode !== RecordMode::ALL) {
+                        $groupKeyData[] = 'rm:'.$recordMode;
+                    }
+                    $groupKey = 'akvorado-lag-series-v0729:'.hash('sha256', json_encode($groupKeyData, JSON_THROW_ON_ERROR));
                     $memberKeys[$direction] = $groupKey;
                     $cached = $this->cacheGet($groupKey);
                     if (is_array($cached)) {
                         $data['lagMemberTraffic'][$direction] = $cached;
                     } else {
-                        $lagPayload = FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start);
+                        $lagPayload = FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start, 'l3bps', $recordMode);
                         $lagPayload['limit'] = $this->boundedLimit((int) ($lagPayload['limit'] ?? 1));
                         $missingMemberDirs[$direction] = [
                             'endpoint' => 'graph/line',
@@ -533,21 +566,37 @@ final class TrafficService
                 }
             }
             $data['flowState'] = FlowAvailability::evaluate($data);
+            $sankeyUsesAllRecords = $sankeyView === 'ports';
             if ($sankeyView !== null && $data['flowState'] === 'has_flows') {
                 // An independent cache means switching Sankey presets does not
                 // re-run the much more expensive core dashboard queries.
+                // Input port -> Output port diagram MUST always use all records so ingress ports are visible.
                 // Never cache transient failures for the full TTL.
                 $sankeyLimit = $this->boundedLimit(FlowQuery::MAP_RANK_LIMIT);
-                $sankeyKey = 'akvorado-sankey-v0346:'.hash('sha256', json_encode([
-                    $url, $exporter['ip'], $interfaceScope, $minutes, $limitType, $focus,
+                $sankeyMode = $sankeyUsesAllRecords ? RecordMode::ALL : $recordMode;
+                $sankeyInScope = $sankeyUsesAllRecords ? $allRecordsIfScope : $interfaceScope;
+                $sankeyOutArg = $sankeyUsesAllRecords ? null : $outArg;
+                $sankeyDir = $sankeyUsesAllRecords ? 'both' : $effectiveBothDir;
+                $sankeyKeyData = [
+                    $url, $exporter['ip'], $sankeyInScope, $minutes, $limitType, $focus,
                     $now->getTimestamp(), $windowStart, $sankeyView, $sankeyLimit,
-                ], JSON_THROW_ON_ERROR));
+                ];
+                if ($sankeyMode !== RecordMode::ALL) {
+                    $sankeyKeyData[] = 'rm:'.$sankeyMode;
+                    if ($sankeyOutArg !== null) {
+                        $sankeyKeyData[] = ['out' => $sankeyOutArg];
+                    }
+                    if (! $outAvailable) {
+                        $sankeyKeyData[] = 'out_unavail';
+                    }
+                }
+                $sankeyKey = 'akvorado-sankey-v0346:'.hash('sha256', json_encode($sankeyKeyData, JSON_THROW_ON_ERROR));
                 $sankeyResult = $this->cacheGet($sankeyKey);
                 if (! is_array($sankeyResult)) {
                     try {
                         $dimensions = FlowQuery::sankeyPreset($sankeyView);
                         $response = $this->client->post('graph/sankey', FlowQuery::sankey(
-                            $exporter['ip'], $interfaceScope, $minutes, $now, $dimensions, $sankeyLimit, $focus, $start, $limitType
+                            $exporter['ip'], $sankeyInScope, $minutes, $now, $dimensions, $sankeyLimit, $focus, $start, $limitType, $sankeyMode, $sankeyOutArg, $sankeyDir
                         ));
                         if (! is_array($response['rows'] ?? null) || ! is_array($response['xps'] ?? null) || count($response['rows']) !== count($response['xps'])) {
                             throw new \RuntimeException('Invalid communication map response');
@@ -567,10 +616,12 @@ final class TrafficService
                 $data['sankeyFailure'] = $sankeyResult['failure'];
             }
             $data['sankeyView'] = $sankeyView;
+            $data['sankeyMayDoubleCount'] = $sankeyUsesAllRecords && $recordMode !== RecordMode::ALL;
             if ($comparePrevious) {
                 $data['periodComparison'] = (new PeriodComparison($this->client))->forPanel(
                     $data, $exporter['ip'], $interfaceScope, $minutes, $metric, $focus,
-                    $start ?? $now->modify('-'.$minutes.' minutes'), $now
+                    $start ?? $now->modify('-'.$minutes.' minutes'), $now,
+                    $recordMode, $outArg, $outAvailable
                 );
             }
             // SNMP interface counters are read independently of the flow cache.
@@ -588,10 +639,14 @@ final class TrafficService
                 $coverageRequests = [];
                 $coverageKeys = [];
                 foreach (['in', 'out'] as $direction) {
-                    $covKey = 'akvorado-lag-cov-v0729:'.hash('sha256', json_encode([
+                    $covKeyData = [
                         $url, $exporter['ip'], $memberNames, $direction, $minutes,
                         $now->getTimestamp(), $start?->getTimestamp(), $focus,
-                    ], JSON_THROW_ON_ERROR));
+                    ];
+                    if ($recordMode !== RecordMode::ALL) {
+                        $covKeyData[] = 'rm:'.$recordMode;
+                    }
+                    $covKey = 'akvorado-lag-cov-v0729:'.hash('sha256', json_encode($covKeyData, JSON_THROW_ON_ERROR));
                     $coverageKeys[$direction] = $covKey;
                     $cached = $this->cacheGet($covKey);
                     if (is_array($cached)) {
@@ -601,7 +656,7 @@ final class TrafficService
                             }
                         }
                     } elseif ($memberNames !== []) {
-                        $covPayload = FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start, 'l2bps');
+                        $covPayload = FlowQuery::lagMemberLine($exporter['ip'], $memberNames, $minutes, $now, $direction, $focus, $start, 'l2bps', $recordMode);
                         $covPayload['limit'] = $this->boundedLimit((int) ($covPayload['limit'] ?? 1));
                         $coverageRequests[$direction] = [
                             'endpoint' => 'graph/line',
@@ -657,14 +712,22 @@ final class TrafficService
                 'aggregate' => $isAggregate,
                 'members' => $lagMembers,
                 'comparisonUnavailable' => $comparisonUnavailable,
+                'outUnavailableReason' => $outUnavailableReason,
+                'recordMode' => $recordMode,
             ]);
             $data['deviceId'] = (int) ($device->device_id ?? 0);
             $data['portId'] = $port !== null ? (int) ($port->port_id ?? 0) : null;
+            $data['recordMode'] = $recordMode;
+            $data['recordModeLabel'] = RecordMode::label($recordMode);
+            $data['recordCountingLabel'] = RecordMode::countingLabel($recordMode);
+            $data['recordCountingTooltip'] = RecordMode::countingTooltip($recordMode);
+            $data['outAvailable'] = $outAvailable;
+            $data['outUnavailableReason'] = $outUnavailableReason;
             $data['zoomed'] = $isZoomed;
             $data['zoomStart'] = $start?->getTimestamp();
             $data['zoomEnd'] = $isZoomed ? $now->getTimestamp() : null;
             $data['focus'] = $focus;
-            $data['filterExpression'] = FlowQuery::filter($exporter['ip'], $interfaceScope, 'both', $focus);
+            $data['filterExpression'] = FlowQuery::filter($exporter['ip'], $interfaceScope, $effectiveBothDir, $focus, $recordMode, $outArg);
             $data['windowStart'] = $windowStart;
             $data['windowEnd'] = $now->getTimestamp();
             $data['lagMembers'] = $lagMembers;
@@ -714,7 +777,15 @@ final class TrafficService
                     'aggregate' => $isAggregate,
                     'members' => $lagMembers,
                     'comparisonUnavailable' => $comparisonUnavailable,
+                    'outUnavailableReason' => $outUnavailableReason,
+                    'recordMode' => $recordMode,
                 ]),
+                'recordMode' => $recordMode,
+                'recordModeLabel' => RecordMode::label($recordMode),
+                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
+                'outAvailable' => $outAvailable,
+                'outUnavailableReason' => $outUnavailableReason,
                 'lagMembers' => $lagMembers, 'lagIncluded' => $lagIncluded,
                 'message' => $interfaceName !== null
                     ? 'Akvorado could not complete queries for this interface ('.$code.'). No other switch traffic has been substituted. Run the bundled read-only port diagnostic.'

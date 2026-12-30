@@ -64,6 +64,9 @@ return [
     'custom_port_names' => (string) env('AKVORADO_FLOW_CUSTOM_PORT_NAMES', ''),
     // Opt-in bundled Wikipedia community port names (CC BY-SA 4.0). Off by default.
     'community_port_names' => (bool) env('AKVORADO_FLOW_COMMUNITY_PORT_NAMES', false),
+    // Per-exporter "Traffic records to count" overrides keyed by LibreNMS device ID:
+    // {"42":"leaving","43":"entering"} (unset or "all" counts all records).
+    'exporter_record_modes' => (string) env('AKVORADO_FLOW_EXPORTER_RECORD_MODES', '{}'),
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection
     // exists in this plugin: a mapping written by an ad-hoc CLI run must never be presented
     // as current fact, so there is no persisted discovery file to expire or trust.

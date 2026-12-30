@@ -272,6 +272,10 @@
         .akv-viz .akv-head h3 { margin:0;font-size:18px;font-weight:650 }
         .akv-viz .akv-subtitle { color:var(--akv-muted);font-size:12px;margin-top:3px }
         .akv-viz .akv-pill { border-radius:18px;padding:5px 10px;background:var(--akv-pill-bg);color:var(--akv-pill-ink);font-size:12px;font-weight:650 }
+        .akv-viz .akv-count-badge { display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;border:1px solid rgba(40,111,188,.35);background:rgba(40,111,188,.10);color:var(--akv-link-ink);cursor:help;vertical-align:middle }
+        .dark .akv-viz .akv-count-badge { border-color:rgba(148,184,222,.40);background:rgba(148,184,222,.14);color:#93c5fd }
+        .akv-viz .akv-in-incomplete { color:#b45309;font-weight:600 }
+        .dark .akv-viz .akv-in-incomplete { color:#fbbf24 }
         .akv-viz .akv-dev-badge { display:inline-block;margin-left:5px;padding:1px 6px;border-radius:4px;background:var(--akv-chip-bg);color:var(--akv-chip-ink);font-size:10px;font-weight:600;text-decoration:none!important;vertical-align:middle;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
         .akv-viz .akv-dev-badge:hover { opacity:.85;text-decoration:underline!important }
         .akv-viz .akv-ptr-badge { display:inline-block;margin-left:5px;padding:1px 6px;border-radius:4px;border:1px solid var(--akv-border);color:var(--akv-muted);font-size:10px;vertical-align:middle;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
@@ -299,6 +303,8 @@
         .akv-viz .akv-host-other { font-family:inherit;color:var(--akv-muted)!important }
         .akv-viz .akv-svc-tag { color:var(--akv-muted);font-size:11px;margin-left:3px }
         .akv-viz .akv-port-cell { display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px }
+        .akv-viz .akv-svc-item { position:relative;display:inline-flex;align-items:center;max-width:100% }
+        .akv-viz .akv-svc-item:hover, .akv-viz .akv-svc-item:focus-within { z-index:7 }
         .akv-viz .akv-port-badge { display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:4px;border:1px solid var(--akv-border);background:var(--akv-surface);color:var(--akv-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:10px;font-weight:600;line-height:1.45;text-decoration:none!important;white-space:nowrap }
         .akv-viz a.akv-port-badge { color:var(--akv-link-ink) }
         .akv-viz a.akv-port-badge:hover { background:var(--akv-chip-bg);border-color:var(--akv-link-ink);text-decoration:none!important }
@@ -439,6 +445,11 @@
                     · {{ $panel['minutes'] ?? 60 }}-minute window · Flow-derived analytics
                 @endunless
             </div>
+            @if(!empty($panel['recordCountingLabel']))
+                <div style="margin-top:5px">
+                    @include('akvorado-flow::partials.record-mode-badge', ['label' => $panel['recordCountingLabel'], 'tooltip' => $panel['recordCountingTooltip'] ?? ''])
+                </div>
+            @endif
         </div>
         @if($isValid)
             <div class="akv-head-actions">
@@ -478,6 +489,9 @@
                 </ol>
             @else
             <h4>{{ $flowState === 'no_matching_flows' ? 'No matching Akvorado flow data found' : 'Flow visibility incomplete' }}</h4>
+            @if($isPort && empty($panel['outAvailable']) && !empty($panel['outUnavailableReason']))
+                <div class="alert alert-info" style="margin-top:10px;margin-bottom:8px">{{ $panel['outUnavailableReason'] }}</div>
+            @endif
             <p style="margin-top:10px">Akvorado accepted the traffic query, but {{ $flowState === 'no_matching_flows' ? 'no nonzero flow samples were returned' : 'complete flow availability could not be established' }} for {{ $isPort ? 'this interface' : 'this device' }} in the selected {{ $panel['minutes'] ?? 60 }}-minute window.</p>
             <dl class="akv-meta">
                 <dt>Expected exporter</dt><dd><code>{{ $panel['exporter'] ?? 'Unknown' }}</code></dd>
@@ -551,6 +565,9 @@
                 <a class="akv-link" data-akv-filter-link href="{{ $drillUrl(array_fill_keys(array_keys($focused), null) + ['start'=>null,'end'=>null]) }}">Clear filters and zoom</a>
             </div>
         @endif
+        @if($isPort && empty($panel['outAvailable']) && !empty($panel['outUnavailableReason']))
+            <div class="alert alert-info" role="status" style="margin-bottom:12px">{{ $panel['outUnavailableReason'] }}</div>
+        @endif
         <div class="akv-grid">
             @if($isPort && !$portCombinedFallback)
                 @foreach(['InIf' => ($panel['trafficIn'] ?? null), 'OutIf' => ($panel['trafficOut'] ?? null)] as $directionName => $curve)
@@ -560,6 +577,8 @@
                             $cov = $panel['coverage']['directions'][$dirKey] ?? null;
                             $covState = $cov['state'] ?? null;
                             $notObserved = $covState === 'not_observed';
+                            $outUnavailable = $dirKey === 'out' && empty($panel['outAvailable']) && !empty($panel['outUnavailableReason']);
+                            $inIncomplete = $dirKey === 'in' && !empty($cov['mayBeIncomplete']);
                             // On a link aggregate, inbound is never attributable to the aggregate
                             // itself; label it structurally rather than as missing data.
                             $aggIngress = in_array($covState, ['aggregate_member_ingress', 'aggregate_unattributable'], true);
@@ -567,7 +586,9 @@
                         <div class="akv-card akv-stat akv-section" data-akv-section="traffic">
                             <div class="akv-stat-label">{{ $statLabel }} · Observed {{ $directionName }}</div>
                             <div class="akv-stat-value">
-                                @if($aggIngress && $statKey === 'last')
+                                @if($outUnavailable)
+                                    {{ $statKey === 'last' ? 'Out not available' : 'Not available' }}
+                                @elseif($aggIngress && $statKey === 'last')
                                     @if($covState === 'aggregate_member_ingress')
                                         On members, not aggregate
                                     @else
@@ -579,10 +600,16 @@
                                     {{ $curve !== null ? $fmt::readable((float)($curve[$statKey] ?? 0), $metric) : 'Unavailable' }}
                                 @endif
                             </div>
-                            @if($aggIngress && $statKey === 'last')
+                            @if($outUnavailable)
+                                @if($statKey === 'last')
+                                    <div class="akv-card-sub">{{ $panel['outUnavailableReason'] }}</div>
+                                @endif
+                            @elseif($aggIngress && $statKey === 'last')
                                 <div class="akv-card-sub">{{ $cov['label'] ?? '' }} — see “Collection quality”</div>
                             @elseif($notObserved)
-                                <div class="akv-card-sub">SNMP still reports traffic on this direction</div>
+                                <div class="akv-card-sub">SNMP still reports traffic on this direction @if($inIncomplete)· <span class="akv-in-incomplete">In may be incomplete</span>@endif</div>
+                            @elseif($statKey === 'last' && $inIncomplete)
+                                <div class="akv-card-sub akv-in-incomplete">In may be incomplete ({{ number_format((float) ($cov['coverage'] ?? 0), 1) }}% of SNMP)</div>
                             @elseif($statKey === 'avg' && isset($curve['p95']) && (float) $curve['p95'] > 0)
                                 <div class="akv-card-sub">95th percentile: <strong>{{ $fmt::readable((float) $curve['p95'], $metric) }}</strong></div>
                             @elseif($statKey === 'max' && ($peakUrl = $peakZoomUrl($curve['maxTimestamp'] ?? null)) !== null)
@@ -669,10 +696,14 @@
                                         </strong>
                                     </div>
                                     <div class="akv-card-sub" style="margin:0 0 4px">
-                                        flow {{ $entry['flowBps'] === null ? 'n/a' : $fmt::readable((float) $entry['flowBps'], 'l3bps') }}
-                                        · SNMP {{ $entry['snmpBps'] === null ? 'n/a' : $fmt::readable((float) $entry['snmpBps'], 'l3bps') }}
-                                        @if(!empty($coverage['aggregate']) && ($entry['coverage'] ?? null) === null)
-                                            · not comparable to the aggregate counter
+                                        @if(($entry['state'] ?? null) === 'out_unavailable' && !empty($entry['explanation']))
+                                            {{ $entry['explanation'] }}
+                                        @else
+                                            flow {{ $entry['flowBps'] === null ? 'n/a' : $fmt::readable((float) $entry['flowBps'], 'l3bps') }}
+                                            · SNMP {{ $entry['snmpBps'] === null ? 'n/a' : $fmt::readable((float) $entry['snmpBps'], 'l3bps') }}
+                                            @if(!empty($coverage['aggregate']) && ($entry['coverage'] ?? null) === null)
+                                                · not comparable to the aggregate counter
+                                            @endif
                                         @endif
                                     </div>
                                 @endif
@@ -1176,13 +1207,30 @@
                                 );
                                 $protoDisplay = $isUnclassified ? 'Unclassified' : (['6'=>'TCP','17'=>'UDP','1'=>'ICMP','58'=>'ICMPv6'][$flow['protocol']] ?? $flow['protocol']);
                                 $portDisplay = $isUnclassified ? 'Unclassified' : $flow['port'];
+                                $expNameable = ($canNamePort && !$isUnclassified)
+                                    ? $portNames::nameablePort(
+                                        (string) $flow['protocol'],
+                                        (string) $flow['port'],
+                                        $svcRes,
+                                        is_string($flow['ianaName'] ?? null) ? $flow['ianaName'] : null
+                                    )
+                                    : null;
                             @endphp
                             <tr>
                                 <td>@include('akvorado-flow::partials.host-cell', ['host' => $srcHost, 'filterLink' => true])</td>
                                 <td>@include('akvorado-flow::partials.host-cell', ['host' => $dstHost, 'filterLink' => true])</td>
                                 <td>@include('akvorado-flow::hooks.port-badges', ['mode' => 'switch_pair', 'pairPorts' => $pairPorts])</td>
                                 <td>{{ $protoDisplay }}</td>
-                                <td>@if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $portDisplay }}</a><a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}" aria-label="Exclude port {{ $flow['port'] }}">−</a>@else {{ $portDisplay }} @endif @if($svc)<span class="akv-svc-tag" @if($svcTip !== '') tabindex="0" data-akv-tip="{{ $svcTip }}" aria-description="{{ $svcTip }}" @endif>{{ $svc }}</span>@endif</td>
+                                <td>
+                                    <span class="akv-svc-item">
+                                        @if($canDrill && $validPort($flow['port']))<a data-akv-filter-link href="{{ $drillUrl(['dst_port'=>$flow['port']]) }}">{{ $portDisplay }}</a>@else<span @if($expNameable !== null) tabindex="0" @endif>{{ $portDisplay }}</span>@endif
+                                        @if($svc)<span class="akv-svc-tag" @if($svcTip !== '') tabindex="0" data-akv-tip="{{ $svcTip }}" aria-description="{{ $svcTip }}" @endif>{{ $svc }}</span>@endif
+                                        @if($canDrill && $validPort($flow['port']))<a class="akv-exclude-btn" data-akv-filter-link href="{{ $drillUrl(['exclude_port'=>$flow['port']]) }}" title="Exclude port {{ $flow['port'] }}" aria-label="Exclude port {{ $flow['port'] }}">−</a>@endif
+                                        @if($expNameable !== null)
+                                            <button type="button" class="akv-port-pencil" data-akv-name-port data-proto="{{ $expNameable['protocol'] }}" data-port="{{ $expNameable['port'] }}" data-akv-tip="Name {{ $expNameable['label'] }}" aria-label="Name {{ $expNameable['label'] }}"><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12.146 1.854a1.2 1.2 0 0 1 1.7 0l.3.3a1.2 1.2 0 0 1 0 1.7L6.3 11.7l-2.9.8a.4.4 0 0 1-.5-.5l.8-2.9 8.446-7.246zm.85.85a.2.2 0 0 0-.28 0L4.7 10.72l-.45 1.58 1.58-.45 8.016-8.016a.2.2 0 0 0 0-.28l-.85-.85z"/></svg></button>
+                                        @endif
+                                    </span>
+                                </td>
                                 <td>{{ $fmt::bitrate((float)$flow['bps']) }}</td>
                             </tr>
                         @endforeach
@@ -1233,6 +1281,11 @@
                 @elseif(empty($sankey['rows']))
                     <div class="akv-empty">No ranked paths were returned for this perspective and investigation window. Try IP conversations, a longer time range or another interface.</div>
                 @else
+                    @if(!empty($panel['sankeyMayDoubleCount']))
+                        <div class="akv-info" style="margin-top:9px;border-left:3px solid #d08a2a" role="status">
+                            <strong>Traffic may be counted twice:</strong> {{ \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::doubleCountNotice() }}
+                        </div>
+                    @endif
                     @if($pathMode !== 'all')
                         <p class="akv-info" style="margin-top:9px">{{ number_format($filteredPaths['excludedShare'], 1) }}% of the ranked-path bitrate is hidden by this filter.</p>
                     @endif
@@ -1398,9 +1451,9 @@
         <script type="application/json" class="akv-chart-payload">@json($chartPayload)</script>
         @include('akvorado-flow::hooks.chart-script')
         @include('akvorado-flow::hooks.sankey-script')
-        @include('akvorado-flow::partials.tooltip')
         @if($canNamePort)
             @include('akvorado-flow::partials.name-port-modal')
         @endif
     @endif
+    @include('akvorado-flow::partials.tooltip')
 </div>

@@ -38,6 +38,12 @@
             <p class="text-muted">Showing authorized LibreNMS devices only (40 per page). Two independent facts are reported per device: <strong>known to Akvorado</strong> (its exporter widget lists identities, including historical names and addresses) and <strong>Sending flows now</strong> (the exporter address observed in the last {{ $observedMinutes }} minutes of flow data). Neither fact alone proves the other; absence from both does not prove export is disabled.</p>
             @unless($available)<div class="alert alert-warning">{{ $notice }} No exporter absence can be inferred.</div>@endunless
             @unless($observedAvailable)<div class="alert alert-warning">{{ $observedNotice }} Flow activity is not described as absent.</div>@endunless
+            @if(!empty($unavailableBitrateCount) && $observedAvailable)
+                <div class="alert alert-warning" role="status">
+                    <strong>Incomplete bitrates:</strong> {{ (int) $unavailableBitrateCount }} exporter{{ ((int) $unavailableBitrateCount) === 1 ? '' : 's' }} could not be measured for {{ ((int) $unavailableBitrateCount) === 1 ? 'its' : 'their' }} configured record mode (query failed or cut off by the dimensions limit) and {{ ((int) $unavailableBitrateCount) === 1 ? 'is' : 'are' }} shown as <strong>Unavailable</strong>.
+                </div>
+            @endif
+            @include('akvorado-flow::partials.record-mode-badge', ['summary' => $recordModesSummary ?? null])
             <form method="GET" action="{{ route('akvorado.exporters') }}" class="form-inline" style="margin-bottom:15px;display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center">
                 @if($showUncfg)<input type="hidden" name="show_unconfigured" value="1">@endif
                 <label class="sr-only" for="akv-search">Device search</label>
@@ -131,8 +137,16 @@
                             @endswitch
                         </td>
                         <td class="text-right text-nowrap">
-                            @if(isset($entry['rateBps']) && $entry['rateBps'] !== null)
+                            @if(!empty($entry['rateUnavailable']))
+                                <span class="text-warning" style="font-weight:600">Unavailable</span>
+                                @if(($entry['recordMode'] ?? 'all') !== 'all')
+                                    <div class="text-muted" style="font-size:10px">{{ $entry['recordModeLabel'] ?? '' }}</div>
+                                @endif
+                            @elseif(isset($entry['rateBps']) && $entry['rateBps'] !== null)
                                 {{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::bitrate((float) $entry['rateBps']) }}
+                                @if(($entry['recordMode'] ?? 'all') !== 'all')
+                                    <div class="text-muted" style="font-size:10px">{{ $entry['recordModeLabel'] ?? '' }}</div>
+                                @endif
                             @else
                                 <span class="text-muted">—</span>
                             @endif

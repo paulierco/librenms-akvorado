@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceScope;
 use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterInventory;
+use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 
 final class ExporterInventoryController
 {
@@ -69,6 +70,10 @@ final class ExporterInventoryController
         $known = $inventory->known();
         // Second, independent fact: which exporters Akvorado is observing now (plus recent L3 bitrate).
         $observed = $inventory->observedAddresses();
+        $configuredModes = RecordMode::allConfigured();
+        $modeRates = $configuredModes !== []
+            ? $inventory->ratesByRecordMode(array_values(array_unique(array_values($configuredModes))))
+            : [];
         $truncated = false;
         $hiddenUnconfiguredCount = 0;
         $unconfiguredCount = 0;
@@ -84,8 +89,9 @@ final class ExporterInventoryController
                 if (! Gate::allows('view', $device)) {
                     continue;
                 }
-                $rows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
+                $rows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed, $modeRates)];
             }
+            $modeSummarySource = $rows;
         } else {
             // Evaluate up to MAX_SCAN authorized devices so hiding not_configured devices,
             // busiest sorting, and observed-only filtering work cleanly across pages.
@@ -101,7 +107,7 @@ final class ExporterInventoryController
                 if (! Gate::allows('view', $device)) {
                     continue;
                 }
-                $allRows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed)];
+                $allRows[] = ['device' => $device, 'exporter' => $inventory->status($device, $known, $observed, $modeRates)];
             }
             $partition = ExporterInventory::partitionRows($allRows, $observedOnly, $sort, $showUnconfigured, $search !== '', $inventory->hasInvalidMap());
             $filtered = $partition['rows'];
@@ -114,6 +120,18 @@ final class ExporterInventoryController
             $slice = array_slice($filtered, $offset, self::PER_PAGE + 1);
             $devices = new Paginator($slice, self::PER_PAGE, $page, ['path' => $request->url()]);
             $rows = array_slice($slice, 0, self::PER_PAGE);
+            $modeSummarySource = $filtered;
+        }
+
+        $recordModesSummary = RecordMode::summarizeModes(array_map(
+            static fn (array $r): string => (string) ($r['exporter']['recordMode'] ?? RecordMode::ALL),
+            $modeSummarySource
+        ));
+        $unavailableBitrateCount = 0;
+        foreach ($modeSummarySource as $r) {
+            if (! empty($r['exporter']['rateUnavailable'])) {
+                $unavailableBitrateCount++;
+            }
         }
 
         return view('akvorado-flow::inventory.index', [
@@ -140,6 +158,8 @@ final class ExporterInventoryController
             'observedAvailable' => $observed['ok'],
             'observedNotice' => $observed['message'],
             'observedMinutes' => $observed['minutes'],
+            'recordModesSummary' => $recordModesSummary,
+            'unavailableBitrateCount' => $unavailableBitrateCount,
         ]);
     }
 }

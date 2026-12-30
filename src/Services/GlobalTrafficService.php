@@ -14,6 +14,10 @@ use Illuminate\Support\Facades\Log;
  * Network-wide top talkers, exporters, destination ports, and conversations
  * scoped strictly to the viewer's authorized LibreNMS devices.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class GlobalTrafficService
 {
     public const MAX_EXPORTERS = 50;
@@ -185,6 +189,7 @@ final class GlobalTrafficService
                 'ipDevices' => [],
                 'partial' => [],
                 'filterExpression' => '',
+                'recordModesSummary' => RecordMode::summarizeModes([]),
             ];
         }
 
@@ -208,8 +213,14 @@ final class GlobalTrafficService
             $exporterMap[$entry['canonical']] = $entry;
         }
 
+        $modesByIp = RecordMode::modesByExporterIp($selected);
+        $recordModesSummary = RecordMode::summarizeModes(array_map(
+            static fn (array $e): string => $modesByIp[$e['ip']] ?? RecordMode::ALL,
+            $selected
+        ));
+
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-        $filterExpression = FlowQuery::multiExporterFilter($exporterIps, $focus);
+        $filterExpression = FlowQuery::multiExporterFilter($exporterIps, $focus, $modesByIp);
 
         $rankLimit = $this->client->boundedLimit(15);
         $convLimit = $this->client->boundedLimit(20);
@@ -227,12 +238,12 @@ final class GlobalTrafficService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType, $rankLimit, $convLimit): array {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType, $rankLimit, $convLimit, $modesByIp): array {
                 $requests = [
-                    'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, $rankLimit, $focus, $limitType)],
-                    'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', $rankLimit, $focus, $limitType)],
-                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', $rankLimit, $focus, $limitType)],
-                    'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, $convLimit, $focus, $limitType)],
+                    'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, $rankLimit, $focus, $limitType, $modesByIp)],
+                    'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', $rankLimit, $focus, $limitType, $modesByIp)],
+                    'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', $rankLimit, $focus, $limitType, $modesByIp)],
+                    'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, $convLimit, $focus, $limitType, $modesByIp)],
                 ];
                 $responses = $this->client->postPool($requests);
                 $out = [];
@@ -342,6 +353,7 @@ final class GlobalTrafficService
             'ipDevices' => $ipDevices,
             'partial' => $partial,
             'filterExpression' => $filterExpression,
+            'recordModesSummary' => $recordModesSummary,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }

@@ -164,6 +164,11 @@
                         </ul>
                     </div>
                 @endif
+                @if(!empty($ot['mayDoubleCount']))
+                    <div class="akv-caveat-bar" role="status">
+                        <strong>Traffic may be counted twice:</strong> {{ $ot['doubleCountNotice'] ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::doubleCountNotice() }}
+                    </div>
+                @endif
                 <div class="akv-caveat-bar" role="status">
                     <strong>Experimental · Sampled &amp; Bounded View:</strong>
                     Evaluated {{ (int) ($ot['evaluatedFlowCount'] ?? 0) }} flow groups (capped at top {{ (int) ($ot['generalLimit'] ?? 50) }} general + top {{ (int) ($ot['otPortLimit'] ?? 50) }} OT-port flows).

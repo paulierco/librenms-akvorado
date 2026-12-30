@@ -17,6 +17,10 @@ use Illuminate\Support\Facades\Log;
  * to reach 70%/80%/90% capacity thresholds, time spent above 70%/80%/90%, remaining
  * N-1 headroom (for LAGs), and forecast quality / historical coverage metrics.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class CapacityForecastService
 {
     public function __construct(
@@ -244,17 +248,22 @@ final class CapacityForecastService
         }
 
         // 2. Fallback to Akvorado historical line query when RRD samples are unavailable.
+        $recordMode = RecordMode::forDevice($device);
         if (count($samples) < 4) {
             $resolved = $this->resolver->resolve($device);
             if ($resolved !== null && ! empty($resolved['ip']) && is_string($port->ifName) && trim($port->ifName) !== '') {
                 $retentionDays = max(1, min(365, (int) config('akvorado-flow.retention_days', 8)));
                 $akvDays = min($days, $retentionDays);
                 $dataSource = 'akvorado';
+                $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
+                $inScope = $portScope['inInterfaces'];
+                $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
+                $dir = ! $portScope['outAvailable'] ? 'in' : 'both';
                 try {
                     $res = $this->client->post('graph/line', [
                         'start' => gmdate('Y-m-d\TH:i:s\Z', $now - ($akvDays * 86400)),
                         'end' => gmdate('Y-m-d\TH:i:s\Z', $now),
-                        'filter' => FlowQuery::filter((string) $resolved['ip'], trim($port->ifName), 'both', []),
+                        'filter' => FlowQuery::filter((string) $resolved['ip'], $inScope, $dir, [], $recordMode, $outArg),
                         'dimensions' => [],
                         'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps',
                         'points' => min(240, max(24, $akvDays * 6)),
@@ -277,6 +286,9 @@ final class CapacityForecastService
             'ifAlias' => trim((string) ($port->ifAlias ?? '')),
             'requestedDays' => $days,
             'dataSource' => $dataSource,
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => $dataSource === 'akvorado' ? RecordMode::countingLabel($recordMode) : null,
+            'recordCountingTooltip' => $dataSource === 'akvorado' ? RecordMode::countingTooltip($recordMode) : null,
             'generatedAt' => gmdate('Y-m-d H:i').' UTC',
         ];
     }

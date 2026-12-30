@@ -21,6 +21,10 @@ use Illuminate\Support\Facades\Log;
  * failover capacity, 3-state operational member confidence, and elephant-flow
  * polarization.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class LagAnalysisService
 {
     public const STATUS_UP = 'up';
@@ -451,27 +455,38 @@ final class LagAnalysisService
     }
 
     /**
+     * Read historical directional SNMP rates from LibreNMS RRD for a port.
+     * Shared with DoubleCountingCheckService so 60-minute historical checks reuse the exact same RRD path.
+     *
+     * @return array{in_bps:?float,out_bps:?float}
+     */
+    public static function readPortHistoricalRrd(Port $port, int $from, int $to, int $points = 72): array
+    {
+        if (! class_exists(RrdSeriesReader::class) || ! class_exists(DataSeries::class) || ! method_exists($port, 'metricIdentity')) {
+            return ['in_bps' => null, 'out_bps' => null];
+        }
+        try {
+            $metric = $port->metricIdentity('port');
+            $series = [
+                'in' => new DataSeries(metric: $metric, field: 'INOCTETS', description: 'in', unit: 'bps', scale: 8),
+                'out' => new DataSeries(metric: $metric, field: 'OUTOCTETS', description: 'out', unit: 'bps', scale: 8),
+            ];
+            $data = app(RrdSeriesReader::class)->read($series, $from, $to, $points);
+
+            return self::averageRrdDirectional(['timestamps' => $data->timestamps, 'series' => $data->series]);
+        } catch (\Throwable) {
+            return ['in_bps' => null, 'out_bps' => null];
+        }
+    }
+
+    /**
      * Read historical directional SNMP rates from LibreNMS RRD for a member port.
      *
      * @return array{in_bps:?float,out_bps:?float}
      */
     private function readMemberHistoricalRrd(Port $memberPort, int $from, int $to): array
     {
-        if (! class_exists(RrdSeriesReader::class) || ! class_exists(DataSeries::class) || ! method_exists($memberPort, 'metricIdentity')) {
-            return ['in_bps' => null, 'out_bps' => null];
-        }
-        try {
-            $metric = $memberPort->metricIdentity('port');
-            $series = [
-                'in' => new DataSeries(metric: $metric, field: 'INOCTETS', description: 'in', unit: 'bps', scale: 8),
-                'out' => new DataSeries(metric: $metric, field: 'OUTOCTETS', description: 'out', unit: 'bps', scale: 8),
-            ];
-            $data = app(RrdSeriesReader::class)->read($series, $from, $to, 72);
-
-            return self::averageRrdDirectional(['timestamps' => $data->timestamps, 'series' => $data->series]);
-        } catch (\Throwable) {
-            return ['in_bps' => null, 'out_bps' => null];
-        }
+        return self::readPortHistoricalRrd($memberPort, $from, $to, 72);
     }
 
     /**
@@ -527,6 +542,8 @@ final class LagAnalysisService
         $resolved = $this->resolver->resolve($device);
         $exporterIp = ($resolved !== null && ! empty($resolved['ip'])) ? (string) $resolved['ip'] : null;
         $logicalIf = is_string($lagPort->ifName) && trim($lagPort->ifName) !== '' ? trim($lagPort->ifName) : null;
+        $recordMode = RecordMode::forDevice($device);
+        $lagScope = RecordMode::resolvePortScope($device, $lagPort, $recordMode, false);
 
         $logicalBps = 0.0;
         $memberFlowInBps = [];
@@ -536,24 +553,30 @@ final class LagAnalysisService
 
         if ($exporterIp !== null) {
             $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-            $cacheKey = 'akvorado-flow-v0272-lag:'.hash('sha256', json_encode([
+            $cacheKeyData = [
                 'url' => (string) config('akvorado-flow.url', ''),
                 'ip' => $exporterIp,
                 'lag' => $logicalIf,
                 'members' => array_column($discovered, 'ifName'),
                 'start' => $startIso,
                 'end' => $endIso,
-            ]));
+            ];
+            if ($recordMode !== RecordMode::ALL) {
+                $cacheKeyData['recordMode'] = $recordMode;
+            }
+            $cacheKey = 'akvorado-flow-v0272-lag:'.hash('sha256', json_encode($cacheKeyData));
 
             try {
-                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIp, $logicalIf, $discovered, $startIso, $endIso): array {
+                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIp, $logicalIf, $discovered, $startIso, $endIso, $recordMode, $lagScope): array {
                     $requests = [];
                     if ($logicalIf !== null) {
+                        $logicalOut = ($lagScope['outInterfaces'] !== $lagScope['inInterfaces']) ? $lagScope['outInterfaces'] : null;
+                        $logicalDir = $lagScope['outAvailable'] ? 'both' : 'in';
                         $requests['logical'] = [
                             'endpoint' => 'graph/line',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => FlowQuery::filter($exporterIp, $logicalIf, 'both', []),
+                                'filter' => FlowQuery::filter($exporterIp, $logicalIf, $logicalDir, [], $recordMode, $logicalOut),
                                 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                             ],
                         ];
@@ -564,23 +587,25 @@ final class LagAnalysisService
                             'endpoint' => 'graph/line',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => FlowQuery::filter($exporterIp, $mName, 'in', []),
+                                'filter' => FlowQuery::filter($exporterIp, $mName, 'in', [], $recordMode),
                                 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                             ],
                         ];
-                        $requests['m_out_'.$mName] = [
-                            'endpoint' => 'graph/line',
-                            'payload' => [
-                                'start' => $startIso, 'end' => $endIso,
-                                'filter' => FlowQuery::filter($exporterIp, $mName, 'out', []),
-                                'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
-                            ],
-                        ];
+                        if ($recordMode !== RecordMode::ENTERING) {
+                            $requests['m_out_'.$mName] = [
+                                'endpoint' => 'graph/line',
+                                'payload' => [
+                                    'start' => $startIso, 'end' => $endIso,
+                                    'filter' => FlowQuery::filter($exporterIp, $mName, 'out', [], $recordMode),
+                                    'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                                ],
+                            ];
+                        }
                         $requests['m_conv_'.$mName] = [
                             'endpoint' => 'graph/sankey',
                             'payload' => [
                                 'start' => $startIso, 'end' => $endIso,
-                                'filter' => FlowQuery::filter($exporterIp, $mName, 'both', []),
+                                'filter' => FlowQuery::filter($exporterIp, $mName, $recordMode === RecordMode::ENTERING ? 'in' : 'both', [], $recordMode),
                                 'dimensions' => ['SrcAddr', 'DstAddr'],
                                 'limit' => 5, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                             ],
@@ -757,6 +782,9 @@ final class LagAnalysisService
             'physicalFlowSumBps' => $physicalFlowSum,
             'correlationNote' => $correlation,
             'ipDevices' => $ipDevices,
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
         ];
     }
 }

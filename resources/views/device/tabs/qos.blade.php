@@ -20,6 +20,9 @@
             @else
                 <small class="text-muted"> · {{ $device->hostname }}</small>
             @endif
+            @if(!empty($qos['recordCountingLabel']))
+                <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $qos['recordCountingLabel'], 'tooltip' => $qos['recordCountingTooltip'] ?? ''])</span>
+            @endif
         </div>
         @if(!empty($qos['dscpDimension']))
             <span class="label label-default">Dimension: {{ $qos['dscpDimension'] }}</span>

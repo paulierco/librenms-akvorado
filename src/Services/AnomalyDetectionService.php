@@ -18,6 +18,10 @@ use Illuminate\Support\Facades\Log;
  * selectable detection resolutions (5m/15m/1h/1d), historical incident timestamps,
  * and per-site timezone/shift/maintenance schedules.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class AnomalyDetectionService
 {
     public const DEFAULT_LEARNING_DAYS = 7;
@@ -981,7 +985,14 @@ final class AnomalyDetectionService
         }
         $exporterIp = (string) $resolved['ip'];
         $ifName = ($port !== null && is_string($port->ifName) && trim($port->ifName) !== '') ? trim($port->ifName) : null;
-        $baseFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
+        $recordMode = RecordMode::forDevice($device);
+        $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
+        $inScope = $portScope['inInterfaces'];
+        $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
+        $dir = ($ifName !== null && ! $portScope['outAvailable']) ? 'in' : 'both';
+        $baseFilter = FlowQuery::filter($exporterIp, $inScope, $dir, [], $recordMode, $outArg);
+        // Switch-port enrichment (__port_if / __conv_if) MUST always use all records so ingress ports remain visible in Leaving only mode.
+        $allRecordsFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
 
         // Resolve per-site timezone & shift schedule from the device's LibreNMS location.
         $locationName = null;
@@ -1340,7 +1351,7 @@ final class AnomalyDetectionService
         if ($ifName === null && ($portIfClauses !== [] || $convIfClauses !== [])) {
             $ifCacheKey = 'akvorado-flow-v0346-anom-if:'.hash('sha256', json_encode([
                 'url' => (string) config('akvorado-flow.url', ''),
-                'filter' => $baseFilter,
+                'filter' => $allRecordsFilter,
                 'obsStart' => $obsStartIso,
                 'end' => $endIso,
                 'ports' => $portIfClauses,
@@ -1365,7 +1376,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso,
                             'end' => $endIso,
-                            'filter' => '('.$baseFilter.') AND ('.implode(' OR ', $portIfClauses).')',
+                            'filter' => '('.$allRecordsFilter.') AND ('.implode(' OR ', $portIfClauses).')',
                             'dimensions' => ['Proto', 'DstPort', 'InIfName', 'OutIfName'],
                             'limit' => $portIfLimit,
                             'limitType' => 'avg',
@@ -1380,7 +1391,7 @@ final class AnomalyDetectionService
                         'payload' => [
                             'start' => $obsStartIso,
                             'end' => $endIso,
-                            'filter' => '('.$baseFilter.') AND ('.implode(' OR ', $convIfClauses).')',
+                            'filter' => '('.$allRecordsFilter.') AND ('.implode(' OR ', $convIfClauses).')',
                             'dimensions' => ['SrcAddr', 'DstAddr', 'InIfName', 'OutIfName'],
                             'limit' => $convIfLimit,
                             'limitType' => 'avg',
@@ -1533,6 +1544,9 @@ final class AnomalyDetectionService
             'totalSignals' => $totalSignals,
             'partialFailure' => $hasPartialFailure,
             'cacheHit' => $cacheHit,
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }

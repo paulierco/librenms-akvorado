@@ -13,6 +13,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\BroadcastMulticastService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\CapacityForecastService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\DoubleCountingCheckService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowDiagnostics;
 use LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery;
 use LibreNMS\Plugins\AkvoradoFlow\Services\IncidentTimelineService;
@@ -25,6 +26,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortTrafficHistory;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortVisibility;
 use LibreNMS\Plugins\AkvoradoFlow\Services\QosAnalysisService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 use LibreNMS\Plugins\AkvoradoFlow\Services\SavedInvestigationViews;
 use LibreNMS\Plugins\AkvoradoFlow\Services\SpikeInvestigationService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficHeatmap;
@@ -131,8 +133,15 @@ final class AkvoradoTab implements DeviceTab
             ];
         }
         if ($request->query('section') === 'diagnostics') {
+            $canEditRecordMode = Gate::allows('plugin.admin');
+            $runDoubleCheck = $canEditRecordMode && $request->query('check_double_counting') === '1';
+
             return [
                 'diagnostics' => app(FlowDiagnostics::class)->forDevice($device, $minutes, $bounds),
+                'recordMode' => RecordMode::forDevice($device),
+                'recordModeOptions' => RecordMode::options(),
+                'canEditRecordMode' => $canEditRecordMode,
+                'doubleCountingCheck' => $runDoubleCheck ? app(DoubleCountingCheckService::class)->checkDevice($device) : null,
                 'exporterReady' => false,
                 'period' => $minutes,
                 'bounds' => $bounds,

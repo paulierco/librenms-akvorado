@@ -295,6 +295,7 @@
                 @elseif($result['empty'])
                     <div class="alert alert-warning" style="margin-top:14px">{{ $result['message'] }}</div>
                 @else
+                    @include('akvorado-flow::partials.record-mode-badge', ['summary' => $result['recordModesSummary'] ?? null])
                     @if(($result['totalMapped'] ?? 0) > ($result['includedCount'] ?? 0))
                         <div class="alert alert-info" style="margin-top:12px;margin-bottom:0;padding:8px 12px;font-size:12px">
                             Showing the top {{ $result['includedCount'] }} observed exporters out of {{ $result['totalMapped'] }} mapped authorized devices (Akvorado per-query limit). Use the <strong>Location</strong> or <strong>Device group</strong> filter above to narrow scope.

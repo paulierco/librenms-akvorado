@@ -96,6 +96,9 @@
             @else
                 <small class="text-muted"> · Entire exporter ({{ $anomalies['exporterIp'] ?? '' }})</small>
             @endif
+            @if(!empty($anomalies['recordCountingLabel']))
+                <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $anomalies['recordCountingLabel'], 'tooltip' => $anomalies['recordCountingTooltip'] ?? ''])</span>
+            @endif
         </div>
         @if(!empty($anomalies['ok']))
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">

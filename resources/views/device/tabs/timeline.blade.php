@@ -22,6 +22,9 @@
                 <small class="text-muted"> · {{ $device->hostname }}</small>
             @endif
             <small class="text-muted"> · {{ $timeline['windowStart'] ?? '' }} → {{ $timeline['windowEnd'] ?? '' }}</small>
+            @if(!empty($timeline['recordCountingLabel']))
+                <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $timeline['recordCountingLabel'], 'tooltip' => $timeline['recordCountingTooltip'] ?? ''])</span>
+            @endif
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
             <a href="{{ url('/device/'.$device->device_id.'/tab=logs/section=graylog/') }}" class="btn btn-default btn-xs"><i class="fa fa-file-text-o"></i> Graylog</a>

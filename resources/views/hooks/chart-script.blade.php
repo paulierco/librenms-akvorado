@@ -490,7 +490,7 @@
                 nBtn.setAttribute('data-akv-name-port','');
                 nBtn.setAttribute('data-proto',String(item.nameProto||''));
                 nBtn.setAttribute('data-port',String(item.namePort));
-                nBtn.title='Name this port in Settings';
+                nBtn.setAttribute('aria-label','Name port '+String(item.namePort)+' in Settings');
                 nBtn.textContent='Name this port';
                 left.appendChild(nBtn);
             }

@@ -21,6 +21,10 @@ use InvalidArgumentException;
  * Explicitly separates directly Observed hops from Inferred LLDP/topology hops
  * and detects asymmetric forward vs. reverse exporter paths.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class PathInvestigationService
 {
     public const EVIDENCE_OBSERVED_EXPORTER = 'observed_exporter';
@@ -458,6 +462,7 @@ final class PathInvestigationService
 
         $path = self::reconstructPath($observedRows, $lldpLinks, $srcHintId, $dstHintId);
         $asymmetric = self::isAsymmetric($fwdHops, $revHops);
+        $mayDoubleCount = RecordMode::modesByExporterIp($selected) !== [];
 
         return [
             'ok' => true,
@@ -473,6 +478,8 @@ final class PathInvestigationService
             'asymmetric' => $asymmetric,
             'includedExporters' => count($selected),
             'totalMapped' => count($mapped),
+            'mayDoubleCount' => $mayDoubleCount,
+            'doubleCountNotice' => $mayDoubleCount ? RecordMode::doubleCountNotice() : null,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }

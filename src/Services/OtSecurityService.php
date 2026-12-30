@@ -19,6 +19,10 @@ use Illuminate\Support\Facades\Log;
  * direct OT <-> Internet traffic, possible unauthorized remote access to OT assets,
  * and new OT communication relationships.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class OtSecurityService
 {
     /** @var array<int,array{protocol:string,application:string}> */
@@ -678,6 +682,7 @@ final class OtSecurityService
         }
         $ipsToEnrich = array_values(array_unique($ipsToEnrich));
         $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer, $locationId);
+        $mayDoubleCount = RecordMode::modesByExporterIp($selected) !== [];
 
         return [
             'ok' => true,
@@ -703,6 +708,8 @@ final class OtSecurityService
             'outsideRankingOtPairs' => $otNovelty['outsideRanking'],
             'unverifiedOtPairs' => $otNovelty['unverified'],
             'ipDevices' => $ipDevices,
+            'mayDoubleCount' => $mayDoubleCount,
+            'doubleCountNotice' => $mayDoubleCount ? RecordMode::doubleCountNotice() : null,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }
