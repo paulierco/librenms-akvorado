@@ -1,9 +1,16 @@
 {{-- Admin-only compact modal for naming a port directly into custom_port_names (POST + CSRF + locked append). --}}
 <style>
-    .akv-name-port-btn { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; margin-left:6px; border-radius:4px; border:1px solid rgba(37,99,235,.32); background:transparent; color:var(--akv-link-ink, #2563eb); font-size:10px; font-weight:600; line-height:1.5; cursor:pointer; white-space:nowrap; vertical-align:middle; transition:background .12s ease, border-color .12s ease }
-    .akv-name-port-btn:hover, .akv-name-port-btn:focus-visible { background:rgba(37,99,235,.1); border-color:rgba(37,99,235,.65); outline:none }
+    .akv-name-port-btn { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; margin-left:6px; border-radius:4px; border:1px solid rgba(37,99,235,.32); background:transparent; color:var(--akv-link-ink, #2563eb); font-size:10px; font-weight:600; line-height:1.5; cursor:pointer; white-space:nowrap; vertical-align:middle; opacity:0; transition:opacity .12s ease, background .12s ease, border-color .12s ease }
+    tr:hover .akv-name-port-btn, tr:focus-within .akv-name-port-btn,
+    .akv-row:hover .akv-name-port-btn, .akv-row:focus-within .akv-name-port-btn,
+    .akv-global-row:hover .akv-name-port-btn, .akv-global-row:focus-within .akv-name-port-btn,
+    .akv-name-port-btn:focus, .akv-name-port-btn:focus-visible { opacity:1 }
+    .akv-name-port-btn:hover, .akv-name-port-btn:focus-visible { background:rgba(37,99,235,.1); border-color:rgba(37,99,235,.65); outline:2px solid rgba(40,111,188,.45); outline-offset:1px }
     .dark .akv-name-port-btn { color:#93c5fd; border-color:rgba(147,197,253,.35) }
     .dark .akv-name-port-btn:hover, .dark .akv-name-port-btn:focus-visible { background:rgba(147,197,253,.14); border-color:rgba(147,197,253,.7) }
+    @media (hover: none) and (pointer: coarse) {
+        .akv-name-port-btn { opacity:1 }
+    }
     .akv-np-backdrop { position:fixed; inset:0; z-index:1060; background:rgba(15,23,42,.52); display:flex; align-items:center; justify-content:center; padding:16px }
     .akv-np-backdrop[hidden] { display:none !important }
     .akv-np-dialog { width:100%; max-width:390px; background:#fff; color:#1f2937; border:1px solid #d5dde9; border-radius:8px; box-shadow:0 16px 40px rgba(15,23,42,.24); padding:16px 18px }

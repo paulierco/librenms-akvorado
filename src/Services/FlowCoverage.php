@@ -19,6 +19,9 @@ final class FlowCoverage
     public const MATCH_LOW = 0.75;
     public const MATCH_HIGH = 1.25;
 
+    /** Ingress coverage strictly below this percentage is labeled "may be incomplete". */
+    public const IN_INCOMPLETE_THRESHOLD = 80.0;
+
     /** Below this SNMP rate a zero flow series carries no useful signal. */
     private const NEGLIGIBLE_BPS = 500000.0;
 
@@ -59,8 +62,11 @@ final class FlowCoverage
         // its inbound flows are attributed to physical members and never to the aggregate,
         // so a flow-vs-SNMP ratio would read 0% and misrepresent a busy LAG. Report that
         // structurally instead of inventing a coverage percentage.
+        $outUnavailableReason = is_string($context['outUnavailableReason'] ?? null) && $context['outUnavailableReason'] !== ''
+            ? $context['outUnavailableReason']
+            : null;
         if (! empty($context['aggregate'])) {
-            return self::aggregateContext($panel, $ifName, $context['members'] ?? []);
+            return self::aggregateContext($panel, $ifName, $context['members'] ?? [], $outUnavailableReason);
         }
 
         $history = $panel['snmpHistory'] ?? null;
@@ -86,6 +92,19 @@ final class FlowCoverage
 
         $directions = [];
         foreach (['in', 'out'] as $direction) {
+            if ($direction === 'out' && $outUnavailableReason !== null) {
+                $directions['out'] = [
+                    'state' => 'out_unavailable',
+                    'label' => 'Out not available',
+                    'flowBps' => null,
+                    'snmpBps' => $snmp['out'],
+                    'coverage' => null,
+                    'snmpShareOfSpeed' => ($speed !== null && $speed > 0 && $snmp['out'] !== null) ? round(100 * $snmp['out'] / $speed, 2) : null,
+                    'mayBeIncomplete' => false,
+                    'explanation' => $outUnavailableReason,
+                ];
+                continue;
+            }
             $curve = $curves[$direction];
             $flowBps = self::flowLast($curve);
             $directions[$direction] = self::classify($direction, $flowBps, $snmp[$direction], $speed);
@@ -150,15 +169,17 @@ final class FlowCoverage
         }
 
         $coverage = round(100 * $flowBps / $snmpBps, 1);
+        $mayBeIncomplete = $direction === 'in' && $coverage < self::IN_INCOMPLETE_THRESHOLD;
 
         if ($flowBps <= 0.0) {
             return [
                 'state' => 'not_observed',
-                'label' => 'Flow not observed',
+                'label' => $mayBeIncomplete ? 'Flow not observed (In may be incomplete)' : 'Flow not observed',
                 'flowBps' => $flowBps,
                 'snmpBps' => $snmpBps,
                 'coverage' => 0.0,
                 'snmpShareOfSpeed' => $shareOfSpeed,
+                'mayBeIncomplete' => $mayBeIncomplete,
                 'explanation' => 'SNMP shows traffic on this direction while Akvorado returns no flow records for it.',
             ];
         }
@@ -169,22 +190,30 @@ final class FlowCoverage
             default => 'matched',
         };
 
+        $label = match ($state) {
+            'under_reported' => 'Flow covers part of SNMP',
+            'exceeds_snmp' => 'Flow exceeds SNMP',
+            default => 'Flow consistent with SNMP',
+        };
+        if ($mayBeIncomplete) {
+            $label = 'In may be incomplete';
+        }
+
         return [
             'state' => $state,
-            'label' => match ($state) {
-                'under_reported' => 'Flow covers part of SNMP',
-                'exceeds_snmp' => 'Flow exceeds SNMP',
-                default => 'Flow consistent with SNMP',
-            },
+            'label' => $label,
             'flowBps' => $flowBps,
             'snmpBps' => $snmpBps,
             'coverage' => $coverage,
             'snmpShareOfSpeed' => $shareOfSpeed,
-            'explanation' => match ($state) {
-                'under_reported' => 'Sampling or partial interface observation accounts for the shortfall; this is expected with sampled flow export, not proof of lost traffic.',
-                'exceeds_snmp' => 'Flow exceeds the polled rate, which points at asymmetry or duplicate observation rather than missing data.',
-                default => 'Sampled flow and polled SNMP agree within tolerance for this direction.',
-            },
+            'mayBeIncomplete' => $mayBeIncomplete,
+            'explanation' => $mayBeIncomplete
+                ? sprintf('Observed ingress flow is %.1f%% of SNMP (below 80%%). Entering records on this switch may be incomplete for this port.', $coverage)
+                : match ($state) {
+                    'under_reported' => 'Sampling or partial interface observation accounts for the shortfall; this is expected with sampled flow export, not proof of lost traffic.',
+                    'exceeds_snmp' => 'Flow exceeds the polled rate, which points at asymmetry or duplicate observation rather than missing data.',
+                    default => 'Sampled flow and polled SNMP agree within tolerance for this direction.',
+                },
         ];
     }
 
@@ -193,6 +222,9 @@ final class FlowCoverage
     {
         $in = $directions['in']['state'] ?? null;
         $out = $directions['out']['state'] ?? null;
+        if ($out === 'out_unavailable') {
+            return false;
+        }
         $observed = static fn (?string $state): bool => $state !== null && $state !== 'not_observed' && $state !== 'flow_unavailable' && $state !== 'snmp_unavailable';
         return $observed($in) !== $observed($out);
     }
@@ -206,7 +238,7 @@ final class FlowCoverage
      * @param array<string,mixed> $panel
      * @param list<array{port_id:int,ifIndex:int,ifName:string,membership?:string}> $members
      */
-    public static function aggregateContext(array $panel, string $ifName, array $members): array
+    public static function aggregateContext(array $panel, string $ifName, array $members, ?string $outUnavailableReason = null): array
     {
         $history = $panel['snmpHistory'] ?? null;
         $snmpIn = is_array($history) && isset($history['currentInBps']) && is_numeric($history['currentInBps'])
@@ -235,21 +267,36 @@ final class FlowCoverage
                 'snmpBps' => $snmpIn,
                 'coverage' => null,
                 'snmpShareOfSpeed' => null,
+                'mayBeIncomplete' => false,
                 'explanation' => $members === []
                     ? 'No inbound flows were observed on this aggregate, and LibreNMS provides no membership for it, so inbound flow data cannot be attributed.'
                     : 'Inbound flow records are attributed to the physical members rather than to this aggregate.',
             ];
         }
-        // Egress: attributable to the aggregate (layer-2 output decision).
-        $directions['out'] = [
-            'state' => $flowOut === null ? 'flow_unavailable' : 'aggregate_egress',
-            'label' => $flowOut === null ? 'Aggregate egress unavailable' : 'Aggregate egress observed',
-            'flowBps' => $flowOut,
-            'snmpBps' => $snmpOut,
-            'coverage' => null,
-            'snmpShareOfSpeed' => null,
-            'explanation' => 'Outbound flow records carry the logical aggregate interface, so this direction is directly attributable.',
-        ];
+        // Egress: attributable to the aggregate (layer-2 output decision), unless unavailable under Leaving only without known members.
+        if ($outUnavailableReason !== null) {
+            $directions['out'] = [
+                'state' => 'out_unavailable',
+                'label' => 'Out not available',
+                'flowBps' => null,
+                'snmpBps' => $snmpOut,
+                'coverage' => null,
+                'snmpShareOfSpeed' => null,
+                'mayBeIncomplete' => false,
+                'explanation' => $outUnavailableReason,
+            ];
+        } else {
+            $directions['out'] = [
+                'state' => $flowOut === null ? 'flow_unavailable' : 'aggregate_egress',
+                'label' => $flowOut === null ? 'Aggregate egress unavailable' : 'Aggregate egress observed',
+                'flowBps' => $flowOut,
+                'snmpBps' => $snmpOut,
+                'coverage' => null,
+                'snmpShareOfSpeed' => null,
+                'mayBeIncomplete' => false,
+                'explanation' => 'Outbound flow records carry the logical aggregate interface, so this direction is directly attributable.',
+            ];
+        }
 
         $memberNames = [];
         foreach ($members as $member) {
@@ -312,6 +359,7 @@ final class FlowCoverage
                     'flowBps' => $f,
                     'snmpBps' => $b,
                     'coverage' => $ratio,
+                    'mayBeIncomplete' => $direction === 'in' && $ratio !== null && $ratio < self::IN_INCOMPLETE_THRESHOLD,
                     'state' => $f === null || $b === null || $b <= self::NEGLIGIBLE_BPS
                         ? 'not_comparable'
                         : ($ratio === null ? 'not_comparable'

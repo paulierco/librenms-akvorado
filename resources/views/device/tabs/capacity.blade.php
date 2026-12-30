@@ -21,6 +21,9 @@
         <div>
             <strong>Capacity Forecasting</strong>
             <small class="text-muted"> · <code>{{ $fc['ifName'] ?? '' }}</code>@if(!empty($fc['ifAlias'])) ({{ $fc['ifAlias'] }})@endif</small>
+            @if(!empty($fc['recordCountingLabel']))
+                <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $fc['recordCountingLabel'], 'tooltip' => $fc['recordCountingTooltip'] ?? ''])</span>
+            @endif
         </div>
         @if(!empty($fc['ok']))
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">

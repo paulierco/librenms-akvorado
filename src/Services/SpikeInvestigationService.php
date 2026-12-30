@@ -23,6 +23,10 @@ use Illuminate\Support\Facades\Log;
  * 7. Exporter health & unknown-interface context
  * Plus a deterministic, evidence-backed summary explanation.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class SpikeInvestigationService
 {
     public function __construct(
@@ -315,7 +319,7 @@ final class SpikeInvestigationService
         }
 
         $unkPct = $dossier['exporterHealth']['unknownIngressPct'] ?? null;
-        if (is_float($unkPct) && $unkPct > 20.0) {
+        if (is_float($unkPct) && $unkPct > 20.0 && ($dossier['recordMode'] ?? RecordMode::ALL) !== RecordMode::LEAVING) {
             $parts[] = sprintf('Note: %.1f%% of exporter ingress traffic has an unknown interface name, so port-level flow attribution may be incomplete.', $unkPct);
         }
 
@@ -359,7 +363,12 @@ final class SpikeInvestigationService
         $prevStartIso = $prevStartDt->format('Y-m-d\TH:i:s\Z');
         $prevEndIso = $prevEndDt->format('Y-m-d\TH:i:s\Z');
 
-        $portFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
+        $recordMode = RecordMode::forDevice($device);
+        $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
+        $inScope = $portScope['inInterfaces'];
+        $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
+        $dir = ! $portScope['outAvailable'] ? 'in' : 'both';
+        $portFilter = FlowQuery::filter($exporterIp, $inScope, $dir, [], $recordMode, $outArg);
         $exporterFilter = FlowQuery::filter($exporterIp, null, 'both', []);
         $unkFilter = $exporterFilter.' AND InIfName = ""';
 
@@ -520,6 +529,10 @@ final class SpikeInvestigationService
                 'unknownIngressPct' => $unknownIngressPct,
             ],
             'ipDevices' => $ipDevices,
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
+            'outUnavailableReason' => $portScope['outUnavailableReason'],
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
         $dossier['explanation'] = self::buildExplanation($dossier);

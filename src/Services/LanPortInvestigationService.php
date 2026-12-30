@@ -17,6 +17,10 @@ use Illuminate\Support\Facades\Log;
  * speed/duplex, optical power, LLDP neighbors, FDB MAC table, and NAC status with
  * Akvorado flow attribution and top conversations.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class LanPortInvestigationService
 {
     public function __construct(
@@ -225,10 +229,15 @@ final class LanPortInvestigationService
         $conversations = [];
         $flowAvgBps = 0.0;
         $flowAvailable = false;
+        $recordMode = RecordMode::forDevice($device);
+        $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
         $resolved = $this->resolver->resolve($device);
         if ($resolved !== null && ! empty($resolved['ip']) && is_string($port->ifName) && trim($port->ifName) !== '') {
             $exporterIp = (string) $resolved['ip'];
-            $filter = FlowQuery::filter($exporterIp, trim($port->ifName), 'both', []);
+            $inScope = $portScope['inInterfaces'];
+            $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
+            $dir = ! $portScope['outAvailable'] ? 'in' : 'both';
+            $filter = FlowQuery::filter($exporterIp, $inScope, $dir, [], $recordMode, $outArg);
             if ($bounds !== null && isset($bounds['start'], $bounds['end'])) {
                 $startTs = $bounds['start'] instanceof \DateTimeInterface ? $bounds['start']->getTimestamp() : (int) $bounds['start'];
                 $endTs = $bounds['end'] instanceof \DateTimeInterface ? $bounds['end']->getTimestamp() : (int) $bounds['end'];
@@ -323,6 +332,10 @@ final class LanPortInvestigationService
             'conversations' => $conversations,
             'ipDevices' => $ipDevices,
             'diagnosis' => $diagnosis,
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
+            'outUnavailableReason' => $portScope['outUnavailableReason'],
         ];
     }
 }

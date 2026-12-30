@@ -76,6 +76,84 @@ final class LagMembers
     }
 
     /**
+     * Find the verified parent LAG (`ieee8023adLag`) for a physical member port strictly
+     * from LibreNMS `ports_stack` (where `high_port_id` = member and `low_port_id` = LAG).
+     *
+     * Never guesses membership from names or aliases. Returns null when `ports_stack`
+     * is missing, unavailable, or incomplete.
+     *
+     * @return ?array{port_id:int,ifIndex:int,ifName:string,lagLabel:string}
+     */
+    public static function parentLagForPort(object $port): ?array
+    {
+        $deviceId = (int) ($port->device_id ?? 0);
+        $portId = (int) ($port->port_id ?? 0);
+        if ($deviceId <= 0 || $portId <= 0) {
+            return null;
+        }
+        if (($port->ifType ?? null) === 'ieee8023adLag') {
+            return null;
+        }
+        if (! class_exists(\App\Models\PortStack::class) || ! class_exists(\App\Models\Port::class)) {
+            return null;
+        }
+
+        try {
+            // In LibreNMS ports_stack, high_port_id is the member and low_port_id is the LAG.
+            $relationships = \App\Models\PortStack::query()
+                ->where('device_id', $deviceId)
+                ->where('high_port_id', $portId)
+                ->whereIn('ifStackStatus', ['active', '1'])
+                ->limit(4)
+                ->get(['low_port_id']);
+
+            $lagIds = $relationships->pluck('low_port_id')
+                ->filter(static fn ($id): bool => (int) $id > 0 && (int) $id !== $portId)
+                ->unique()->values()->all();
+            if ($lagIds === []) {
+                return null;
+            }
+
+            $parents = \App\Models\Port::query()
+                ->hasAccess(auth()->user())
+                ->where('device_id', $deviceId)
+                ->whereIn('port_id', $lagIds)
+                ->where('deleted', 0)
+                ->get(['port_id', 'device_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr']);
+
+            foreach ($parents as $parent) {
+                if (($parent->ifType ?? null) !== 'ieee8023adLag') {
+                    continue;
+                }
+                $parentName = is_string($parent->ifName ?? null) ? trim($parent->ifName) : '';
+                if ($parentName === '') {
+                    continue;
+                }
+                // Confirm the member appears in the verified, complete member set of this LAG.
+                $verifiedMembers = self::forPort($parent);
+                foreach ($verifiedMembers as $m) {
+                    if ($m['port_id'] === $portId) {
+                        return [
+                            'port_id' => (int) $parent->port_id,
+                            'ifIndex' => (int) ($parent->ifIndex ?? 0),
+                            'ifName' => $parentName,
+                            'lagLabel' => self::formatLagLabel($parentName, is_string($parent->ifDescr ?? null) ? $parent->ifDescr : null),
+                        ];
+                    }
+                }
+            }
+
+            return null;
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: parent LAG lookup unavailable', [
+                'exception_type' => get_class($e),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
      * Pure, tested normalizer. Returns no members on incomplete or duplicate mapping.
      * @param list<object|array<string,mixed>> $ports
      * @return list<array{port_id:int,ifIndex:int,ifName:string}>

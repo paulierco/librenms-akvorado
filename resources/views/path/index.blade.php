@@ -109,6 +109,11 @@
             @elseif(!empty($result['empty']))
                 <div class="alert alert-warning" style="margin-top:14px">{{ $result['message'] }}</div>
             @else
+                @if(!empty($result['mayDoubleCount']))
+                    <div class="akv-caveat-bar" role="status" style="margin-top:12px">
+                        <strong>Traffic may be counted twice:</strong> {{ $result['doubleCountNotice'] ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::doubleCountNotice() }}
+                    </div>
+                @endif
                 @if(!empty($result['asymmetric']))
                     <div class="alert alert-warning" style="margin-top:14px;margin-bottom:0">
                         <strong><i class="fa fa-exclamation-triangle"></i> Asymmetric path detected:</strong>

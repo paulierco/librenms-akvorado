@@ -1,6 +1,12 @@
 <div class="panel panel-default akv-viz akv-history-chart" data-akv-initialized="false">
     @include('akvorado-flow::hooks.history-chart-style')
-    <div class="panel-heading"><strong>Historical SNMP and Akvorado overlay</strong> <small class="text-muted">{{ $selectedPort->ifName ?: $selectedPort->ifDescr }}</small></div>
+    <div class="panel-heading">
+        <strong>Historical SNMP and Akvorado overlay</strong>
+        <small class="text-muted">{{ $selectedPort->ifName ?: $selectedPort->ifDescr }}</small>
+        @if(!empty($historicalOverlay['recordCountingLabel']))
+            <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $historicalOverlay['recordCountingLabel'], 'tooltip' => $historicalOverlay['recordCountingTooltip'] ?? ''])</span>
+        @endif
+    </div>
     <div class="panel-body">
         <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="margin-bottom:12px">
             <input type="hidden" name="section" value="historical-overlay">
@@ -25,6 +31,9 @@
         @foreach(['in' => 'Ingress', 'out' => 'Egress'] as $direction => $label)
             @php($series = $historicalOverlay['charts'][$direction] ?? null)
             <h4>{{ $label }}</h4>
+            @if($direction === 'out' && !empty($historicalOverlay['outUnavailableReason']))
+                <div class="alert alert-info" role="status" style="margin-bottom:8px">{{ $historicalOverlay['outUnavailableReason'] }}</div>
+            @endif
             @if($series && ($series['hasSnmp'] || $series['hasFlow']))
                 @if(! $series['hasSnmp']) <p class="text-muted">SNMP history is unavailable for this direction.</p> @endif
                 @if(! $series['hasFlow']) <p class="text-muted">Akvorado L2 history is unavailable on the shared intervals.</p> @endif

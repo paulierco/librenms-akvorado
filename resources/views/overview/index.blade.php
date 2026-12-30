@@ -112,6 +112,7 @@
                     @if(!empty($overview['supportsExternalBoundary']))Switch <strong>Observation boundary</strong> to <em>External boundary only</em> for edge-deduplicated totals.@endif
                 </div>
             @endif
+            @include('akvorado-flow::partials.record-mode-badge', ['summary' => $overview['recordModesSummary'] ?? null])
             <form method="GET" action="{{ route('akvorado.overview') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
                 <input type="hidden" name="period" value="{{ $period }}">
                 @if($showUncfg)<input type="hidden" name="show_unconfigured" value="1">@endif

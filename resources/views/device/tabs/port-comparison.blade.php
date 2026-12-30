@@ -4,7 +4,12 @@
 @endphp
 <div class="panel panel-default akv-viz akv-history-chart" data-akv-initialized="false">
     @include('akvorado-flow::hooks.history-chart-style')
-    <div class="panel-heading"><strong>Side-by-side port comparison</strong></div>
+    <div class="panel-heading">
+        <strong>Side-by-side port comparison</strong>
+        @if(!empty($history['recordCountingLabel']))
+            <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $history['recordCountingLabel'], 'tooltip' => $history['recordCountingTooltip'] ?? ''])</span>
+        @endif
+    </div>
     <div class="panel-body">
         @if($portComparison['ports']->count() < 2)
             <p>Two accessible ports are required to compare traffic on this device.</p>
@@ -68,6 +73,13 @@
                 <p class="text-muted">No Akvorado exporter is mapped to this device.</p>
             @elseif($history['ambiguous'] !== [])
                 <p class="text-muted">Flow history is unavailable for {{ implode(', ', $history['ambiguous']) }} because the interface name is shared by multiple ports.</p>
+            @endif
+            @if(!empty($history['outUnavailableNotes']))
+                <div class="alert alert-info" role="status" style="margin-bottom:10px">
+                    @foreach($history['outUnavailableNotes'] as $pLbl => $pReason)
+                        <div><strong>{{ $pLbl }}:</strong> {{ $pReason }}</div>
+                    @endforeach
+                </div>
             @endif
             <p>
                 @foreach([$selectedPort, $portComparison['second']] as $index => $port)

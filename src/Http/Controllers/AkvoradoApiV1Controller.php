@@ -25,6 +25,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\PathInvestigationService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortVisibility;
+use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 use LibreNMS\Plugins\AkvoradoFlow\Services\SpikeInvestigationService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
 
@@ -113,6 +114,9 @@ final class AkvoradoApiV1Controller
             'port_breakdown' => $panel['portBreakdown'] ?? [],
             'period_comparison' => $panel['periodComparison'] ?? null,
             'exporter' => $panel['exporter'] ?? null,
+            'record_mode' => $panel['recordMode'] ?? RecordMode::ALL,
+            'out_available' => $panel['outAvailable'] ?? true,
+            'out_unavailable_reason' => $panel['outUnavailableReason'] ?? null,
         ], ! empty($panel['ok']) ? 200 : 502);
     }
 
@@ -185,6 +189,7 @@ final class AkvoradoApiV1Controller
             'detailed_flows' => $panel['detailedFlows'] ?? [],
             'top_sources' => $panel['topSources'] ?? [],
             'top_destinations' => $panel['topDestinations'] ?? [],
+            'record_mode' => $panel['recordMode'] ?? RecordMode::ALL,
         ], ! empty($panel['ok']) ? 200 : 502);
     }
 

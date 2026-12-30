@@ -16,6 +16,10 @@ use Illuminate\Support\Facades\Log;
  * with interface queue discards, and compares DSCP distribution before vs. during
  * an incident window.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class QosAnalysisService
 {
     /** @var array<string,array{label:string,color:string,priority:string}> */
@@ -176,7 +180,12 @@ final class QosAnalysisService
 
         $exporterIp = (string) $resolved['ip'];
         $ifName = ($port !== null && is_string($port->ifName) && trim($port->ifName) !== '') ? trim($port->ifName) : null;
-        $baseFilter = FlowQuery::filter($exporterIp, $ifName, 'both', []);
+        $recordMode = RecordMode::forDevice($device);
+        $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
+        $inScope = $portScope['inInterfaces'];
+        $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
+        $dir = ($ifName !== null && ! $portScope['outAvailable']) ? 'in' : 'both';
+        $baseFilter = FlowQuery::filter($exporterIp, $inScope, $dir, [], $recordMode, $outArg);
 
         if ($bounds !== null && isset($bounds['start'], $bounds['end'])) {
             $startTs = $bounds['start'] instanceof \DateTimeInterface ? $bounds['start']->getTimestamp() : (int) $bounds['start'];
@@ -254,6 +263,9 @@ final class QosAnalysisService
             'classes' => $eval['classes'],
             'warnings' => $eval['warnings'],
             'totalBps' => $eval['totalBps'],
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
         ];
     }
 }

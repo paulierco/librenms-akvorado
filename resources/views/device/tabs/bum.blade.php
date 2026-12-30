@@ -29,6 +29,11 @@
             <strong>{{ $snmp['stormLevel'] === 'crit' ? 'Possible broadcast storm' : ($snmp['stormLevel'] === 'warn' ? 'Elevated broadcast rate' : 'Broadcast levels normal') }}:</strong>
             {{ $snmp['summary'] }}
         </div>
+        @if(!empty($bum['mayDoubleCount']))
+            <div class="akv-caveat-bar" role="status" style="margin-bottom:10px">
+                <strong>Traffic may be counted twice:</strong> {{ $bum['doubleCountNotice'] ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::doubleCountNotice() }}
+            </div>
+        @endif
         <p class="text-muted" style="font-size:11px;margin-bottom:0"><i class="fa fa-info-circle"></i> {{ $bum['caveat'] ?? '' }}</p>
 
         <div class="akv-bum-grid">

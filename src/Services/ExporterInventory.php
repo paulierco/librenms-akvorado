@@ -7,6 +7,10 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 /**
  * Exporter inventory: what Akvorado knows about, and what it is actually receiving.
  *
@@ -172,14 +176,72 @@ final class ExporterInventory
     }
 
     /**
+     * Mode-filtered exporter bitrates (`leaving` -> InIfName = "", `entering` -> InIfName != "")
+     * queried ONLY for non-default modes actually configured on exporters. Returns [] with
+     * zero Akvorado queries when all exporters use the default "All records" setting.
+     *
+     * @param list<string> $modes
+     * @return array<string,array<string,float>> Map of mode => [canonicalIp => bps]
+     */
+    public function ratesByRecordMode(array $modes): array
+    {
+        $wanted = [];
+        foreach ($modes as $m) {
+            $norm = RecordMode::normalize($m);
+            if ($norm !== RecordMode::ALL) {
+                $wanted[$norm] = true;
+            }
+        }
+        if ($wanted === []) {
+            return [];
+        }
+
+        $minutes = max(5, min(1440, (int) config('akvorado-flow.inventory_probe_minutes', self::PROBE_MINUTES)));
+        $urlHash = hash('sha256', (string) config('akvorado-flow.url', ''));
+        $limit = method_exists($this->client, 'boundedLimit')
+            ? $this->client->boundedLimit(250)
+            : (method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50);
+        $ttl = max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300)));
+
+        $result = [];
+        foreach (array_keys($wanted) as $mode) {
+            $cacheKey = 'akvorado-flow-v0370-mode-rates-'.$mode.'-'.$minutes.'-'.$limit.':'.$urlHash;
+            $filter = $mode === RecordMode::LEAVING ? 'InIfName = ""' : 'InIfName != ""';
+            try {
+                $result[$mode] = Cache::remember($cacheKey, $ttl, function () use ($minutes, $limit, $filter): array {
+                    $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+                    $response = $this->client->post('graph/line', [
+                        'dimensions' => ['ExporterAddress'],
+                        'filter' => $filter,
+                        'start' => $now->modify('-'.$minutes.' minutes')->format('Y-m-d\TH:i:s\Z'),
+                        'end' => $now->format('Y-m-d\TH:i:s\Z'),
+                        'limit' => $limit, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
+                    ]);
+
+                    return self::normalizeAddressRates($response);
+                });
+            } catch (\Throwable $e) {
+                Log::warning('Akvorado plugin: exporter mode-rate probe unavailable', [
+                    'mode' => $mode,
+                    'exception_type' => get_class($e),
+                ]);
+            }
+        }
+
+        return $result;
+    }
+
+    /**
      * Device status: mapping, widget membership and observed activity.
      * Never merges the three into a single claim.
      * @param array{ok:bool,addresses:array<string,bool>,names:array<string,bool>,message:string} $inventory
      * @param array{ok:bool,addresses:array<string,bool>,rates?:array<string,float>,minutes:int,message:string} $observed
+     * @param array<string,array<string,float>> $modeRates Optional per-mode bitrate maps from ratesByRecordMode()
      */
-    public function status(object $device, array $inventory, array $observed): array
+    public function status(object $device, array $inventory, array $observed, array $modeRates = []): array
     {
         $resolved = $this->resolver->resolve($device);
+        $recordMode = RecordMode::forDevice($device);
         if ($resolved === null) {
             return [
                 'status' => 'unmapped',
@@ -187,6 +249,8 @@ final class ExporterInventory
                 'mapping' => null,
                 'activity' => 'unknown',
                 'mapInvalid' => $this->resolver->hasInvalidMap(),
+                'recordMode' => $recordMode,
+                'recordModeLabel' => RecordMode::label($recordMode),
             ];
         }
         $canonical = self::canonicalIp((string) $resolved['ip']) ?? '';
@@ -194,11 +258,18 @@ final class ExporterInventory
         $knownName = isset($inventory['names'][(string) ($device->sysName ?? '')]) || isset($inventory['names'][self::baseName((string) ($device->hostname ?? ''))]);
         $status = ! $inventory['ok'] ? 'unknown' : (($listed || $knownName) ? 'known' : 'not_listed');
         $activity = ! $observed['ok'] ? 'unknown' : (isset($observed['addresses'][$canonical]) ? 'observed' : 'not_observed');
-        $rateBps = ($observed['ok'] && isset($observed['rates'][$canonical])) ? (float) $observed['rates'][$canonical] : null;
+        if ($recordMode !== RecordMode::ALL && isset($modeRates[$recordMode])) {
+            $rateBps = isset($modeRates[$recordMode][$canonical])
+                ? (float) $modeRates[$recordMode][$canonical]
+                : ($activity === 'observed' ? 0.0 : null);
+        } else {
+            $rateBps = ($observed['ok'] && isset($observed['rates'][$canonical])) ? (float) $observed['rates'][$canonical] : null;
+        }
         return [
             'status' => $status, 'ip' => $resolved['ip'], 'mapping' => $resolved['method'],
             'confirmed' => $resolved['confirmed'] ?? false,
             'activity' => $activity, 'rateBps' => $rateBps, 'probeMinutes' => $observed['minutes'] ?? null,
+            'recordMode' => $recordMode, 'recordModeLabel' => RecordMode::label($recordMode),
         ];
     }
 

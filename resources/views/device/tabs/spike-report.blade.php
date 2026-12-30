@@ -48,6 +48,9 @@
                 @if(!empty($spike['ifAlias']))
                     <small class="text-muted">({{ $spike['ifAlias'] }})</small>
                 @endif
+                @if(!empty($spike['recordCountingLabel']))
+                    <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $spike['recordCountingLabel'], 'tooltip' => $spike['recordCountingTooltip'] ?? ''])</span>
+                @endif
             @endif
         </div>
         @if(!empty($spike['ok']))
@@ -59,6 +62,9 @@
         @if(empty($spike['ok']))
             <div class="alert alert-warning">{{ $spike['message'] ?? 'Spike investigation dossier unavailable.' }}</div>
         @else
+            @if(!empty($spike['outUnavailableReason']))
+                <div class="alert alert-info" role="status" style="margin-bottom:12px">{{ $spike['outUnavailableReason'] }}</div>
+            @endif
             <div class="akv-spk-kpis">
                 <div class="akv-spk-kpi">
                     <div class="akv-spk-kpi-lbl">Peak Utilization / Rate</div>

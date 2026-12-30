@@ -27,7 +27,12 @@
         .akv-heatmap .akv-hm-swatch { display:inline-block; width:16px; height:13px; border-radius:2px }
     </style>
     <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-        <strong>Traffic heatmap</strong>
+        <div>
+            <strong>Traffic heatmap</strong>
+            @if(!empty($history['recordCountingLabel']))
+                <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $history['recordCountingLabel'], 'tooltip' => $history['recordCountingTooltip'] ?? ''])</span>
+            @endif
+        </div>
         <button type="button" class="btn btn-default btn-xs" data-akv-hm-tz-toggle aria-pressed="false" title="Show browser local-time equivalents in cell tooltips">Tooltips: UTC</button>
     </div>
     <div class="panel-body">
@@ -73,6 +78,9 @@
             <button type="submit" class="btn btn-default">Update heatmap</button>
         </form>
         @if(isset($history['rows']))
+            @if(!empty($history['outUnavailableReason']))
+                <div class="alert alert-info" role="status" style="margin-bottom:10px">{{ $history['outUnavailableReason'] }}</div>
+            @endif
             <p>{{ gmdate('Y-m-d H:i', $history['start']) }} to {{ gmdate('Y-m-d H:i', $history['end']) }} UTC
                 · {{ $selectedPort ? $selectedPort->ifName.' · '.$directions[$trafficHeatmap['direction']] : 'All observed device traffic' }}
                 · {{ $history['observed'] }} of {{ $history['hours'] }} hours with sampled traffic
@@ -137,6 +145,7 @@
                     'no_complete_hours' => 'Choose a range that contains a complete UTC hour.',
                     'unmapped' => 'No Akvorado exporter is mapped to this device.',
                     'interface_unavailable' => 'Akvorado needs a unique interface name to load this port.',
+                    'out_unavailable' => (string) ($history['outUnavailableReason'] ?? 'Out is not available for this port under the current record setting.'),
                     'resolution_unavailable' => 'Akvorado did not return hourly or finer samples. Try a shorter window.',
                     default => 'Akvorado could not load traffic for this window.',
                 } }}

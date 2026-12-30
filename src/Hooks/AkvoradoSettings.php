@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\AkvoradoFlow\Hooks;
 
+use App\Models\Device;
 use App\Models\User;
 use Illuminate\Support\Facades\Gate;
+use LibreNMS\Plugins\AkvoradoFlow\Services\HostCell;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver;
+use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 
 /**
  * Native LibreNMS Plugin Admin settings page (Overview -> Plugins -> Akvorado Settings).
@@ -46,6 +49,31 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
             ? (string) $settings['custom_port_names']
             : (string) ($effective['custom_port_names'] ?? '');
         $effective['custom_port_names'] = $currentCustomPorts;
+        $recordModesRaw = array_key_exists('exporter_record_modes', $settings)
+            ? (string) $settings['exporter_record_modes']
+            : (string) ($effective['exporter_record_modes'] ?? '{}');
+        $recordModeMap = RecordMode::parseMap($recordModesRaw);
+        $recordModeDevices = [];
+        if ($recordModeMap !== [] && class_exists(Device::class)) {
+            try {
+                $devs = Device::query()
+                    ->whereIn('device_id', array_keys($recordModeMap))
+                    ->get(['device_id', 'hostname', 'display', 'sysName', 'ip'])
+                    ->keyBy('device_id');
+                foreach ($recordModeMap as $devId => $mode) {
+                    $d = $devs->get($devId);
+                    $recordModeDevices[] = [
+                        'device_id' => $devId,
+                        'name' => $d !== null ? HostCell::deviceDisplayName($d) : 'Device #'.$devId,
+                        'mode' => $mode,
+                    ];
+                }
+            } catch (\Throwable) {
+                foreach ($recordModeMap as $devId => $mode) {
+                    $recordModeDevices[] = ['device_id' => $devId, 'name' => 'Device #'.$devId, 'mode' => $mode];
+                }
+            }
+        }
 
         return [
             'settings' => $settings,
@@ -58,6 +86,7 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
             'schemaKeys' => array_keys(PluginSettings::SCHEMA),
             'customPortNamesHash' => PluginSettings::customPortNamesHash($currentCustomPorts),
             'communityPortsMeta' => PortNameResolver::communityMetadata(),
+            'recordModeDevices' => $recordModeDevices,
         ];
     }
 }

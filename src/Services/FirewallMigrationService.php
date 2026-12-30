@@ -18,6 +18,10 @@ use InvalidArgumentException;
  * DNS/LibreNMS enrichment, Nautobot ownership links, infrequent-flow flagging,
  * before-vs-after migration comparison, and CSV/PDF review export.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class FirewallMigrationService
 {
     public function __construct(
@@ -466,10 +470,15 @@ final class FirewallMigrationService
         $devices = $deviceQuery->limit(500)->get(['device_id', 'hostname', 'ip', 'sysName']);
 
         $exporterIps = [];
+        $exporterEntries = [];
         foreach ($devices as $d) {
             $res = $this->resolver->resolve($d);
             if ($res !== null && ! empty($res['ip'])) {
-                $exporterIps[] = (string) $res['ip'];
+                $ipStr = (string) $res['ip'];
+                if (! isset($exporterEntries[$ipStr])) {
+                    $exporterIps[] = $ipStr;
+                    $exporterEntries[$ipStr] = ['ip' => $ipStr, 'device_id' => (int) $d->device_id];
+                }
             }
         }
         $exporterIps = array_values(array_unique($exporterIps));
@@ -478,6 +487,8 @@ final class FirewallMigrationService
         }
 
         $selectedExporters = array_slice($exporterIps, 0, 50);
+        $selectedEntries = array_slice(array_values($exporterEntries), 0, 50);
+        $mayDoubleCount = RecordMode::modesByExporterIp($selectedEntries) !== [];
         $scopeFilter = FlowQuery::multiExporterFilter($selectedExporters, []);
         $srcClauses = array_map(static fn (array $s): string => 'SrcAddr = '.$s['cidr'], $sourceSpecs);
         $filter = '('.$scopeFilter.') AND ('.implode(' OR ', $srcClauses).')';
@@ -640,6 +651,8 @@ final class FirewallMigrationService
             'newAfterCount' => $matrix['newAfterCount'],
             'ipDevices' => $ipDevices,
             'hasNautobot' => $hasNautobot,
+            'mayDoubleCount' => $mayDoubleCount,
+            'doubleCountNotice' => $mayDoubleCount ? RecordMode::doubleCountNotice() : null,
             'caveat' => 'Experimental evidence for review only — each time slice is capped at the top '.$sliceLimit.' flows and sampled telemetry may omit low-volume tasks, failover heartbeats, or L2-only protocols.',
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];

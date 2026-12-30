@@ -8,20 +8,25 @@ use DateTimeImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class PeriodComparison
 {
     public const INCREASE_LIMIT = 8;
     public function __construct(private readonly AkvoradoClient $client) {}
 
     /** Compare with the immediately preceding window of exactly the same duration. */
-    public function forPanel(array $panel, string $ip, string|array|null $interfaces, int $minutes, string $metric, array $focus, DateTimeImmutable $start, DateTimeImmutable $end): array
+    public function forPanel(array $panel, string $ip, string|array|null $interfaces, int $minutes, string $metric, array $focus, DateTimeImmutable $start, DateTimeImmutable $end, string $recordMode = RecordMode::ALL, string|array|null $outInterfaces = null, bool $outAvailable = true): array
     {
+        $recordMode = RecordMode::normalize($recordMode);
         $duration = $end->getTimestamp() - $start->getTimestamp();
         $previousStart = $start->setTimestamp($start->getTimestamp() - $duration);
         $currentCurves = array_filter([
             'both' => $panel['traffic'] ?? null,
             'in' => $panel['trafficIn'] ?? null,
-            'out' => $panel['trafficOut'] ?? null,
+            'out' => $outAvailable ? ($panel['trafficOut'] ?? null) : null,
         ], static fn ($curve) => ! empty($curve['samples']));
         $directions = array_keys($currentCurves);
 
@@ -30,22 +35,35 @@ final class PeriodComparison
             : max(1, min(FlowQuery::CONVERSATION_RANK_LIMIT, method_exists($this->client, 'dimensionsLimit') ? $this->client->dimensionsLimit() : 50));
 
         $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
-        $key = 'akvorado-period-comparison-v3:'.hash('sha256', json_encode([
+        $keyData = [
             config('akvorado-flow.url'), $ip, $interfaces, $metric, $focus, $directions,
             $previousStart->getTimestamp(), $start->getTimestamp(), $convLimit,
-        ], JSON_THROW_ON_ERROR));
+        ];
+        if ($recordMode !== RecordMode::ALL) {
+            $keyData[] = 'rm:'.$recordMode;
+            if ($outInterfaces !== null && $outInterfaces !== $interfaces) {
+                $keyData[] = ['out' => $outInterfaces];
+            }
+            if (! $outAvailable) {
+                $keyData[] = 'out_unavail';
+            }
+        }
+        $key = 'akvorado-period-comparison-v3:'.hash('sha256', json_encode($keyData, JSON_THROW_ON_ERROR));
+        $convDir = $outAvailable ? 'both' : 'in';
+        $outArg = ($outInterfaces !== null && $outInterfaces !== $interfaces) ? $outInterfaces : null;
         $previous = Cache::get($key);
         if (! is_array($previous)) {
             $requests = [];
             foreach ($directions as $direction) {
+                $dirIfs = ($direction === 'out' && $outInterfaces !== null) ? $outInterfaces : $interfaces;
                 $requests['curve:'.$direction] = [
                     'endpoint' => 'graph/line',
-                    'payload' => FlowQuery::line($ip, $interfaces, $minutes, $start, $metric, $direction, focus: $focus, start: $previousStart),
+                    'payload' => FlowQuery::line($ip, $dirIfs, $minutes, $start, $metric, $direction, focus: $focus, start: $previousStart, recordMode: $recordMode, outInterfaceName: $direction === 'both' ? $outArg : null),
                 ];
             }
             $requests['conversations'] = [
                 'endpoint' => 'graph/sankey',
-                'payload' => FlowQuery::sankey($ip, $interfaces, $minutes, $start, ['SrcAddr', 'DstAddr'], $convLimit, $focus, $previousStart),
+                'payload' => FlowQuery::sankey($ip, $interfaces, $minutes, $start, ['SrcAddr', 'DstAddr'], $convLimit, $focus, $previousStart, 'avg', $recordMode, $outArg, $convDir),
             ];
             $responses = $this->postMany($requests);
             $hadFailure = false;
@@ -111,8 +129,8 @@ final class PeriodComparison
             $previousPairs = self::rankedPairs($previous['conversations']);
             $increases = self::rankedIncreases($currentPairs, $previousPairs);
             $conversationChanges = [
-                ...$this->recheck($currentPairs, $previousPairs, 'current', $ip, $interfaces, $focus, $previousStart, $start),
-                ...$this->recheck($previousPairs, $currentPairs, 'previous', $ip, $interfaces, $focus, $start, $end),
+                ...$this->recheck($currentPairs, $previousPairs, 'current', $ip, $interfaces, $focus, $previousStart, $start, $recordMode, $outArg, $convDir),
+                ...$this->recheck($previousPairs, $currentPairs, 'previous', $ip, $interfaces, $focus, $start, $end, $recordMode, $outArg, $convDir),
             ];
         }
 
@@ -207,7 +225,7 @@ final class PeriodComparison
         return implode(':', $addresses);
     }
 
-    private function recheck(array $ranked, array $other, string $window, string $ip, string|array|null $interfaces, array $focus, DateTimeImmutable $start, DateTimeImmutable $end): array
+    private function recheck(array $ranked, array $other, string $window, string $ip, string|array|null $interfaces, array $focus, DateTimeImmutable $start, DateTimeImmutable $end, string $recordMode = RecordMode::ALL, string|array|null $outInterfaces = null, string $direction = 'both'): array
     {
         // The rankings are ordered by bitrate. Exclude shared pairs before applying the cap.
         $candidates = array_slice(array_diff_key($ranked, $other), 0, FlowQuery::CONVERSATION_RECHECK_LIMIT, true);
@@ -215,7 +233,7 @@ final class PeriodComparison
             return [];
         }
 
-        $query = FlowQuery::conversationPresence($ip, $interfaces, $focus, $candidates, $start, $end);
+        $query = FlowQuery::conversationPresence($ip, $interfaces, $focus, $candidates, $start, $end, $recordMode, $outInterfaces, $direction);
         $key = 'akvorado-conversation-presence-v1:'.hash('sha256', json_encode([config('akvorado-flow.url'), $query], JSON_THROW_ON_ERROR));
         $cached = Cache::get($key);
         if (is_array($cached) && array_key_exists('observed', $cached)) {

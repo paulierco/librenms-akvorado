@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.37.0
+
+- **Per-Exporter `"Traffic records to count"` Setting (`RecordMode`, `PluginSettings`, `AkvoradoSettingsController`, `settings.blade.php`):**
+  - Added an admin-only per-exporter setting keyed by LibreNMS device ID (`AKVORADO_FLOW_EXPORTER_RECORD_MODES`) with three modes: **All records** (default), **Leaving only** (`InIfName = ""`), and **Entering only** (`InIfName != ""`) so switches that emit both ingress and egress sFlow records can be counted accurately without scaling or dividing traffic.
+  - Saved via `POST /plugin/akvorado/exporter-record-mode` (`web` + `auth` CSRF middleware, `plugin.admin` gate) using `withSettingsLock()`, `readFreshSettings()`, and `saveFreshSettings()` so overlapping administrator updates never overwrite each other and saving the main Settings form preserves per-exporter modes.
+  - Preserves byte-identical queries, cache keys, and traffic numbers whenever an exporter remains on the default **All records** setting.
+- **Centralized Query Enforcement & Complete Service Scope (`FlowQuery`, `TrafficService`, fleet & device services):**
+  - Applied per-exporter record modes in one place inside `FlowQuery::filter()` and `FlowQuery::multiExporterFilter()`, grouping multi-exporter clauses per device (`((ExporterAddress = A AND InIfName = "") OR ExporterAddress = B) AND <filters>`) so user, raw, and exclude filters cannot break the grouping.
+  - Followed the setting across device and port charts, totals, Top Talkers, Conversations, "Who talks to whom", port mix, network-wide Top Talkers, Site Overview, IP Investigator, Anomalies, Spike Report, Capacity Forecast (Akvorado fallback), Traffic Heatmap, Historical Overlay, Port Comparison, Period Comparison, QoS, LAG Analysis, LAN Port Investigation, Timeline, CSV exports, and REST API v1 (adding the mode to cache keys only when non-default, and keeping **Open in Akvorado** and the displayed filter box aligned with the real query).
+  - Kept existence/diagnostic queries on **All records** (switch port names, exporter activity, Flow Diagnostics, Port Visibility, Path Investigator, Broadcast & Multicast, OT Security, Dependencies, Firewall Readiness, and the *Input port → Output port* Sankey diagram), adding an explicit **"Traffic may be counted twice"** notice on bitrate-displaying views whenever a scoped exporter uses a non-default setting.
+- **Accurate Selected-Port Handling & LAG Awareness (`RecordMode::resolvePortScope()`, `LagMembers::parentLagForPort()`, `FlowCoverage`, `panel.blade.php`):**
+  - In **Leaving only**, selected-port Out uses leaving records (`InIfName = "" AND OutIfName = "P"`), In uses entering records (`InIfName = "P"`), and combined queries use `(InIfName = "P" OR (InIfName = "" AND OutIfName = "P"))`. In **Entering only**, both In and Out use entering records (`InIfName != ""`).
+  - When a LAG is selected in **Leaving only**, verified `ports_stack` members (`high_port_id` = member, `low_port_id` = LAG) are always included for Out; if LAG membership is unknown in LibreNMS, Out clearly states that it is not available instead of showing zero. When a verified LAG member is selected in **Entering only**, Out likewise reports unavailable instead of zero.
+  - Labeled In as **In may be incomplete** when observed flow traffic is below 80% of SNMP.
+- **On-Demand `"Check for double counting"` Diagnostic (`DoubleCountingCheckService`, `AkvoradoTab`, `flow-diagnostics.blade.php`):**
+  - Added an admin-only **Check for double counting** action on the device's **Flow diagnostics** page (runs only when clicked, with bounded pooled `l2bps` queries and clear Akvorado error handling).
+  - Compares up to 5 busy ports/LAGs over the last 60 minutes against historical 60-minute outgoing SNMP from LibreNMS RRD (`LagAnalysisService::readPortHistoricalRrd()`), summing member SNMP against combined LAG + member flows for verified LAGs, skipping unknown LAGs with a note, and blocking **Entering only** recommendations when unknown LAGs exist.
+  - Recommends a mode only when at least 3 ports/LAGs have >= 10 Mbps outgoing SNMP, all fit within 90–110%, and **All records** does not (preferring **Leaving only** when both fit and noting why); never changes settings automatically, instead offering a **Use this setting** confirmation button.
+- **Transparent Counting Indicators & Smarter Exporter Health (`record-mode-badge.blade.php`, `ExporterHealthService`, `ExporterInventory`, `SiteRegionalOverviewService`):**
+  - Added a subtle counting badge near totals when non-default (for example **Counting traffic leaving the switch**) with a fast tooltip explaining what may be missing, plus mixed-settings notices on multi-exporter pages.
+  - Stopped flagging high unknown ingress as **Degraded** in **Exporter Health** when an exporter is set to **Leaving only**; kept **Degraded** in **All records** with **"This switch may report traffic twice"** and a direct link to the Diagnostics double-counting check.
+  - Made exporter bitrates on **Exporter Health**, **Exporters**, and **Site Overview** follow each exporter's setting (reusing `ExporterHealthService`'s existing `all` and `InIfName = ""` queries).
+- **Less Clutter from `"Name this port"` (`partials/name-port-modal.blade.php`):**
+  - Revealed `.akv-name-port-btn` only on row hover and keyboard focus (always visible on touch devices), matching the exclude (`−`) button with zero layout shift.
+
 ## v0.36.1
 
 - **LAG members are read in the direction LibreNMS stores them (`LagMembers`):** LibreNMS keeps the member port in `ports_stack.high_port_id` and the aggregate in `low_port_id`, but the plugin read them the other way round. LAGs were therefore never recognized: switch ports showed `0/4 +1` instead of `LAG 4`, and **Include discovered LAG members**, LAG analysis and capacity forecasts found no members. A selected member port or VLAN interface is no longer treated as an aggregate.

@@ -115,6 +115,11 @@
                         <strong>Post-migration comparison unavailable:</strong> {{ $report['postMigrationWarning'] ?? 'The last-24h Akvorado query failed; before-vs-after migration status could not be computed.' }}
                     </div>
                 @endif
+                @if(!empty($report['mayDoubleCount']))
+                    <div class="akv-caveat-bar" role="status">
+                        <strong>Traffic may be counted twice:</strong> {{ $report['doubleCountNotice'] ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::doubleCountNotice() }}
+                    </div>
+                @endif
                 <div class="akv-caveat-bar" role="status">
                     <strong>Evidence &amp; Coverage:</strong>
                     {{ $report['includedExporters'] }}/{{ $report['totalExporters'] }} authorized exporters queried over {{ $report['observationDays'] }} days ({{ $successfulSlices }}@if($failedSlices > 0)/{{ $requestedSlices }}@endif slices, top {{ (int) ($report['sliceLimit'] ?? 50) }} flows/slice) ·

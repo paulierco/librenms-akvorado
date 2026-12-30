@@ -16,6 +16,10 @@ use Illuminate\Support\Facades\Log;
  * by Location, Device Group, OS, Device Role, or advertised Akvorado metadata dimensions
  * (Region, Site, Exporter Group, Exporter Role, Country) with explicit observation boundaries.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class SiteRegionalOverviewService
 {
     public const AKVORADO_GROUP_DIMENSIONS = [
@@ -500,13 +504,25 @@ final class SiteRegionalOverviewService
         $deltaPercent = null;
         $akvoradoGroups = [];
         $includedExporters = 0;
+        $modeScopeRows = array_values(array_filter(
+            $exporterRows,
+            static fn (array $r): bool => ! empty($r['active']) || ! empty($r['expected']) || ! empty($r['unknown'])
+        ));
+        if ($modeScopeRows === []) {
+            $modeScopeRows = $exporterRows;
+        }
+        $recordModesSummary = RecordMode::summarizeModes(array_map(
+            static fn (array $r): string => RecordMode::forDevice((int) $r['device_id']),
+            $modeScopeRows
+        ));
 
         if ($totalMapped > 0) {
             $selected = GlobalTrafficService::selectExporters($mappedByCanonical, $observedRates, GlobalTrafficService::MAX_EXPORTERS);
             $includedExporters = count($selected);
             $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
+            $modesByIp = RecordMode::modesByExporterIp($selected);
 
-            $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, []);
+            $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
             if ($boundary === 'external') {
                 $bParts = [];
                 if (in_array('InIfBoundary', $advertised, true)) {
@@ -633,6 +649,7 @@ final class SiteRegionalOverviewService
             'akvoradoGroups' => $akvoradoGroups,
             'observedMinutes' => 60,
             'observedAvailable' => $collectorReachable,
+            'recordModesSummary' => $recordModesSummary,
             'generatedAt' => gmdate('Y-m-d H:i').' UTC',
         ];
         $result['exporterCard'] = self::exporterCardSummary($result);

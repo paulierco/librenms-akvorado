@@ -6,6 +6,10 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
 use InvalidArgumentException;
 
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 /** Query builder; inputs are validated and no raw user filter reaches Akvorado. */
 final class FlowQuery
 {
@@ -68,9 +72,16 @@ final class FlowQuery
         'last' => 'Latest bucket',
     ];
 
-    public static function filter(string $ip, string|array|null $interfaceName = null, string $direction = 'both', array $focus = []): string
-    {
+    public static function filter(
+        string $ip,
+        string|array|null $interfaceName = null,
+        string $direction = 'both',
+        array $focus = [],
+        string $recordMode = RecordMode::ALL,
+        string|array|null $outInterfaceName = null
+    ): string {
         if (! filter_var($ip, FILTER_VALIDATE_IP)) { throw new InvalidArgumentException('Invalid exporter address'); }
+        $mode = RecordMode::normalize($recordMode);
         $filter = 'ExporterAddress = '.$ip;
         if ($interfaceName !== null) {
             // Only names discovered through LibreNMS may enter multi-interface
@@ -81,16 +92,49 @@ final class FlowQuery
             }
             $quoted = self::quotedInterfaces($names);
             $in = array_map(static fn ($q) => 'InIfName = '.$q, $quoted);
-            $out = array_map(static fn ($q) => 'OutIfName = '.$q, $quoted);
-            $part = match ($direction) {
-                'in' => count($in) === 1 ? $in[0] : '('.implode(' OR ', $in).')',
-                'out' => count($out) === 1 ? $out[0] : '('.implode(' OR ', $out).')',
-                'both' => '('.implode(' OR ', [...$in, ...$out]).')',
-                default => throw new InvalidArgumentException('Invalid direction'),
-            };
+            $inExpr = count($in) === 1 ? $in[0] : '('.implode(' OR ', $in).')';
+
+            $outNames = $outInterfaceName !== null
+                ? (is_array($outInterfaceName) ? $outInterfaceName : [$outInterfaceName])
+                : $names;
+            if (count($outNames) < 1 || count($outNames) > 13) {
+                throw new InvalidArgumentException('Invalid interface count');
+            }
+            $outQuoted = ($outInterfaceName === null) ? $quoted : self::quotedInterfaces($outNames);
+            $out = array_map(static fn ($q) => 'OutIfName = '.$q, $outQuoted);
+            $outExpr = count($out) === 1 ? $out[0] : '('.implode(' OR ', $out).')';
+
+            if ($mode === RecordMode::LEAVING) {
+                $part = match ($direction) {
+                    'in' => $inExpr,
+                    'out' => '(InIfName = "" AND '.$outExpr.')',
+                    'both' => '('.$inExpr.' OR (InIfName = "" AND '.$outExpr.'))',
+                    default => throw new InvalidArgumentException('Invalid direction'),
+                };
+            } elseif ($mode === RecordMode::ENTERING) {
+                $part = match ($direction) {
+                    'in' => $inExpr,
+                    'out' => '(InIfName != "" AND '.$outExpr.')',
+                    'both' => '(InIfName != "" AND ('.implode(' OR ', [...$in, ...$out]).'))',
+                    default => throw new InvalidArgumentException('Invalid direction'),
+                };
+            } else {
+                $part = match ($direction) {
+                    'in' => $inExpr,
+                    'out' => $outExpr,
+                    'both' => '('.implode(' OR ', [...$in, ...$out]).')',
+                    default => throw new InvalidArgumentException('Invalid direction'),
+                };
+            }
             $filter .= ' AND '.$part;
+        } else {
+            if ($direction !== 'both') { throw new InvalidArgumentException('Direction requires port'); }
+            if ($mode === RecordMode::LEAVING) {
+                $filter .= ' AND InIfName = ""';
+            } elseif ($mode === RecordMode::ENTERING) {
+                $filter .= ' AND InIfName != ""';
+            }
         }
-        if ($interfaceName === null && $direction !== 'both') { throw new InvalidArgumentException('Direction requires port'); }
         foreach (self::focusClauses($focus) as $clause) {
             $filter .= ' AND '.$clause;
         }
@@ -586,10 +630,13 @@ final class FlowQuery
 
     /**
      * Scoped filter across a validated list of authorized exporter IPs (capped at 50).
-     * Never emits an unscoped query.
+     * Never emits an unscoped query. Per-exporter record modes are grouped individually
+     * inside the exporter OR clause so user, raw, and exclude filters cannot break scoping.
+     *
      * @param list<string> $ips
+     * @param array<string,string> $modesByIp Map of exporter IP => RecordMode::*
      */
-    public static function multiExporterFilter(array $ips, array $focus = []): string
+    public static function multiExporterFilter(array $ips, array $focus = [], array $modesByIp = []): string
     {
         $valid = [];
         foreach ($ips as $ip) {
@@ -604,7 +651,15 @@ final class FlowQuery
         if ($valid === []) {
             throw new InvalidArgumentException('At least one exporter address is required');
         }
-        $terms = array_map(static fn (string $addr) => 'ExporterAddress = '.$addr, array_keys($valid));
+        $terms = [];
+        foreach (array_keys($valid) as $addr) {
+            $mode = RecordMode::normalize($modesByIp[$addr] ?? RecordMode::ALL);
+            $terms[] = match ($mode) {
+                RecordMode::LEAVING => '(ExporterAddress = '.$addr.' AND InIfName = "")',
+                RecordMode::ENTERING => '(ExporterAddress = '.$addr.' AND InIfName != "")',
+                default => 'ExporterAddress = '.$addr,
+            };
+        }
         $filter = count($terms) === 1 ? $terms[0] : '('.implode(' OR ', $terms).')';
         foreach (self::focusClauses($focus) as $clause) {
             $filter .= ' AND '.$clause;
@@ -616,9 +671,10 @@ final class FlowQuery
     /**
      * Network-wide line/ranking query scoped strictly to authorized exporter IPs.
      * @param list<string> $exporterIps
+     * @param array<string,string> $modesByIp
      * @return array<string,mixed>
      */
-    public static function globalLine(array $exporterIps, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', ?string $dimension = null, int $limit = 15, array $focus = [], string $limitType = 'avg'): array
+    public static function globalLine(array $exporterIps, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', ?string $dimension = null, int $limit = 15, array $focus = [], string $limitType = 'avg', array $modesByIp = []): array
     {
         $units = self::metric($units);
         $apiUnit = $units === 'bytes' ? 'l3bps' : $units;
@@ -636,7 +692,7 @@ final class FlowQuery
             'dimensions' => $dims,
             'limit' => $dims === [] ? 1 : max(1, min(25, $limit)),
             'limitType' => self::limitType($limitType),
-            'filter' => self::multiExporterFilter($exporterIps, $focus),
+            'filter' => self::multiExporterFilter($exporterIps, $focus, $modesByIp),
             'units' => $apiUnit,
             'points' => 60,
             'bidirectional' => false,
@@ -646,9 +702,10 @@ final class FlowQuery
     /**
      * Network-wide top conversations query scoped strictly to authorized exporter IPs.
      * @param list<string> $exporterIps
+     * @param array<string,string> $modesByIp
      * @return array<string,mixed>
      */
-    public static function globalConversations(array $exporterIps, int $minutes, \DateTimeImmutable $now, int $limit = 20, array $focus = [], string $limitType = 'avg'): array
+    public static function globalConversations(array $exporterIps, int $minutes, \DateTimeImmutable $now, int $limit = 20, array $focus = [], string $limitType = 'avg', array $modesByIp = []): array
     {
         $now = $now->setTimezone(new \DateTimeZone('UTC'));
 
@@ -658,19 +715,19 @@ final class FlowQuery
             'dimensions' => ['SrcAddr', 'DstAddr'],
             'limit' => max(1, min(30, $limit)),
             'limitType' => self::limitType($limitType),
-            'filter' => self::multiExporterFilter($exporterIps, $focus),
+            'filter' => self::multiExporterFilter($exporterIps, $focus, $modesByIp),
             'units' => 'l3bps',
             'bidirectional' => false,
         ];
     }
 
     /** @return array<string,mixed> */
-    public static function line(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', string $direction = 'both', ?string $dimension = null, int $limit = 10, array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg'): array
+    public static function line(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $units = 'l3bps', string $direction = 'both', ?string $dimension = null, int $limit = 10, array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg', string $recordMode = RecordMode::ALL, string|array|null $outInterfaceName = null): array
     {
         $units = self::metric($units);
         $apiUnit = $units === 'bytes' ? 'l3bps' : $units;
         $dims = $dimension !== null ? [self::dimension($dimension)] : [];
-        return array_replace(self::common($ip, $interfaceName, $minutes, $now, $direction, $focus, $start, $limitType), [
+        return array_replace(self::common($ip, $interfaceName, $minutes, $now, $direction, $focus, $start, $limitType, $recordMode, $outInterfaceName), [
             'units' => $apiUnit, 'points' => 100, 'bidirectional' => false,
             'dimensions' => $dims, 'limit' => $dims === [] ? 1 : max(1, min(20, $limit)),
         ]);
@@ -682,12 +739,12 @@ final class FlowQuery
      * Only physical members are included, not the logical aggregate.
      */
     public static function lagMemberLine(string $ip, array $memberNames, int $minutes, \DateTimeImmutable $now,
-        string $direction, array $focus = [], ?\DateTimeImmutable $start = null, string $units = 'l3bps'): array
+        string $direction, array $focus = [], ?\DateTimeImmutable $start = null, string $units = 'l3bps', string $recordMode = RecordMode::ALL): array
     {
         if (! in_array($direction, ['in', 'out'], true)) {
             throw new InvalidArgumentException('Invalid member direction');
         }
-        $payload = self::line($ip, $memberNames, $minutes, $now, $units, $direction, null, 1, $focus, $start);
+        $payload = self::line($ip, $memberNames, $minutes, $now, $units, $direction, null, 1, $focus, $start, 'avg', $recordMode);
         $payload['dimensions'] = [$direction === 'in' ? 'InIfName' : 'OutIfName'];
         $payload['limit'] = min(12, count($memberNames));
         return $payload;
@@ -716,13 +773,13 @@ final class FlowQuery
     }
 
     /** @return array<string,mixed> */
-    public static function sankey(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, array $dimensions, int $limit = 16, array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg'): array
+    public static function sankey(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, array $dimensions, int $limit = 16, array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg', string $recordMode = RecordMode::ALL, string|array|null $outInterfaceName = null, string $direction = 'both'): array
     {
         $allowed = ['SrcAddr', 'DstAddr', 'SrcPort', 'DstPort', 'Proto', 'InIfName', 'OutIfName', 'SrcAS', 'DstAS', 'SrcCountry', 'DstCountry'];
         if (count($dimensions) < 2 || count($dimensions) > 4 || array_diff($dimensions, $allowed) !== []) {
             throw new InvalidArgumentException('Invalid dimensions');
         }
-        return array_replace(self::common($ip, $interfaceName, $minutes, $now, 'both', $focus, $start, $limitType), [
+        return array_replace(self::common($ip, $interfaceName, $minutes, $now, $direction, $focus, $start, $limitType, $recordMode, $outInterfaceName), [
             'dimensions' => array_values($dimensions), 'limit' => max(1, min(30, $limit)),
             'bidirectional' => false,
         ]);
@@ -779,12 +836,12 @@ final class FlowQuery
     }
 
     /** Recheck a batch of directed IP pairs without changing the investigation filters. */
-    public static function conversationPresence(string $ip, string|array|null $interfaceName, array $focus, array $pairs, \DateTimeImmutable $start, \DateTimeImmutable $end): array
+    public static function conversationPresence(string $ip, string|array|null $interfaceName, array $focus, array $pairs, \DateTimeImmutable $start, \DateTimeImmutable $end, string $recordMode = RecordMode::ALL, string|array|null $outInterfaceName = null, string $direction = 'both'): array
     {
         if ($pairs === [] || count($pairs) > self::CONVERSATION_RECHECK_LIMIT) {
             throw new InvalidArgumentException('Invalid conversation recheck batch size');
         }
-        $query = self::sankey($ip, $interfaceName, 60, $end, ['SrcAddr', 'DstAddr'], count($pairs), $focus, $start);
+        $query = self::sankey($ip, $interfaceName, 60, $end, ['SrcAddr', 'DstAddr'], count($pairs), $focus, $start, 'avg', $recordMode, $outInterfaceName, $direction);
         $matches = [];
         foreach ($pairs as $pair) {
             $source = $pair['source'] ?? null;
@@ -822,21 +879,21 @@ final class FlowQuery
     }
 
     /** Backward-compatible alias for tests and integrations. */
-    public static function conversations(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, array $dimensions = ['SrcAddr','DstAddr'], string $direction = 'both', int $limit = 16, array $focus = [], ?\DateTimeImmutable $start = null): array
+    public static function conversations(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, array $dimensions = ['SrcAddr','DstAddr'], string $direction = 'both', int $limit = 16, array $focus = [], ?\DateTimeImmutable $start = null, string $recordMode = RecordMode::ALL, string|array|null $outInterfaceName = null): array
     {
-        $base = self::sankey($ip, $interfaceName, $minutes, $now, $dimensions, $limit, $focus, $start);
-        $base['filter'] = self::filter($ip, $interfaceName, $direction, $focus);
+        $base = self::sankey($ip, $interfaceName, $minutes, $now, $dimensions, $limit, $focus, $start, 'avg', $recordMode, $outInterfaceName, $direction);
+        $base['filter'] = self::filter($ip, $interfaceName, $direction, $focus, $recordMode, $outInterfaceName);
         return $base;
     }
 
-    private static function common(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $direction = 'both', array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg'): array
+    private static function common(string $ip, string|array|null $interfaceName, int $minutes, \DateTimeImmutable $now, string $direction = 'both', array $focus = [], ?\DateTimeImmutable $start = null, string $limitType = 'avg', string $recordMode = RecordMode::ALL, string|array|null $outInterfaceName = null): array
     {
         $now = $now->setTimezone(new \DateTimeZone('UTC'));
         return [
             'start' => ($start ?? $now->modify('-'.self::window($minutes).' minutes'))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z'),
             'end' => $now->format('Y-m-d\TH:i:s\Z'),
             'dimensions' => [], 'limit' => 1, 'limitType' => self::limitType($limitType),
-            'filter' => self::filter($ip, $interfaceName, $direction, $focus), 'units' => 'l3bps',
+            'filter' => self::filter($ip, $interfaceName, $direction, $focus, $recordMode, $outInterfaceName), 'units' => 'l3bps',
         ];
     }
 }

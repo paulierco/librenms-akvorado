@@ -10,6 +10,10 @@ use DateTimeImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class TrafficHeatmap
 {
     public const LOOKBACKS = [1 => 'Last 24 hours', 7 => 'Last 7 days', 14 => 'Last 14 days', 28 => 'Last 28 days'];
@@ -84,13 +88,35 @@ final class TrafficHeatmap
             || $device->ports()->where('deleted', 0)->where('ifName', $name)->pluck('ifName')->filter(static fn ($value) => $value === $name)->count() !== 1)) {
             return $scope + ['state' => 'interface_unavailable'];
         }
-        $query = FlowQuery::line($ip, $name, 60, new DateTimeImmutable('@'.$to), 'l3bps',
-            $port === null ? 'both' : self::direction($direction), start: new DateTimeImmutable('@'.$from));
+        $recordMode = RecordMode::forDevice($device);
+        $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
+        $effDir = $port === null ? 'both' : self::direction($direction);
+        if ($port !== null && $effDir === 'out' && ! $portScope['outAvailable']) {
+            return $scope + [
+                'state' => 'out_unavailable',
+                'outUnavailableReason' => $portScope['outUnavailableReason'],
+                'recordMode' => $recordMode,
+                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
+            ];
+        }
+        $queryDir = ($port !== null && $effDir === 'both' && ! $portScope['outAvailable']) ? 'in' : $effDir;
+        $inScope = $port === null ? null : ($queryDir === 'out' ? $portScope['outInterfaces'] : $portScope['inInterfaces']);
+        $outArg = ($port !== null && $queryDir === 'both' && $portScope['outInterfaces'] !== $portScope['inInterfaces']) ? $portScope['outInterfaces'] : null;
+
+        $query = FlowQuery::line($ip, $inScope, 60, new DateTimeImmutable('@'.$to), 'l3bps',
+            $queryDir, start: new DateTimeImmutable('@'.$from), recordMode: $recordMode, outInterfaceName: $outArg);
         $query['points'] = max(5, min(2000, intdiv($to - $from, self::HOUR) * 4));
         $key = 'akvorado-traffic-heatmap-v1:'.hash('sha256', json_encode([config('akvorado-flow.url'), $query], JSON_THROW_ON_ERROR));
+        $meta = [
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
+            'outUnavailableReason' => $portScope['outUnavailableReason'],
+        ];
         $cached = Cache::get($key);
         if (is_array($cached)) {
-            return $scope + $cached;
+            return $scope + $cached + $meta;
         }
         try {
             $result = self::grid($this->client->post('graph/line', $query), $from, $to);
@@ -103,7 +129,7 @@ final class TrafficHeatmap
             Cache::put($key, $result, $ttl);
         }
 
-        return $scope + $result;
+        return $scope + $result + $meta;
     }
 
     /** Calendar rows by UTC date, with one cell per complete hour. */

@@ -18,6 +18,10 @@ use InvalidArgumentException;
  * Global IP / CIDR / MAC investigator across all authorized LibreNMS exporters,
  * combining Akvorado flow telemetry with LibreNMS device, ARP, and FDB context.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class IpInvestigatorService
 {
     public function __construct(
@@ -91,10 +95,11 @@ final class IpInvestigatorService
      *
      * @param list<string> $exporterIps
      * @param array{type:'ip'|'cidr'|'mac',value:string} $queryTarget
+     * @param array<string,string> $modesByIp
      */
-    public static function buildFilter(array $exporterIps, array $queryTarget, string $direction = 'both'): string
+    public static function buildFilter(array $exporterIps, array $queryTarget, string $direction = 'both', array $modesByIp = []): string
     {
-        $scope = FlowQuery::multiExporterFilter($exporterIps, []);
+        $scope = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
         $isMac = $queryTarget['type'] === 'mac';
         $srcField = $isMac ? 'SrcMAC' : 'SrcAddr';
         $dstField = $isMac ? 'DstMAC' : 'DstAddr';
@@ -413,9 +418,15 @@ final class IpInvestigatorService
             default => 'l3bps',
         };
 
-        $bothFilter = self::buildFilter($exporterIps, $queryTarget, 'both');
-        $outFilter = self::buildFilter($exporterIps, $queryTarget, 'outbound');
-        $inFilter = self::buildFilter($exporterIps, $queryTarget, 'inbound');
+        $modesByIp = RecordMode::modesByExporterIp($selected);
+        $recordModesSummary = RecordMode::summarizeModes(array_map(
+            static fn (array $e): string => $modesByIp[$e['ip']] ?? RecordMode::ALL,
+            $selected
+        ));
+
+        $bothFilter = self::buildFilter($exporterIps, $queryTarget, 'both', $modesByIp);
+        $outFilter = self::buildFilter($exporterIps, $queryTarget, 'outbound', $modesByIp);
+        $inFilter = self::buildFilter($exporterIps, $queryTarget, 'inbound', $modesByIp);
 
         $expLimit = $this->client->boundedLimit(25);
         $dstLimit = $this->client->boundedLimit(12);
@@ -612,6 +623,7 @@ final class IpInvestigatorService
             'uniquePeers' => $uniquePeers,
             'ipDevices' => $ipDevices,
             'filterExpression' => $bothFilter,
+            'recordModesSummary' => $recordModesSummary,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }

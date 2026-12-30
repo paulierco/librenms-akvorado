@@ -20,6 +20,10 @@ use Illuminate\Support\Facades\Log;
  * SNMP interface rates so genuinely idle or down devices are separated from
  * malfunctioning / silent exporters.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class ExporterHealthService
 {
     public const DEFAULT_DELAYED_SECONDS = 300;   // 5 minutes
@@ -102,7 +106,7 @@ final class ExporterHealthService
      * Classify a single exporter's health state, separating down/idle devices from
      * delayed, degraded, or silent malfunctioning exporters.
      *
-     * @return array{status:string,label:string,severity:int,reason:string}
+     * @return array{status:string,label:string,severity:int,reason:string,suggestDoubleCountCheck:bool}
      */
     public static function classify(
         bool $deviceUp,
@@ -116,8 +120,11 @@ final class ExporterHealthService
         int $silentSeconds = self::DEFAULT_SILENT_SECONDS,
         float $unknownPctWarn = self::DEFAULT_UNKNOWN_PCT_WARN,
         bool $expectedToExport = true,
-        bool $exporterStatusKnown = true
+        bool $exporterStatusKnown = true,
+        string $recordMode = RecordMode::ALL
     ): array {
+        $mode = RecordMode::normalize($recordMode);
+
         if (! $expectedToExport) {
             if (! $exporterStatusKnown) {
                 return [
@@ -127,6 +134,7 @@ final class ExporterHealthService
                     'reason' => $collectorReachable
                         ? 'Akvorado exporter list is unavailable; could not verify whether this device is expected to export flows.'
                         : 'Akvorado collector API and exporter list could not be reached.',
+                    'suggestDoubleCountCheck' => false,
                 ];
             }
 
@@ -135,6 +143,7 @@ final class ExporterHealthService
                 'label' => 'Not configured',
                 'severity' => 0,
                 'reason' => 'Device is not expected to export flows.',
+                'suggestDoubleCountCheck' => false,
             ];
         }
 
@@ -144,6 +153,7 @@ final class ExporterHealthService
                 'label' => 'Device down',
                 'severity' => 0,
                 'reason' => 'Device is reported down by LibreNMS.',
+                'suggestDoubleCountCheck' => false,
             ];
         }
 
@@ -153,6 +163,7 @@ final class ExporterHealthService
                 'label' => 'Collector unavailable',
                 'severity' => 2,
                 'reason' => 'Akvorado collector API could not be reached.',
+                'suggestDoubleCountCheck' => false,
             ];
         }
 
@@ -163,6 +174,7 @@ final class ExporterHealthService
                     'label' => 'No flows',
                     'severity' => 2,
                     'reason' => sprintf('Exporter went silent (%s since last flow).', self::formatAge($ageSeconds)),
+                    'suggestDoubleCountCheck' => false,
                 ];
             }
             if ($ageSeconds >= $delayedSeconds) {
@@ -171,14 +183,39 @@ final class ExporterHealthService
                     'label' => 'Delayed',
                     'severity' => 1,
                     'reason' => sprintf('Last flow received %s ago.', self::formatAge($ageSeconds)),
+                    'suggestDoubleCountCheck' => false,
                 ];
             }
             if ($unknownIngressPct !== null && $unknownIngressPct > $unknownPctWarn) {
+                if ($mode === RecordMode::LEAVING) {
+                    return [
+                        'status' => 'healthy',
+                        'label' => 'Healthy',
+                        'severity' => 0,
+                        'reason' => 'Receiving flows normally (counting leaving records).',
+                        'suggestDoubleCountCheck' => false,
+                    ];
+                }
+                if ($mode === RecordMode::ALL) {
+                    return [
+                        'status' => 'delayed',
+                        'label' => 'Degraded',
+                        'severity' => 1,
+                        'reason' => sprintf(
+                            'Unknown ingress interfaces %.1f%% (threshold %.0f%%). This switch may report traffic twice.',
+                            $unknownIngressPct,
+                            $unknownPctWarn
+                        ),
+                        'suggestDoubleCountCheck' => true,
+                    ];
+                }
+
                 return [
                     'status' => 'delayed',
                     'label' => 'Degraded',
                     'severity' => 1,
                     'reason' => sprintf('Unknown ingress interfaces %.1f%% (threshold %.0f%%).', $unknownIngressPct, $unknownPctWarn),
+                    'suggestDoubleCountCheck' => false,
                 ];
             }
 
@@ -187,6 +224,7 @@ final class ExporterHealthService
                 'label' => 'Healthy',
                 'severity' => 0,
                 'reason' => 'Receiving flows normally.',
+                'suggestDoubleCountCheck' => false,
             ];
         }
 
@@ -201,6 +239,7 @@ final class ExporterHealthService
                 'label' => 'No flows',
                 'severity' => 2,
                 'reason' => $reason,
+                'suggestDoubleCountCheck' => false,
             ];
         }
 
@@ -209,6 +248,7 @@ final class ExporterHealthService
             'label' => 'Idle',
             'severity' => 0,
             'reason' => 'No flows and negligible SNMP traffic (<100 Kbps).',
+            'suggestDoubleCountCheck' => false,
         ];
     }
 
@@ -486,7 +526,33 @@ final class ExporterHealthService
             $snmpRatesByDevice = [];
         }
 
-        // 4. Evaluate each mapped authorized device.
+        // 4. Fetch entering-only exporter bitrates ONLY when at least one scoped device uses "entering"
+        // (leaving-only reuses the existing `unknown_in` (InIfName = "") query with zero extra calls).
+        $enteringStats = [];
+        $needsEnteringProbe = false;
+        foreach ($devices as $dCheck) {
+            if (RecordMode::forDevice($dCheck) === RecordMode::ENTERING) {
+                $needsEnteringProbe = true;
+                break;
+            }
+        }
+        if ($needsEnteringProbe && $collectorReachable) {
+            $enteringKey = 'akvorado-flow-v0370-health-entering:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
+            try {
+                $enteringPayload = Cache::remember($enteringKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): ?array {
+                    return $this->client->post('graph/line', [
+                        'start' => $startIso, 'end' => $endIso,
+                        'filter' => 'InIfName != ""', 'dimensions' => ['ExporterAddress'],
+                        'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                    ]);
+                });
+                $enteringStats = is_array($enteringPayload) ? self::extractExporterSeriesStats($enteringPayload, $nowTs) : [];
+            } catch (\Throwable $e) {
+                Log::warning('Akvorado plugin: exporter health entering-mode probe failed', ['exception_type' => get_class($e)]);
+            }
+        }
+
+        // 5. Evaluate each mapped authorized device.
         $rows = [];
         $counts = [
             'healthy' => 0,
@@ -513,15 +579,24 @@ final class ExporterHealthService
             }
             $seenCanonicals[$canonical] = true;
 
+            $recordMode = RecordMode::forDevice($device);
             $bpsInfo = $bpsStats[$canonical] ?? null;
             $fpsInfo = $fpsStats[$canonical] ?? null;
             $unkInfo = $unkStats[$canonical] ?? null;
+            $entInfo = $enteringStats[$canonical] ?? null;
 
             $ageSeconds = $bpsInfo['age_seconds'] ?? ($fpsInfo['age_seconds'] ?? null);
-            $bitrateBps = (float) ($bpsInfo['avg'] ?? 0.0);
+            $allBitrateBps = (float) ($bpsInfo['avg'] ?? 0.0);
+            $leavingBitrateBps = (float) ($unkInfo['avg'] ?? 0.0);
+            $enteringBitrateBps = (float) ($entInfo['avg'] ?? 0.0);
+            $bitrateBps = match ($recordMode) {
+                RecordMode::LEAVING => $leavingBitrateBps,
+                RecordMode::ENTERING => $enteringBitrateBps,
+                default => $allBitrateBps,
+            };
             $flowRateFps = (float) ($fpsInfo['avg'] ?? 0.0);
-            $unknownPct = ($bitrateBps > 0.0 && $unkInfo !== null)
-                ? min(100.0, round(100.0 * ((float) $unkInfo['avg']) / $bitrateBps, 1))
+            $unknownPct = ($allBitrateBps > 0.0 && $unkInfo !== null)
+                ? min(100.0, round(100.0 * $leavingBitrateBps / $allBitrateBps, 1))
                 : null;
 
             $snmpBps = $snmpRatesByDevice[(int) $device->device_id] ?? 0.0;
@@ -544,7 +619,8 @@ final class ExporterHealthService
                 $silentSeconds,
                 $unknownPctWarn,
                 $expectedToExport,
-                $knownAvailable
+                $knownAvailable,
+                $recordMode
             );
 
             $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
@@ -563,6 +639,9 @@ final class ExporterHealthService
                 'label' => $classification['label'],
                 'severity' => $classification['severity'],
                 'reason' => $classification['reason'],
+                'record_mode' => $recordMode,
+                'record_mode_label' => RecordMode::label($recordMode),
+                'suggest_double_count_check' => ! empty($classification['suggestDoubleCountCheck']),
                 'age_seconds' => $ageSeconds,
                 'age_label' => self::formatAge($ageSeconds),
                 'bitrate_bps' => $bitrateBps,
@@ -587,8 +666,12 @@ final class ExporterHealthService
         $unknownMappingCount = 0;
         $disagreementCount = 0;
         $freshestAge = null;
+        $scopedModes = [];
         foreach ($rows as $r) {
-            if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn) {
+            if (($r['status'] ?? '') !== 'not_configured') {
+                $scopedModes[] = (string) ($r['record_mode'] ?? RecordMode::ALL);
+            }
+            if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn && ($r['record_mode'] ?? RecordMode::ALL) !== RecordMode::LEAVING) {
                 $unknownMappingCount++;
             }
             if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured', 'unknown'], true)) {
@@ -598,6 +681,10 @@ final class ExporterHealthService
                 $freshestAge = $r['age_seconds'];
             }
         }
+        if ($scopedModes === []) {
+            $scopedModes = array_map(static fn (array $r): string => (string) ($r['record_mode'] ?? RecordMode::ALL), $rows);
+        }
+        $recordModesSummary = RecordMode::summarizeModes($scopedModes);
 
         $exportersTruncated = count($bpsStats) >= $exporterLimit;
         $coverage = [
@@ -636,6 +723,7 @@ final class ExporterHealthService
             'coverage' => $coverage,
             'overallSeverity' => $overallSeverity,
             'rows' => $rows,
+            'recordModesSummary' => $recordModesSummary,
             'generatedAt' => $now->format('Y-m-d H:i:s').' UTC',
         ];
     }

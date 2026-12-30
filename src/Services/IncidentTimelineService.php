@@ -17,6 +17,10 @@ use Illuminate\Support\Facades\Log;
  * and LibreNMS syslog (`syslog`) onto a single chronological timeline, with cross-plugin
  * handoff links to Graylog, Oxidized, and MTR.
  */
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class IncidentTimelineService
 {
     public function __construct(
@@ -212,14 +216,19 @@ final class IncidentTimelineService
 
         // 3. Akvorado flow curve milestones
         $flowPoints = [];
+        $recordMode = RecordMode::forDevice($device);
         $resolved = $this->resolver->resolve($device);
         if ($resolved !== null && ! empty($resolved['ip'])) {
             $ifName = ($port !== null && is_string($port->ifName) && trim($port->ifName) !== '') ? trim($port->ifName) : null;
+            $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
+            $inScope = $portScope['inInterfaces'];
+            $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
+            $dir = ($ifName !== null && ! $portScope['outAvailable']) ? 'in' : 'both';
             try {
                 $res = $this->client->post('graph/line', [
                     'start' => gmdate('Y-m-d\TH:i:s\Z', $startTs),
                     'end' => gmdate('Y-m-d\TH:i:s\Z', $endTs),
-                    'filter' => FlowQuery::filter((string) $resolved['ip'], $ifName, 'both', []),
+                    'filter' => FlowQuery::filter((string) $resolved['ip'], $inScope, $dir, [], $recordMode, $outArg),
                     'dimensions' => [],
                     'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                 ]);
@@ -238,6 +247,9 @@ final class IncidentTimelineService
             'windowStart' => gmdate('Y-m-d H:i', $startTs).' UTC',
             'windowEnd' => gmdate('Y-m-d H:i', $endTs).' UTC',
             'events' => $timeline,
+            'recordMode' => $recordMode,
+            'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+            'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
         ];
     }
 }

@@ -95,6 +95,7 @@
                     <i class="fa fa-info-circle" aria-hidden="true"></i> {{ $summary['multiExporterCaveat'] }}
                 </div>
             @endif
+            @include('akvorado-flow::partials.record-mode-badge', ['summary' => $summary['recordModesSummary'] ?? null])
             <form method="GET" action="{{ route('akvorado.global') }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end">
                 <input type="hidden" name="period" value="{{ $period }}">
                 <div class="form-group">

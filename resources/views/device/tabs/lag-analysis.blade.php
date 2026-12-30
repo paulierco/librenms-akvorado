@@ -51,6 +51,9 @@
                     @endif
                 </small>
             @endif
+            @if(!empty($lag['recordCountingLabel']))
+                <span style="margin-left:6px">@include('akvorado-flow::partials.record-mode-badge', ['label' => $lag['recordCountingLabel'], 'tooltip' => $lag['recordCountingTooltip'] ?? ''])</span>
+            @endif
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
             @if(!empty($lag['lagAlias']))

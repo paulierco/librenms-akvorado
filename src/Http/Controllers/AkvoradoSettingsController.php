@@ -15,6 +15,7 @@ use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver;
+use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 use RuntimeException;
 
 /**
@@ -62,6 +63,7 @@ final class AkvoradoSettingsController
                 config([
                     'akvorado-flow.custom_port_names' => (string) ($sanitized['custom_port_names'] ?? ''),
                     'akvorado-flow.community_port_names' => (bool) ($sanitized['community_port_names'] ?? false),
+                    'akvorado-flow.exporter_record_modes' => (string) ($sanitized['exporter_record_modes'] ?? '{}'),
                 ]);
                 PortNameResolver::resetCache();
 
@@ -132,6 +134,51 @@ final class AkvoradoSettingsController
         return $this->portNameResponse($request, true, 'Saved custom port name ('.$savedEntry.').', 200);
     }
 
+    /**
+     * Admin-only endpoint for changing an exporter's "Traffic records to count" setting
+     * (all / leaving / entering) keyed by LibreNMS device ID. Uses locked fresh reads/writes
+     * so concurrent changes to different exporters never overwrite each other.
+     */
+    public function storeExporterRecordMode(Request $request, PluginManagerInterface $plugins): JsonResponse|RedirectResponse
+    {
+        Gate::authorize('plugin.admin');
+
+        $rawDeviceId = $request->input('device_id');
+        $deviceId = filter_var($rawDeviceId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($deviceId === false) {
+            return $this->portNameResponse($request, false, 'A valid LibreNMS device ID is required.', 422);
+        }
+        $rawMode = is_scalar($request->input('record_mode')) ? strtolower(trim((string) $request->input('record_mode'))) : '';
+        if (! RecordMode::isValid($rawMode)) {
+            return $this->portNameResponse($request, false, 'Traffic records mode must be "all", "leaving", or "entering".', 422);
+        }
+        $mode = RecordMode::normalize($rawMode);
+
+        try {
+            PluginSettings::withSettingsLock(static function () use ($plugins, $deviceId, $mode): void {
+                $existing = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $plugins);
+                $currentRaw = array_key_exists('exporter_record_modes', $existing)
+                    ? (string) $existing['exporter_record_modes']
+                    : (string) config('akvorado-flow.exporter_record_modes', '{}');
+                $updatedRaw = RecordMode::setModeInMap($currentRaw, (int) $deviceId, $mode);
+                $existing['exporter_record_modes'] = $updatedRaw;
+                PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $existing, $plugins);
+                config(['akvorado-flow.exporter_record_modes' => $updatedRaw]);
+            });
+        } catch (InvalidArgumentException $e) {
+            return $this->portNameResponse($request, false, $e->getMessage(), 422);
+        } catch (RuntimeException $e) {
+            return $this->portNameResponse($request, false, $e->getMessage(), 503);
+        }
+
+        return $this->portNameResponse(
+            $request,
+            true,
+            sprintf('Updated "Traffic records to count" to %s for device #%d.', RecordMode::label($mode), (int) $deviceId),
+            200
+        );
+    }
+
     private function portNameResponse(Request $request, bool $ok, string $message, int $status): JsonResponse|RedirectResponse
     {
         if ($request->wantsJson() || $request->expectsJson()) {
@@ -152,6 +199,7 @@ final class AkvoradoSettingsController
                 config([
                     'akvorado-flow.custom_port_names' => '',
                     'akvorado-flow.community_port_names' => false,
+                    'akvorado-flow.exporter_record_modes' => '{}',
                 ]);
                 PortNameResolver::resetCache();
             });

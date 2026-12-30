@@ -366,6 +366,46 @@
             @csrf
         </form>
     @endif
+
+    @php $recordModeDevices = is_array($recordModeDevices ?? null) ? $recordModeDevices : []; @endphp
+    <div class="panel panel-default" style="margin-top:18px;margin-bottom:0">
+        <div class="panel-heading"><strong>Traffic records to count (per exporter)</strong></div>
+        <div class="panel-body">
+            <p class="help-block" style="margin-top:0">
+                Switches that send both an entering and a leaving sFlow record for the same traffic can double-count totals.
+                Use <strong>Flow diagnostics → Check for double counting</strong> on a device’s Akvorado tab to measure against 60-minute SNMP history and choose <strong>All records</strong> (default), <strong>Leaving only</strong> (<code>InIfName = ""</code>), or <strong>Entering only</strong> (<code>InIfName != ""</code>). Saving the main settings form above preserves these per-exporter overrides.
+            </p>
+            @if(count($recordModeDevices) > 0)
+                <div class="table-responsive">
+                    <table class="table table-condensed table-striped" style="margin-bottom:0;font-size:12px">
+                        <thead><tr><th>Device</th><th>Current setting</th><th>Change</th></tr></thead>
+                        <tbody>
+                            @foreach($recordModeDevices as $rmd)
+                                <tr>
+                                    <td><a href="{{ route('device.akvorado', ['device' => $rmd['device_id'], 'section' => 'diagnostics']) }}"><strong>{{ $rmd['name'] }}</strong></a> <small class="text-muted">#{{ $rmd['device_id'] }}</small></td>
+                                    <td><code>{{ \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::label($rmd['mode']) }}</code></td>
+                                    <td>
+                                        <form method="POST" action="{{ route('akvorado.exporter-record-mode.store') }}" class="form-inline" style="display:inline-flex;gap:6px;align-items:center">
+                                            @csrf
+                                            <input type="hidden" name="device_id" value="{{ $rmd['device_id'] }}">
+                                            <select name="record_mode" class="form-control input-sm" aria-label="Traffic records to count for {{ $rmd['name'] }}">
+                                                @foreach(\LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::options() as $mVal => $mLbl)
+                                                    <option value="{{ $mVal }}" @selected($rmd['mode'] === $mVal)>{{ $mLbl }}</option>
+                                                @endforeach
+                                            </select>
+                                            <button type="submit" class="btn btn-default btn-xs">Save</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @else
+                <p class="text-muted" style="margin:0;font-size:12px">All exporters currently use the default (<strong>All records</strong>).</p>
+            @endif
+        </div>
+    </div>
         </div>
     </div>
 </div>

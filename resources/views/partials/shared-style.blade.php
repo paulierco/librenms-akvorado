@@ -93,6 +93,25 @@
         margin: 10px 0; padding: 8px 12px; border-radius: 6px; font-size: 12px;
         border: 1px solid rgba(217, 119, 6, .4); background: rgba(217, 119, 6, .08);
     }
+    .akv-mixed-mode-bar {
+        display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+        margin: 8px 0 10px; padding: 7px 11px; border-radius: 6px; font-size: 12px;
+        border: 1px solid rgba(40, 111, 188, .32); background: rgba(40, 111, 188, .07);
+    }
+    html.dark .akv-mixed-mode-bar, body.dark .akv-mixed-mode-bar {
+        border-color: rgba(88, 166, 255, .34); background: rgba(88, 166, 255, .10);
+    }
+    .akv-count-badge {
+        display: inline-flex; align-items: center; gap: 4px;
+        padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 600;
+        background: rgba(40, 111, 188, .12); color: var(--akv-accent, #205a92);
+        border: 1px solid rgba(40, 111, 188, .28); cursor: help; white-space: nowrap;
+        vertical-align: middle;
+    }
+    .akv-count-badge:focus-visible { outline: 2px solid var(--akv-accent, #286fbc); outline-offset: 1px; }
+    html.dark .akv-count-badge, body.dark .akv-count-badge {
+        background: rgba(88, 166, 255, .16); color: #93c5fd; border-color: rgba(147, 197, 253, .34);
+    }
     .akv-unconfigured-bar {
         display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
         margin: 10px 0 4px; padding: 7px 10px; border-radius: 5px;

@@ -1,0 +1,432 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\AkvoradoFlow\Services;
+
+use InvalidArgumentException;
+
+/**
+ * Per-exporter "Traffic records to count" setting (keyed by LibreNMS device ID).
+ *
+ * Some switches emit two sFlow records per switched packet — one on ingress
+ * (InIfName known, OutIfName = port or LAG) and one on egress (InIfName = "",
+ * OutIfName = physical port). Rather than scaling or dividing traffic, an
+ * administrator can choose which records are counted for each exporter:
+ *   - all      (default): All records — queries and cache keys match v0.36.1 exactly
+ *   - leaving:            Leaving only (InIfName = "")
+ *   - entering:           Entering only (InIfName != "")
+ */
+final class RecordMode
+{
+    public const ALL = 'all';
+    public const LEAVING = 'leaving';
+    public const ENTERING = 'entering';
+
+    /** @var list<string> */
+    public const VALUES = [self::ALL, self::LEAVING, self::ENTERING];
+
+    public static function isValid(mixed $value): bool
+    {
+        return is_string($value) && in_array(strtolower(trim($value)), self::VALUES, true);
+    }
+
+    public static function normalize(mixed $value): string
+    {
+        if (! is_string($value)) {
+            return self::ALL;
+        }
+        $clean = strtolower(trim($value));
+
+        return in_array($clean, self::VALUES, true) ? $clean : self::ALL;
+    }
+
+    /** @return array<string,string> */
+    public static function options(): array
+    {
+        return [
+            self::ALL => 'All records',
+            self::LEAVING => 'Leaving only',
+            self::ENTERING => 'Entering only',
+        ];
+    }
+
+    public static function label(string $mode): string
+    {
+        return match (self::normalize($mode)) {
+            self::LEAVING => 'Leaving only',
+            self::ENTERING => 'Entering only',
+            default => 'All records',
+        };
+    }
+
+    /** Short badge text shown near totals when a non-default record mode is active. */
+    public static function countingLabel(string $mode): ?string
+    {
+        return match (self::normalize($mode)) {
+            self::LEAVING => 'Counting traffic leaving the switch',
+            self::ENTERING => 'Counting traffic entering the switch',
+            default => null,
+        };
+    }
+
+    /** Fast-tooltip explanation for non-default counting modes. */
+    public static function countingTooltip(string $mode): ?string
+    {
+        return match (self::normalize($mode)) {
+            self::LEAVING => 'Counting leaving records (InIfName = "") to avoid counting switched traffic twice. Broadcast, multicast, dropped traffic, and traffic to the switch itself may be missing.',
+            self::ENTERING => 'Counting entering records (InIfName != "") to avoid counting switched traffic twice. Broadcast, multicast, dropped traffic, and traffic to the switch itself may be missing.',
+            default => null,
+        };
+    }
+
+    /** Notice shown on all-records pages that display bitrates when an exporter is not on "All records". */
+    public static function doubleCountNotice(): string
+    {
+        return 'Traffic may be counted twice — this view uses all records so broadcast, multicast, and dropped traffic are not missed.';
+    }
+
+    /**
+     * Parse a JSON object (or array) mapping LibreNMS device IDs to non-default record modes.
+     * Silently skips malformed entries (for runtime reads).
+     *
+     * @return array<int,string>
+     */
+    public static function parseMap(mixed $raw): array
+    {
+        if (is_array($raw)) {
+            $decoded = $raw;
+        } elseif (is_string($raw)) {
+            $trimmed = trim($raw);
+            if ($trimmed === '' || $trimmed === '{}') {
+                return [];
+            }
+            $decoded = json_decode($trimmed, true);
+            if (! is_array($decoded)) {
+                return [];
+            }
+        } else {
+            return [];
+        }
+
+        $out = [];
+        foreach ($decoded as $k => $v) {
+            $id = filter_var($k, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id === false || ! is_string($v)) {
+                continue;
+            }
+            $mode = self::normalize($v);
+            if ($mode !== self::ALL) {
+                $out[(int) $id] = $mode;
+            }
+        }
+        ksort($out, SORT_NUMERIC);
+
+        return $out;
+    }
+
+    /**
+     * Strict validator for Settings persistence. Throws InvalidArgumentException on bad JSON or values.
+     *
+     * @return array<int,string>
+     */
+    public static function parseMapStrict(string $raw): array
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '' || $trimmed === '{}') {
+            return [];
+        }
+        try {
+            $decoded = json_decode($trimmed, false, 16, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            throw new InvalidArgumentException('Exporter record modes must be a valid JSON object (for example: {"42":"leaving"}).');
+        }
+        if (! ($decoded instanceof \stdClass)) {
+            throw new InvalidArgumentException('Exporter record modes must be a JSON object keyed by LibreNMS device ID.');
+        }
+
+        $out = [];
+        foreach (get_object_vars($decoded) as $k => $v) {
+            $id = filter_var($k, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id === false) {
+                throw new InvalidArgumentException('Exporter record mode key "'.$k.'" must be a positive LibreNMS device ID.');
+            }
+            if (! self::isValid($v)) {
+                throw new InvalidArgumentException('Exporter record mode for device '.$k.' must be "all", "leaving", or "entering".');
+            }
+            $mode = self::normalize($v);
+            if ($mode !== self::ALL) {
+                $out[(int) $id] = $mode;
+            }
+        }
+        ksort($out, SORT_NUMERIC);
+
+        return $out;
+    }
+
+    /** @param array<int,string> $map */
+    public static function encodeMap(array $map): string
+    {
+        $clean = [];
+        foreach ($map as $id => $mode) {
+            $devId = (int) $id;
+            $norm = self::normalize($mode);
+            if ($devId > 0 && $norm !== self::ALL) {
+                $clean[(string) $devId] = $norm;
+            }
+        }
+        if ($clean === []) {
+            return '{}';
+        }
+        ksort($clean, SORT_NUMERIC);
+
+        return json_encode($clean, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    }
+
+    /** Update a single device's record mode inside a stored JSON map string. */
+    public static function setModeInMap(string $currentRaw, int $deviceId, string $mode): string
+    {
+        if ($deviceId <= 0) {
+            throw new InvalidArgumentException('Device ID must be a positive integer.');
+        }
+        if (! self::isValid($mode)) {
+            throw new InvalidArgumentException('Traffic records mode must be "all", "leaving", or "entering".');
+        }
+        $map = self::parseMap($currentRaw);
+        $norm = self::normalize($mode);
+        if ($norm === self::ALL) {
+            unset($map[$deviceId]);
+        } else {
+            $map[$deviceId] = $norm;
+        }
+
+        return self::encodeMap($map);
+    }
+
+    /**
+     * All non-default per-device record modes currently active in config.
+     *
+     * @return array<int,string>
+     */
+    public static function allConfigured(?string $rawOverride = null): array
+    {
+        if ($rawOverride !== null) {
+            return self::parseMap($rawOverride);
+        }
+        if (! function_exists('config')) {
+            return [];
+        }
+        try {
+            return self::parseMap(config('akvorado-flow.exporter_record_modes', '{}'));
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /** Resolve the configured record mode for a LibreNMS device (object or integer ID). */
+    public static function forDevice(object|int|null $device, ?string $rawOverride = null): string
+    {
+        if ($device === null) {
+            return self::ALL;
+        }
+        $id = is_int($device) ? $device : (int) ($device->device_id ?? 0);
+        if ($id <= 0) {
+            return self::ALL;
+        }
+        $map = self::allConfigured($rawOverride);
+
+        return $map[$id] ?? self::ALL;
+    }
+
+    /**
+     * Build a map of exporter IP => non-default record mode for multi-exporter queries.
+     * Exporters on the default ("all") mode are omitted so default queries stay unchanged.
+     *
+     * @param iterable<int|string,array{ip:string,device_id:int}> $entries
+     * @return array<string,string>
+     */
+    public static function modesByExporterIp(iterable $entries, ?string $rawOverride = null): array
+    {
+        $configured = self::allConfigured($rawOverride);
+        if ($configured === []) {
+            return [];
+        }
+        $out = [];
+        foreach ($entries as $entry) {
+            $devId = (int) ($entry['device_id'] ?? 0);
+            $ip = (string) ($entry['ip'] ?? '');
+            if ($devId <= 0 || $ip === '') {
+                continue;
+            }
+            $mode = $configured[$devId] ?? self::ALL;
+            if ($mode !== self::ALL) {
+                $out[$ip] = $mode;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Summarize the record modes present across a set of scoped exporters for fleet UI banners.
+     *
+     * @param iterable<int|string,string> $modes
+     * @return array{
+     *     mixed:bool,
+     *     hasNonDefault:bool,
+     *     singleNonDefault:?string,
+     *     counts:array{all:int,leaving:int,entering:int},
+     *     notice:?string,
+     *     label:?string,
+     *     tooltip:?string
+     * }
+     */
+    public static function summarizeModes(iterable $modes): array
+    {
+        $counts = [self::ALL => 0, self::LEAVING => 0, self::ENTERING => 0];
+        foreach ($modes as $m) {
+            $norm = self::normalize($m);
+            $counts[$norm]++;
+        }
+        $activeModes = array_keys(array_filter($counts, static fn (int $c): bool => $c > 0));
+        $mixed = count($activeModes) > 1;
+        $hasNonDefault = $counts[self::LEAVING] > 0 || $counts[self::ENTERING] > 0;
+        $singleNonDefault = (! $mixed && $hasNonDefault) ? $activeModes[0] : null;
+
+        $notice = null;
+        if ($mixed) {
+            $parts = [];
+            if ($counts[self::ALL] > 0) {
+                $parts[] = $counts[self::ALL].' all records';
+            }
+            if ($counts[self::LEAVING] > 0) {
+                $parts[] = $counts[self::LEAVING].' leaving only';
+            }
+            if ($counts[self::ENTERING] > 0) {
+                $parts[] = $counts[self::ENTERING].' entering only';
+            }
+            $notice = 'Exporters in this view use different record settings ('.implode(', ', $parts).').';
+        }
+
+        $label = $singleNonDefault !== null ? self::countingLabel($singleNonDefault) : null;
+        $tooltip = $singleNonDefault !== null
+            ? self::countingTooltip($singleNonDefault)
+            : ($mixed ? 'Some exporters count only leaving or entering records to avoid double counting. Broadcast, multicast, dropped traffic, and traffic to the switch itself may be missing on those exporters.' : null);
+
+        return [
+            'mixed' => $mixed,
+            'hasNonDefault' => $hasNonDefault,
+            'singleNonDefault' => $singleNonDefault,
+            'counts' => $counts,
+            'notice' => $notice,
+            'label' => $label,
+            'tooltip' => $tooltip,
+        ];
+    }
+
+    /**
+     * Resolve effective interface scopes and Out availability for a selected port or LAG
+     * under the device's configured record mode, using ONLY verified LagMembers.
+     *
+     * @return array{
+     *     mode:string,
+     *     isAggregate:bool,
+     *     lagMembers:list<array{port_id:int,ifIndex:int,ifName:string}>,
+     *     lagIncluded:bool,
+     *     parentLag:?array{port_id:int,ifIndex:int,ifName:string,lagLabel:string},
+     *     inInterfaces:string|array|null,
+     *     outInterfaces:string|array|null,
+     *     outAvailable:bool,
+     *     outUnavailableReason:?string
+     * }
+     */
+    public static function resolvePortScope(
+        object $device,
+        ?object $port,
+        ?string $recordMode = null,
+        bool $includeLagMembers = false
+    ): array {
+        $mode = $recordMode !== null ? self::normalize($recordMode) : self::forDevice($device);
+        if ($port === null) {
+            return [
+                'mode' => $mode,
+                'isAggregate' => false,
+                'lagMembers' => [],
+                'lagIncluded' => false,
+                'parentLag' => null,
+                'inInterfaces' => null,
+                'outInterfaces' => null,
+                'outAvailable' => true,
+                'outUnavailableReason' => null,
+            ];
+        }
+
+        $ifName = is_string($port->ifName ?? null) ? trim($port->ifName) : '';
+        $isAggregate = ($port->ifType ?? null) === 'ieee8023adLag';
+        if (($isAggregate || $mode === self::ENTERING) && ! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php')) {
+            require_once __DIR__.'/LagMembers.php';
+        }
+        $lagMembers = $isAggregate ? LagMembers::forPort($port) : [];
+        $lagIncluded = $includeLagMembers && count($lagMembers) > 0;
+        $parentLag = (! $isAggregate && $mode === self::ENTERING)
+            ? LagMembers::parentLagForPort($port)
+            : null;
+
+        if ($ifName === '') {
+            return [
+                'mode' => $mode,
+                'isAggregate' => $isAggregate,
+                'lagMembers' => $lagMembers,
+                'lagIncluded' => false,
+                'parentLag' => $parentLag,
+                'inInterfaces' => null,
+                'outInterfaces' => null,
+                'outAvailable' => true,
+                'outUnavailableReason' => null,
+            ];
+        }
+
+        $memberNames = array_values(array_filter(
+            array_column($lagMembers, 'ifName'),
+            static fn ($n): bool => is_string($n) && $n !== ''
+        ));
+        $allLagNames = $memberNames !== []
+            ? array_values(array_unique(array_merge([$ifName], $memberNames)))
+            : [$ifName];
+
+        $inInterfaces = $lagIncluded ? $allLagNames : $ifName;
+        $outInterfaces = $inInterfaces;
+        $outAvailable = true;
+        $outUnavailableReason = null;
+
+        if ($isAggregate && $mode === self::LEAVING) {
+            if ($memberNames !== []) {
+                // Leaving records name the physical port, so always include verified LAG members for Out.
+                $outInterfaces = $allLagNames;
+            } else {
+                $outAvailable = false;
+                $outUnavailableReason = 'Out is not available for this LAG in Leaving only mode because its member ports are unknown in LibreNMS (leaving records name physical member ports, not the LAG).';
+            }
+        } elseif (! $isAggregate && $mode === self::ENTERING && $parentLag !== null) {
+            $outAvailable = false;
+            $outUnavailableReason = sprintf(
+                'Out is not available for this port in Entering only mode because entering records for %s may name %s (%s) instead of this member port.',
+                $ifName,
+                $parentLag['lagLabel'],
+                $parentLag['ifName']
+            );
+        }
+
+        return [
+            'mode' => $mode,
+            'isAggregate' => $isAggregate,
+            'lagMembers' => $lagMembers,
+            'lagIncluded' => $lagIncluded,
+            'parentLag' => $parentLag,
+            'inInterfaces' => $inInterfaces,
+            'outInterfaces' => $outInterfaces,
+            'outAvailable' => $outAvailable,
+            'outUnavailableReason' => $outUnavailableReason,
+        ];
+    }
+}

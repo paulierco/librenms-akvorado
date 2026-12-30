@@ -97,6 +97,146 @@
                     </dd>
                 </dl>
             @endif
+
+            @php
+                $recMode = $recordMode ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::forDevice($device);
+                $recOptions = $recordModeOptions ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::options();
+                $canAdminMode = !empty($canEditRecordMode);
+                $dcCheck = $doubleCountingCheck ?? null;
+                $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
+            @endphp
+            <hr style="margin:18px 0">
+            <div id="akv-double-counting">
+                <h4 style="margin:0 0 8px;font-size:14px;font-weight:650">Traffic records to count &amp; double-counting check</h4>
+                @if(session('status'))
+                    <div class="alert alert-success" role="status" style="margin-bottom:10px">{{ session('status') }}</div>
+                @endif
+                @if(session('error'))
+                    <div class="alert alert-danger" role="alert" style="margin-bottom:10px">{{ session('error') }}</div>
+                @endif
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">
+                    Some switches send two sFlow records for switched traffic (one entering with a known input interface, and one leaving with an empty input interface).
+                    Choose which records are counted for this exporter instead of scaling or dividing traffic.
+                </p>
+                <div style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-bottom:12px">
+                    @if($canAdminMode)
+                        <form method="post" action="{{ route('akvorado.exporter-record-mode.store') }}" class="form-inline" style="display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center">
+                            @csrf
+                            <input type="hidden" name="device_id" value="{{ $device->device_id }}">
+                            <label for="akv-diag-record-mode" style="font-size:12px;margin:0">Current setting:</label>
+                            <select id="akv-diag-record-mode" name="record_mode" class="form-control input-sm">
+                                @foreach($recOptions as $val => $lbl)
+                                    <option value="{{ $val }}" @selected($recMode === $val)>{{ $lbl }}</option>
+                                @endforeach
+                            </select>
+                            <button type="submit" class="btn btn-default btn-sm">Save setting</button>
+                        </form>
+                        <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics', 'period' => $period, 'check_double_counting' => '1']) }}#akv-double-counting" class="btn btn-primary btn-sm" data-akv-run-double-check>
+                            <i class="fa fa-balance-scale" aria-hidden="true"></i> Check for double counting
+                        </a>
+                    @else
+                        <span style="font-size:12px"><strong>Current setting:</strong> {{ $recOptions[$recMode] ?? 'All records' }}</span>
+                        <span class="text-muted" style="font-size:11px">(Only plugin administrators can run the check or change this setting.)</span>
+                    @endif
+                </div>
+
+                @if(is_array($dcCheck))
+                    @if(empty($dcCheck['ok']))
+                        <div class="alert alert-danger" role="alert" style="margin-bottom:10px">
+                            <strong>{{ $dcCheck['headline'] ?? 'Check failed' }}:</strong> {{ $dcCheck['message'] ?? 'Akvorado query failed.' }}
+                        </div>
+                    @elseif(empty($dcCheck['historyAvailable']))
+                        <div class="alert alert-warning" role="status" style="margin-bottom:10px">
+                            <strong>{{ $dcCheck['headline'] ?? 'SNMP history unavailable' }}:</strong> {{ $dcCheck['message'] ?? 'Historical SNMP data is unavailable.' }}
+                        </div>
+                    @else
+                        @php
+                            $recSuggested = $dcCheck['recommendedMode'] ?? null;
+                            $alertCls = $recSuggested !== null ? 'alert-info' : 'alert-warning';
+                        @endphp
+                        <div class="alert {{ $alertCls }}" role="status" style="margin-bottom:10px">
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+                                <div>
+                                    <strong>{{ $dcCheck['headline'] ?? 'Check complete' }}</strong>
+                                    <div style="font-size:12px;margin-top:3px">{{ $dcCheck['reason'] ?? '' }}</div>
+                                </div>
+                                @if($canAdminMode && $recSuggested !== null && $recSuggested !== $recMode)
+                                    <form method="post" action="{{ route('akvorado.exporter-record-mode.store') }}" style="margin:0">
+                                        @csrf
+                                        <input type="hidden" name="device_id" value="{{ $device->device_id }}">
+                                        <input type="hidden" name="record_mode" value="{{ $recSuggested }}">
+                                        <button type="submit" class="btn btn-primary btn-sm" data-akv-use-recommended>
+                                            Use this setting ({{ $dcCheck['recommendedLabel'] ?? $recOptions[$recSuggested] ?? $recSuggested }})
+                                        </button>
+                                    </form>
+                                @elseif($recSuggested !== null && $recSuggested === $recMode)
+                                    <span class="label label-success">Already set to {{ $dcCheck['recommendedLabel'] ?? $recOptions[$recSuggested] ?? $recSuggested }}</span>
+                                @endif
+                            </div>
+                        </div>
+
+                        @if(!empty($dcCheck['unknownLagNote']))
+                            <div class="akv-caveat-bar" role="note">
+                                <strong>Unknown LAG membership:</strong> {{ $dcCheck['unknownLagNote'] }}
+                            </div>
+                        @endif
+
+                        @if(!empty($dcCheck['rows']))
+                            <div class="table-responsive">
+                                <table class="table table-striped table-condensed" style="font-size:12px;margin-bottom:6px">
+                                    <thead>
+                                        <tr>
+                                            <th>Port / LAG (last {{ (int) ($dcCheck['windowMinutes'] ?? 60) }}m)</th>
+                                            <th class="text-right">Outgoing SNMP (RRD)</th>
+                                            <th class="text-right">All records (L2)</th>
+                                            <th class="text-right">Leaving only (L2)</th>
+                                            <th class="text-right">Entering only (L2)</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach($dcCheck['rows'] as $dcRow)
+                                            <tr>
+                                                <td>
+                                                    <strong>{{ $dcRow['displayName'] }}</strong>
+                                                    @if(!empty($dcRow['ifAlias']))
+                                                        <small class="text-muted"> — {{ \Illuminate\Support\Str::limit($dcRow['ifAlias'], 40) }}</small>
+                                                    @endif
+                                                    @if(empty($dcRow['qualifies']))
+                                                        <span class="label label-default" style="margin-left:4px">&lt; 10 Mbps</span>
+                                                    @endif
+                                                </td>
+                                                <td class="text-right text-nowrap">{{ $fmt::bitrate((float) $dcRow['snmpBps']) }}</td>
+                                                <td class="text-right text-nowrap">
+                                                    {{ $fmt::bitrate((float) $dcRow['allBps']) }}
+                                                    @if($dcRow['allPct'] !== null)
+                                                        <small class="text-muted">({{ number_format((float) $dcRow['allPct'], 0) }}%)</small>
+                                                    @endif
+                                                </td>
+                                                <td class="text-right text-nowrap">
+                                                    {{ $fmt::bitrate((float) $dcRow['leavingBps']) }}
+                                                    @if($dcRow['leavingPct'] !== null)
+                                                        <small class="text-muted">({{ number_format((float) $dcRow['leavingPct'], 0) }}%)</small>
+                                                    @endif
+                                                </td>
+                                                <td class="text-right text-nowrap">
+                                                    {{ $fmt::bitrate((float) $dcRow['enteringBps']) }}
+                                                    @if($dcRow['enteringPct'] !== null)
+                                                        <small class="text-muted">({{ number_format((float) $dcRow['enteringPct'], 0) }}%)</small>
+                                                    @endif
+                                                </td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                            <p class="text-muted" style="font-size:11px;margin:0">
+                                Compared {{ count($dcCheck['rows']) }} busy port(s)/LAG(s) using 60-minute historical RRD outgoing SNMP and Akvorado L2 bitrate ({{ (int) ($dcCheck['queryCount'] ?? 3) }} queries · {{ $dcCheck['generatedAt'] ?? '' }}).
+                                A mode is recommended only when at least 3 ports/LAGs carry &ge; 10 Mbps and all of them fall within 90–110% of SNMP while All records does not.
+                            </p>
+                        @endif
+                    @endif
+                @endif
+            </div>
         @endif
     </div>
 </div>

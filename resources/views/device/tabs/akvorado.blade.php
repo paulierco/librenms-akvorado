@@ -705,7 +705,13 @@
             @elseif($anomalies !== null)
                 @include('akvorado-flow::device.tabs.anomalies', ['anomalies' => $anomalies])
             @elseif($diagnostics !== null)
-                @include('akvorado-flow::device.tabs.flow-diagnostics', ['period' => $data['period']])
+                @include('akvorado-flow::device.tabs.flow-diagnostics', [
+                    'period' => $data['period'],
+                    'recordMode' => $data['recordMode'] ?? 'all',
+                    'recordModeOptions' => $data['recordModeOptions'] ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::options(),
+                    'canEditRecordMode' => !empty($data['canEditRecordMode']),
+                    'doubleCountingCheck' => $data['doubleCountingCheck'] ?? null,
+                ])
             @else
                 @include('akvorado-flow::hooks.panel', [
                     'panel' => $data['panel'],

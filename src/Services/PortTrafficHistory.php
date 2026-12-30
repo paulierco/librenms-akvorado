@@ -13,6 +13,10 @@ use DateTimeZone;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
+if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
+    require_once __DIR__.'/RecordMode.php';
+}
+
 final class PortTrafficHistory
 {
     private const DIRECTIONS = ['in' => 'INOCTETS', 'out' => 'OUTOCTETS'];
@@ -26,22 +30,33 @@ final class PortTrafficHistory
     {
         [$start, $end] = self::window($minutes, $bounds);
         $ip = $this->resolver->resolve($device)['ip'] ?? null;
+        $recordMode = RecordMode::forDevice($device);
         $samples = $this->samples($device, $port, $ip, $start, $end);
 
         return self::chart($samples['snmp'], $samples['flows'], $start->getTimestamp(), $end->getTimestamp())
-            + ['start' => $start->getTimestamp(), 'end' => $end->getTimestamp(), 'exporterMapped' => $ip !== null];
+            + [
+                'start' => $start->getTimestamp(),
+                'end' => $end->getTimestamp(),
+                'exporterMapped' => $ip !== null,
+                'recordMode' => $recordMode,
+                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
+                'outUnavailableReason' => $samples['outUnavailableReason'] ?? null,
+            ];
     }
 
     public function forComparison(Device $device, Port $first, Port $second, int $minutes, ?array $bounds): array
     {
         [$start, $end] = self::window($minutes, $bounds);
         $ip = $this->resolver->resolve($device)['ip'] ?? null;
+        $recordMode = RecordMode::forDevice($device);
         $nameCounts = $ip === null ? [] : array_count_values($device->ports()
             ->where('deleted', 0)
             ->whereIn('ifName', [(string)$first->ifName, (string)$second->ifName])->pluck('ifName')
             ->filter(static fn ($name) => is_string($name))->all());
         $ports = [];
         $ambiguous = [];
+        $outUnavailableNotes = [];
         foreach ([$first, $second] as $port) {
             $name = (string)$port->ifName;
             $label = $name !== '' ? $name : ($port->ifDescr ?: 'Port '.$port->port_id);
@@ -52,14 +67,21 @@ final class PortTrafficHistory
             if ($duplicate) {
                 $ambiguous[] = $label;
             }
-            $ports[(int)$port->port_id] = ['label' => $label]
-                + $this->samples($device, $port, $duplicate ? null : $ip, $start, $end);
+            $sampleData = $this->samples($device, $port, $duplicate ? null : $ip, $start, $end);
+            if (! empty($sampleData['outUnavailableReason'])) {
+                $outUnavailableNotes[$label] = (string) $sampleData['outUnavailableReason'];
+            }
+            $ports[(int)$port->port_id] = ['label' => $label] + $sampleData;
         }
 
         return self::comparisonChart($ports, $start->getTimestamp(), $end->getTimestamp())
             + [
                 'start' => $start->getTimestamp(), 'end' => $end->getTimestamp(),
                 'exporterMapped' => $ip !== null, 'ambiguous' => $ambiguous, 'portLabels' => array_column($ports, 'label'),
+                'recordMode' => $recordMode,
+                'recordCountingLabel' => RecordMode::countingLabel($recordMode),
+                'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
+                'outUnavailableNotes' => $outUnavailableNotes,
             ];
     }
 
@@ -77,13 +99,27 @@ final class PortTrafficHistory
         $from = $start->getTimestamp();
         $to = $end->getTimestamp();
         $name = (string)$port->ifName;
+        $recordMode = RecordMode::forDevice($device);
+        $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
+        $outAvailable = $portScope['outAvailable'];
+        $outUnavailableReason = $portScope['outUnavailableReason'];
 
-        $key = 'akvorado-port-traffic-history-v2:'.hash('sha256', json_encode([
+        $keyData = [
             config('akvorado-flow.url'), $device->device_id, $port->port_id, $ip, $name, $from, $to,
-        ], JSON_THROW_ON_ERROR));
+        ];
+        if ($recordMode !== RecordMode::ALL) {
+            $keyData[] = 'rm:'.$recordMode;
+            if ($portScope['outInterfaces'] !== $portScope['inInterfaces']) {
+                $keyData[] = ['out' => $portScope['outInterfaces']];
+            }
+            if (! $outAvailable) {
+                $keyData[] = 'out_unavail';
+            }
+        }
+        $key = 'akvorado-port-traffic-history-v2:'.hash('sha256', json_encode($keyData, JSON_THROW_ON_ERROR));
         $cached = Cache::get($key);
         if (is_array($cached)) {
-            return $cached;
+            return $cached + ['outUnavailableReason' => $outUnavailableReason];
         }
 
         $snmp = $this->snmp($port, $from, $to);
@@ -92,14 +128,16 @@ final class PortTrafficHistory
         $flowFailed = false;
         if ($ip !== null && FlowQuery::validInterfaceName($name)) {
             $requests = [];
-            foreach (array_keys(self::DIRECTIONS) as $direction) {
-                $query = FlowQuery::line($ip, $name, 60, $end, 'l2bps', $direction, start: $start);
+            $queriedDirs = $outAvailable ? array_keys(self::DIRECTIONS) : ['in'];
+            foreach ($queriedDirs as $direction) {
+                $dirScope = $direction === 'out' ? $portScope['outInterfaces'] : $portScope['inInterfaces'];
+                $query = FlowQuery::line($ip, $dirScope, 60, $end, 'l2bps', $direction, start: $start, recordMode: $recordMode);
                 $query['points'] = $points;
                 $requests[$direction] = ['endpoint' => 'graph/line', 'payload' => $query];
             }
             try {
                 $responses = $this->client->postPool($requests);
-                foreach (array_keys(self::DIRECTIONS) as $direction) {
+                foreach ($queriedDirs as $direction) {
                     $res = $responses[$direction] ?? ['ok' => false];
                     if ($res['ok']) {
                         $flows[$direction] = self::flowBuckets($res['data'], $from, $to);
@@ -118,7 +156,7 @@ final class PortTrafficHistory
             }
         }
 
-        $result = ['snmp' => $snmp, 'flows' => $flows];
+        $result = ['snmp' => $snmp, 'flows' => $flows, 'outUnavailableReason' => $outUnavailableReason];
         $ttl = max(0, min(3600, (int) config('akvorado-flow.cache_seconds', 60)));
         if (! $flowFailed && $ttl > 0) {
             Cache::put($key, $result, $ttl);
