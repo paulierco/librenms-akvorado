@@ -194,9 +194,16 @@
             <div class="akv-ov-kpis">
                 <div class="akv-ov-kpi">
                     <div class="akv-ov-kpi-label">Observed traffic (avg L3)</div>
-                    <div class="akv-ov-kpi-val">{{ $fmt::bitrate((float) $overview['observedTrafficBps']) }}</div>
+                    @if(($overview['observedTrafficBps'] ?? null) === null)
+                        <div class="akv-ov-kpi-val" style="font-size:20px;margin-top:8px"><span class="akv-ov-warn">Unavailable</span></div>
+                    @else
+                        <div class="akv-ov-kpi-val">{{ $fmt::bitrate((float) $overview['observedTrafficBps']) }}</div>
+                    @endif
                     <div class="akv-ov-kpi-sub">
-                        @if($delta !== null)
+                        @if(!empty($overview['observedTrafficIncomplete']))
+                            @php $unavailExps = (int) ($overview['unavailableBitrateExporters'] ?? 0); @endphp
+                            <span class="akv-ov-warn">Incomplete total ({{ $unavailExps }} active exporter{{ $unavailExps === 1 ? '' : 's' }} unavailable)</span>
+                        @elseif($delta !== null)
                             <span class="{{ $deltaClass }}">{{ $delta >= 0 ? '+' : '' }}{{ number_format($delta, 1) }}% vs previous period</span>
                         @else
                             Scoped to {{ $overview['includedExporters'] }}@if($overview['totalMapped'] > $overview['includedExporters']) of {{ $overview['totalMapped'] }}@endif exporters
@@ -263,13 +270,27 @@
                         <p class="text-muted" style="font-size:12px">No traffic reported for <code>{{ $groupBy }}</code> in this window.</p>
                     @endforelse
                 @else
-                    @php $maxBps = max(1.0, (float) ($ovGroups[0]['bps'] ?? 1)); @endphp
+                    @if(!empty($overview['groupTotalsIncomplete']))
+                        @php $unavailGroupExps = (int) ($overview['unavailableBitrateExporters'] ?? 0); @endphp
+                        <div class="akv-caveat-bar" role="status" style="margin:0 0 10px">
+                            <strong>Incomplete totals:</strong> {{ $unavailGroupExps }} active exporter{{ $unavailGroupExps === 1 ? '' : 's' }} had unavailable mode bitrates (query failed or cut off by the dimensions limit) and {{ $unavailGroupExps === 1 ? 'was' : 'were' }} excluded from {{ $groupNounSingular }} sums.
+                        </div>
+                    @endif
+                    @php
+                        $maxBps = 1.0;
+                        foreach ($ovGroups as $gItem) {
+                            if (isset($gItem['bps']) && $gItem['bps'] !== null && (float) $gItem['bps'] > $maxBps) {
+                                $maxBps = (float) $gItem['bps'];
+                            }
+                        }
+                    @endphp
                     @forelse($ovGroups as $row)
                         @php
                             $drillParams = ['period' => $period];
                             if ($row['filterParam'] !== null && $row['filterValue'] !== null) {
                                 $drillParams[$row['filterParam']] = $row['filterValue'];
                             }
+                            $rowBps = array_key_exists('bps', $row) ? $row['bps'] : 0.0;
                         @endphp
                         <div class="akv-ov-row">
                             <span class="akv-ov-label">
@@ -279,8 +300,17 @@
                                     {{ $row['label'] }}
                                 @endif
                             </span>
-                            <div class="akv-ov-bar"><span style="width:{{ $row['bps'] > 0 ? max(1.5, min(100, 100 * ((float) $row['bps']) / $maxBps)) : 0 }}%"></span></div>
-                            <span class="akv-ov-val">{{ $fmt::bitrate((float) $row['bps']) }}</span>
+                            <div class="akv-ov-bar"><span style="width:{{ ($rowBps !== null && (float) $rowBps > 0) ? max(1.5, min(100, 100 * ((float) $rowBps) / $maxBps)) : 0 }}%"></span></div>
+                            <span class="akv-ov-val">
+                                @if($rowBps === null)
+                                    <span class="akv-ov-warn">Unavailable</span>
+                                @else
+                                    {{ $fmt::bitrate((float) $rowBps) }}
+                                    @if(!empty($row['incomplete']))
+                                        <div style="font-size:10px;font-weight:500" class="akv-ov-warn">incomplete</div>
+                                    @endif
+                                @endif
+                            </span>
                             @php
                                 $rowExpected = (int) ($row['expected'] ?? $row['mapped']);
                                 $rowUnknown = (int) ($row['unknown'] ?? 0);

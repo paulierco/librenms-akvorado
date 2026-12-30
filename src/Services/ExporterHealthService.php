@@ -103,6 +103,39 @@ final class ExporterHealthService
     }
 
     /**
+     * Detect whether an ExporterAddress graph/line response was cut off by Akvorado's
+     * dimensions limit (either an explicit "Other" bucket or reaching the limit count).
+     *
+     * @param array<string,mixed> $payload
+     */
+    public static function isExporterQueryTruncated(array $payload, int $limit): bool
+    {
+        if ($limit <= 0) {
+            return true;
+        }
+        $rows = $payload['rows'] ?? [];
+        if (! is_array($rows)) {
+            return false;
+        }
+        $seen = [];
+        foreach ($rows as $i => $row) {
+            if (! is_array($row) || ! isset($row[0]) || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $label = trim((string) $row[0]);
+            if (strcasecmp($label, 'Other') === 0) {
+                return true;
+            }
+            $canonical = ExporterResolver::canonicalIp($label);
+            if ($canonical !== null) {
+                $seen[$canonical] = true;
+            }
+        }
+
+        return count($seen) >= $limit;
+    }
+
+    /**
      * Classify a single exporter's health state, separating down/idle devices from
      * delayed, degraded, or silent malfunctioning exporters.
      *
@@ -112,7 +145,7 @@ final class ExporterHealthService
         bool $deviceUp,
         bool $collectorReachable,
         ?int $ageSeconds,
-        float $bitrateBps,
+        ?float $bitrateBps,
         ?float $unknownIngressPct,
         float $snmpBps,
         bool $knownToAkvorado,
@@ -255,11 +288,15 @@ final class ExporterHealthService
     /**
      * Detect significant Flow vs. SNMP bitrate disagreement (e.g. sampling ratio mismatch
      * or missing exporter interfaces) when traffic is above 1 Mbps.
+     * Never computes a ratio or flags disagreement when the mode bitrate is unavailable (null).
      *
      * @return array{disagreement:bool,ratio:?float,label:string}
      */
-    public static function computeFlowSnmpDisagreement(float $flowBps, float $snmpBps): array
+    public static function computeFlowSnmpDisagreement(?float $flowBps, float $snmpBps): array
     {
+        if ($flowBps === null) {
+            return ['disagreement' => false, 'ratio' => null, 'label' => 'Bitrate unavailable'];
+        }
         if ($snmpBps < 1_000_000.0 && $flowBps < 1_000_000.0) {
             return ['disagreement' => false, 'ratio' => null, 'label' => 'Low traffic'];
         }
@@ -310,7 +347,9 @@ final class ExporterHealthService
                     return $ageCmp;
                 }
             } elseif (($a['status'] ?? '') === 'healthy') {
-                $bpsCmp = ((float) ($b['bitrate_bps'] ?? 0.0) <=> (float) ($a['bitrate_bps'] ?? 0.0));
+                $ba = isset($a['bitrate_bps']) && is_numeric($a['bitrate_bps']) ? (float) $a['bitrate_bps'] : -1.0;
+                $bb = isset($b['bitrate_bps']) && is_numeric($b['bitrate_bps']) ? (float) $b['bitrate_bps'] : -1.0;
+                $bpsCmp = ($bb <=> $ba);
                 if ($bpsCmp !== 0) {
                     return $bpsCmp;
                 }
@@ -439,6 +478,10 @@ final class ExporterHealthService
         $bpsStats = [];
         $fpsStats = [];
         $unkStats = [];
+        $bpsOk = false;
+        $bpsTruncated = false;
+        $unkOk = false;
+        $unkTruncated = false;
 
         try {
             $probe = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): array {
@@ -480,10 +523,14 @@ final class ExporterHealthService
 
             $collectorLastTs = is_int($probe['flowLast'] ?? null) ? $probe['flowLast'] : null;
             $collectorLag = $collectorLastTs !== null ? max(0, $nowTs - $collectorLastTs) : null;
-            $collectorReachable = $probe['bps'] !== null || $collectorLastTs !== null;
-            $bpsStats = is_array($probe['bps'] ?? null) ? self::extractExporterSeriesStats($probe['bps'], $nowTs) : [];
+            $bpsOk = is_array($probe['bps'] ?? null);
+            $unkOk = is_array($probe['unknown_in'] ?? null);
+            $collectorReachable = $bpsOk || $collectorLastTs !== null;
+            $bpsStats = $bpsOk ? self::extractExporterSeriesStats($probe['bps'], $nowTs) : [];
             $fpsStats = is_array($probe['fps'] ?? null) ? self::extractExporterSeriesStats($probe['fps'], $nowTs) : [];
-            $unkStats = is_array($probe['unknown_in'] ?? null) ? self::extractExporterSeriesStats($probe['unknown_in'], $nowTs) : [];
+            $unkStats = $unkOk ? self::extractExporterSeriesStats($probe['unknown_in'], $nowTs) : [];
+            $bpsTruncated = $bpsOk && self::isExporterQueryTruncated($probe['bps'], $exporterLimit);
+            $unkTruncated = $unkOk && self::isExporterQueryTruncated($probe['unknown_in'], $exporterLimit);
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: exporter health probe failed', ['exception_type' => get_class($e)]);
             $collectorReachable = false;
@@ -529,6 +576,8 @@ final class ExporterHealthService
         // 4. Fetch entering-only exporter bitrates ONLY when at least one scoped device uses "entering"
         // (leaving-only reuses the existing `unknown_in` (InIfName = "") query with zero extra calls).
         $enteringStats = [];
+        $entOk = false;
+        $entTruncated = false;
         $needsEnteringProbe = false;
         foreach ($devices as $dCheck) {
             if (RecordMode::forDevice($dCheck) === RecordMode::ENTERING) {
@@ -539,14 +588,16 @@ final class ExporterHealthService
         if ($needsEnteringProbe && $collectorReachable) {
             $enteringKey = 'akvorado-flow-v0370-health-entering:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
             try {
-                $enteringPayload = Cache::remember($enteringKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): ?array {
+                $enteringPayload = Cache::remember($enteringKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): array {
                     return $this->client->post('graph/line', [
                         'start' => $startIso, 'end' => $endIso,
                         'filter' => 'InIfName != ""', 'dimensions' => ['ExporterAddress'],
                         'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                     ]);
                 });
-                $enteringStats = is_array($enteringPayload) ? self::extractExporterSeriesStats($enteringPayload, $nowTs) : [];
+                $entOk = is_array($enteringPayload);
+                $enteringStats = $entOk ? self::extractExporterSeriesStats($enteringPayload, $nowTs) : [];
+                $entTruncated = $entOk && self::isExporterQueryTruncated($enteringPayload, $exporterLimit);
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: exporter health entering-mode probe failed', ['exception_type' => get_class($e)]);
             }
@@ -586,17 +637,25 @@ final class ExporterHealthService
             $entInfo = $enteringStats[$canonical] ?? null;
 
             $ageSeconds = $bpsInfo['age_seconds'] ?? ($fpsInfo['age_seconds'] ?? null);
-            $allBitrateBps = (float) ($bpsInfo['avg'] ?? 0.0);
-            $leavingBitrateBps = (float) ($unkInfo['avg'] ?? 0.0);
-            $enteringBitrateBps = (float) ($entInfo['avg'] ?? 0.0);
+            $allBitrateBps = $bpsInfo !== null
+                ? (float) $bpsInfo['avg']
+                : (($bpsOk && ! $bpsTruncated) ? 0.0 : null);
+            $leavingBitrateBps = $unkInfo !== null
+                ? (float) $unkInfo['avg']
+                : (($unkOk && ! $unkTruncated) ? 0.0 : null);
+            $enteringBitrateBps = $entInfo !== null
+                ? (float) $entInfo['avg']
+                : (($entOk && ! $entTruncated) ? 0.0 : null);
+
             $bitrateBps = match ($recordMode) {
                 RecordMode::LEAVING => $leavingBitrateBps,
                 RecordMode::ENTERING => $enteringBitrateBps,
                 default => $allBitrateBps,
             };
+            $bitrateUnavailable = $bitrateBps === null;
             $flowRateFps = (float) ($fpsInfo['avg'] ?? 0.0);
-            $unknownPct = ($allBitrateBps > 0.0 && $unkInfo !== null)
-                ? min(100.0, round(100.0 * $leavingBitrateBps / $allBitrateBps, 1))
+            $unknownPct = ($allBitrateBps !== null && $allBitrateBps > 0.0 && $unkInfo !== null)
+                ? min(100.0, round(100.0 * (float) $unkInfo['avg'] / $allBitrateBps, 1))
                 : null;
 
             $snmpBps = $snmpRatesByDevice[(int) $device->device_id] ?? 0.0;
@@ -645,6 +704,7 @@ final class ExporterHealthService
                 'age_seconds' => $ageSeconds,
                 'age_label' => self::formatAge($ageSeconds),
                 'bitrate_bps' => $bitrateBps,
+                'bitrate_unavailable' => $bitrateUnavailable,
                 'flow_rate_fps' => $flowRateFps,
                 'unknown_ingress_pct' => $unknownPct,
                 'snmp_bps' => $snmpBps,
@@ -665,11 +725,15 @@ final class ExporterHealthService
 
         $unknownMappingCount = 0;
         $disagreementCount = 0;
+        $unavailableBitrateCount = 0;
         $freshestAge = null;
         $scopedModes = [];
         foreach ($rows as $r) {
             if (($r['status'] ?? '') !== 'not_configured') {
                 $scopedModes[] = (string) ($r['record_mode'] ?? RecordMode::ALL);
+            }
+            if (! empty($r['bitrate_unavailable']) && ! in_array($r['status'], ['device_down', 'not_configured'], true)) {
+                $unavailableBitrateCount++;
             }
             if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn && ($r['record_mode'] ?? RecordMode::ALL) !== RecordMode::LEAVING) {
                 $unknownMappingCount++;
@@ -686,7 +750,7 @@ final class ExporterHealthService
         }
         $recordModesSummary = RecordMode::summarizeModes($scopedModes);
 
-        $exportersTruncated = count($bpsStats) >= $exporterLimit;
+        $exportersTruncated = $bpsTruncated;
         $coverage = [
             'expectedExporters' => $expectedCount,
             'activeExporters' => $counts['healthy'] + $counts['delayed'],
@@ -696,6 +760,8 @@ final class ExporterHealthService
             'knownAvailable' => $knownAvailable,
             'unknownMappingCount' => $unknownMappingCount,
             'disagreementCount' => $disagreementCount,
+            'unavailableBitrateCount' => $unavailableBitrateCount,
+            'modeBitratesIncomplete' => $unavailableBitrateCount > 0,
             'lastSuccessfulCollectionAge' => $freshestAge,
             'lastSuccessfulCollectionLabel' => self::formatAge($freshestAge),
             'exporterQueryLimit' => $exporterLimit,

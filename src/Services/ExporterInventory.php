@@ -50,7 +50,7 @@ final class ExporterInventory
     /**
      * Exporter addresses and recent average L3 bitrates observed in flow data. One cached
      * probe, not a per-device query; the window is bounded.
-     * @return array{ok:bool,addresses:array<string,bool>,rates:array<string,float>,minutes:int,message:string}
+     * @return array{ok:bool,addresses:array<string,bool>,rates:array<string,float>,truncated:bool,minutes:int,message:string}
      */
     public function observedAddresses(): array
     {
@@ -73,13 +73,49 @@ final class ExporterInventory
                     return [
                         'addresses' => self::normalizeAddressRows($response),
                         'rates' => self::normalizeAddressRates($response),
+                        'truncated' => self::isQueryTruncated($response, $limit),
                     ];
                 });
-            return ['ok' => true, 'addresses' => $parsed['addresses'], 'rates' => $parsed['rates'], 'minutes' => $minutes, 'message' => ''];
+            $truncated = array_key_exists('truncated', $parsed)
+                ? (bool) $parsed['truncated']
+                : count($parsed['rates'] ?? []) >= $limit;
+            return ['ok' => true, 'addresses' => $parsed['addresses'], 'rates' => $parsed['rates'], 'truncated' => $truncated, 'minutes' => $minutes, 'message' => ''];
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: exporter address probe unavailable', ['exception_type' => get_class($e)]);
-            return ['ok' => false, 'addresses' => [], 'rates' => [], 'minutes' => $minutes, 'message' => 'Recent flow activity could not be measured; current export status is unknown.'];
+            return ['ok' => false, 'addresses' => [], 'rates' => [], 'truncated' => false, 'minutes' => $minutes, 'message' => 'Recent flow activity could not be measured; current export status is unknown.'];
         }
+    }
+
+    /**
+     * Detect whether an ExporterAddress graph/line response was cut off by the dimensions limit.
+     *
+     * @param array<string,mixed> $response
+     */
+    public static function isQueryTruncated(array $response, int $limit): bool
+    {
+        if ($limit <= 0) {
+            return true;
+        }
+        $rows = $response['rows'] ?? [];
+        if (! is_array($rows)) {
+            return false;
+        }
+        $seen = [];
+        foreach ($rows as $i => $row) {
+            if (! is_array($row) || ! isset($row[0]) || (int) ($response['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $entry = trim((string) $row[0]);
+            if (strcasecmp($entry, 'Other') === 0) {
+                return true;
+            }
+            $canonical = self::canonicalIp($entry);
+            if ($canonical !== null) {
+                $seen[$canonical] = true;
+            }
+        }
+
+        return count($seen) >= $limit;
     }
 
     /**
@@ -180,8 +216,11 @@ final class ExporterInventory
      * queried ONLY for non-default modes actually configured on exporters. Returns [] with
      * zero Akvorado queries when all exporters use the default "All records" setting.
      *
+     * Every requested non-default mode gets an explicit `{ok, rates, truncated}` entry so
+     * callers can distinguish a failed/truncated query (Unavailable) from a complete 0.
+     *
      * @param list<string> $modes
-     * @return array<string,array<string,float>> Map of mode => [canonicalIp => bps]
+     * @return array<string,array{ok:bool,rates:array<string,float>,truncated:bool}>
      */
     public function ratesByRecordMode(array $modes): array
     {
@@ -208,7 +247,7 @@ final class ExporterInventory
             $cacheKey = 'akvorado-flow-v0370-mode-rates-'.$mode.'-'.$minutes.'-'.$limit.':'.$urlHash;
             $filter = $mode === RecordMode::LEAVING ? 'InIfName = ""' : 'InIfName != ""';
             try {
-                $result[$mode] = Cache::remember($cacheKey, $ttl, function () use ($minutes, $limit, $filter): array {
+                $cached = Cache::remember($cacheKey, $ttl, function () use ($minutes, $limit, $filter): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
                     $response = $this->client->post('graph/line', [
                         'dimensions' => ['ExporterAddress'],
@@ -218,13 +257,32 @@ final class ExporterInventory
                         'limit' => $limit, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
                     ]);
 
-                    return self::normalizeAddressRates($response);
+                    return [
+                        'rates' => self::normalizeAddressRates($response),
+                        'truncated' => self::isQueryTruncated($response, $limit),
+                    ];
                 });
+                if (is_array($cached) && array_key_exists('rates', $cached) && is_array($cached['rates'])) {
+                    $result[$mode] = [
+                        'ok' => true,
+                        'rates' => $cached['rates'],
+                        'truncated' => (bool) ($cached['truncated'] ?? (count($cached['rates']) >= $limit)),
+                    ];
+                } elseif (is_array($cached)) {
+                    $result[$mode] = [
+                        'ok' => true,
+                        'rates' => $cached,
+                        'truncated' => count($cached) >= $limit,
+                    ];
+                } else {
+                    $result[$mode] = ['ok' => false, 'rates' => [], 'truncated' => false];
+                }
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: exporter mode-rate probe unavailable', [
                     'mode' => $mode,
                     'exception_type' => get_class($e),
                 ]);
+                $result[$mode] = ['ok' => false, 'rates' => [], 'truncated' => false];
             }
         }
 
@@ -233,10 +291,12 @@ final class ExporterInventory
 
     /**
      * Device status: mapping, widget membership and observed activity.
-     * Never merges the three into a single claim.
+     * Never merges the three into a single claim, and never falls back to another
+     * record mode's bitrate when the configured mode's query failed or was truncated.
      * @param array{ok:bool,addresses:array<string,bool>,names:array<string,bool>,message:string} $inventory
-     * @param array{ok:bool,addresses:array<string,bool>,rates?:array<string,float>,minutes:int,message:string} $observed
-     * @param array<string,array<string,float>> $modeRates Optional per-mode bitrate maps from ratesByRecordMode()
+     * @param array{ok:bool,addresses:array<string,bool>,rates?:array<string,float>,truncated?:bool,minutes:int,message:string} $observed
+     * @param array<string,array<string,mixed>> $modeRates Optional per-mode bitrate info from ratesByRecordMode()
+     * @return array<string,mixed>
      */
     public function status(object $device, array $inventory, array $observed, array $modeRates = []): array
     {
@@ -248,6 +308,8 @@ final class ExporterInventory
                 'ip' => null,
                 'mapping' => null,
                 'activity' => 'unknown',
+                'rateBps' => null,
+                'rateUnavailable' => false,
                 'mapInvalid' => $this->resolver->hasInvalidMap(),
                 'recordMode' => $recordMode,
                 'recordModeLabel' => RecordMode::label($recordMode),
@@ -258,17 +320,52 @@ final class ExporterInventory
         $knownName = isset($inventory['names'][(string) ($device->sysName ?? '')]) || isset($inventory['names'][self::baseName((string) ($device->hostname ?? ''))]);
         $status = ! $inventory['ok'] ? 'unknown' : (($listed || $knownName) ? 'known' : 'not_listed');
         $activity = ! $observed['ok'] ? 'unknown' : (isset($observed['addresses'][$canonical]) ? 'observed' : 'not_observed');
-        if ($recordMode !== RecordMode::ALL && isset($modeRates[$recordMode])) {
-            $rateBps = isset($modeRates[$recordMode][$canonical])
-                ? (float) $modeRates[$recordMode][$canonical]
-                : ($activity === 'observed' ? 0.0 : null);
+        $expectedExporter = ! empty($resolved['confirmed']) || $status === 'known' || $activity === 'observed' || $activity === 'unknown';
+
+        $rateBps = null;
+        $rateUnavailable = false;
+        if ($recordMode !== RecordMode::ALL) {
+            $modeEntry = $modeRates[$recordMode] ?? null;
+            if (is_array($modeEntry) && array_key_exists('ok', $modeEntry)) {
+                $modeOk = ! empty($modeEntry['ok']);
+                $modeMap = is_array($modeEntry['rates'] ?? null) ? $modeEntry['rates'] : [];
+                $modeTruncated = ! empty($modeEntry['truncated']);
+            } elseif (is_array($modeEntry)) {
+                $modeOk = true;
+                $modeMap = $modeEntry;
+                $modeTruncated = false;
+            } else {
+                $modeOk = false;
+                $modeMap = [];
+                $modeTruncated = false;
+            }
+
+            if ($modeOk && isset($modeMap[$canonical]) && is_numeric($modeMap[$canonical])) {
+                $rateBps = (float) $modeMap[$canonical];
+            } elseif (! $modeOk || $modeTruncated) {
+                $rateBps = null;
+                $rateUnavailable = $expectedExporter;
+            } else {
+                // Successful, complete mode query without this exporter.
+                $rateBps = $activity === 'observed' ? 0.0 : null;
+            }
         } else {
-            $rateBps = ($observed['ok'] && isset($observed['rates'][$canonical])) ? (float) $observed['rates'][$canonical] : null;
+            $obsTruncated = ! empty($observed['truncated']);
+            if ($observed['ok'] && isset($observed['rates'][$canonical])) {
+                $rateBps = (float) $observed['rates'][$canonical];
+            } elseif (! $observed['ok'] || $obsTruncated) {
+                $rateBps = null;
+                $rateUnavailable = $expectedExporter;
+            } else {
+                $rateBps = $activity === 'observed' ? 0.0 : null;
+            }
         }
+
         return [
             'status' => $status, 'ip' => $resolved['ip'], 'mapping' => $resolved['method'],
             'confirmed' => $resolved['confirmed'] ?? false,
-            'activity' => $activity, 'rateBps' => $rateBps, 'probeMinutes' => $observed['minutes'] ?? null,
+            'activity' => $activity, 'rateBps' => $rateBps, 'rateUnavailable' => $rateUnavailable,
+            'probeMinutes' => $observed['minutes'] ?? null,
             'recordMode' => $recordMode, 'recordModeLabel' => RecordMode::label($recordMode),
         ];
     }

@@ -87,7 +87,11 @@ paths:
           in: query
           schema: { type: number, minimum: 1, maximum: 100, default: 20 }
       responses:
-        '200': { description: Exporter health summary and per-exporter status rows }
+        '200':
+          description: >
+            Exporter health summary and per-exporter status rows. `bitrate_bps` is
+            `null` (with `bitrate_unavailable: true`) when the query for the exporter's
+            configured record mode failed or was cut off by the dimensions limit.
   /api/v1/akvorado/traffic:
     get:
       operationId: get_device_traffic

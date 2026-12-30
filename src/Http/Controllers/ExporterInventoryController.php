@@ -127,6 +127,12 @@ final class ExporterInventoryController
             static fn (array $r): string => (string) ($r['exporter']['recordMode'] ?? RecordMode::ALL),
             $modeSummarySource
         ));
+        $unavailableBitrateCount = 0;
+        foreach ($modeSummarySource as $r) {
+            if (! empty($r['exporter']['rateUnavailable'])) {
+                $unavailableBitrateCount++;
+            }
+        }
 
         return view('akvorado-flow::inventory.index', [
             'rows' => $rows,
@@ -153,6 +159,7 @@ final class ExporterInventoryController
             'observedNotice' => $observed['message'],
             'observedMinutes' => $observed['minutes'],
             'recordModesSummary' => $recordModesSummary,
+            'unavailableBitrateCount' => $unavailableBitrateCount,
         ]);
     }
 }

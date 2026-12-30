@@ -108,11 +108,11 @@
             <hr style="margin:18px 0">
             <div id="akv-double-counting">
                 <h4 style="margin:0 0 8px;font-size:14px;font-weight:650">Traffic records to count &amp; double-counting check</h4>
-                @if(session('status'))
-                    <div class="alert alert-success" role="status" style="margin-bottom:10px">{{ session('status') }}</div>
+                @if(session('akv_settings_saved'))
+                    <div class="alert alert-success" role="status" style="margin-bottom:10px">{{ session('akv_settings_saved') }}</div>
                 @endif
-                @if(session('error'))
-                    <div class="alert alert-danger" role="alert" style="margin-bottom:10px">{{ session('error') }}</div>
+                @if(session('akv_settings_error'))
+                    <div class="alert alert-danger" role="alert" style="margin-bottom:10px">{{ session('akv_settings_error') }}</div>
                 @endif
                 <p class="text-muted" style="font-size:12px;margin-bottom:10px">
                     Some switches send two sFlow records for switched traffic (one entering with a known input interface, and one leaving with an empty input interface).
@@ -181,7 +181,8 @@
                             </div>
                         @endif
 
-                        @if(!empty($dcCheck['rows']))
+                        @if(!empty($dcCheck['rows']) || is_array($dcCheck['wholeSwitch'] ?? null))
+                            @php $dcWhole = is_array($dcCheck['wholeSwitch'] ?? null) ? $dcCheck['wholeSwitch'] : null; @endphp
                             <div class="table-responsive">
                                 <table class="table table-striped table-condensed" style="font-size:12px;margin-bottom:6px">
                                     <thead>
@@ -194,12 +195,48 @@
                                         </tr>
                                     </thead>
                                     <tbody>
+                                        @if($dcWhole !== null)
+                                            <tr class="info">
+                                                <td>
+                                                    <strong>Whole switch</strong>
+                                                    <small class="text-muted">({{ (int) ($dcWhole['portsWithHistory'] ?? 0) }}/{{ (int) ($dcWhole['physicalPortCount'] ?? 0) }} physical ports, excl. LAGs)</small>
+                                                    @if(empty($dcWhole['complete']))
+                                                        <span class="label label-warning" style="margin-left:4px" @if(!empty($dcWhole['incompleteReason'])) data-akv-tip="{{ $dcWhole['incompleteReason'] }}" aria-description="{{ $dcWhole['incompleteReason'] }}" @endif>Incomplete</span>
+                                                    @endif
+                                                </td>
+                                                <td class="text-right text-nowrap">
+                                                    <strong>{{ $fmt::bitrate((float) ($dcWhole['snmpBps'] ?? 0)) }}</strong>
+                                                    @if(empty($dcWhole['complete']))<small class="text-muted">(partial)</small>@endif
+                                                </td>
+                                                <td class="text-right text-nowrap">
+                                                    <strong>{{ $fmt::bitrate((float) ($dcWhole['allBps'] ?? 0)) }}</strong>
+                                                    @if($dcWhole['allPct'] !== null)
+                                                        <small class="text-muted">({{ number_format((float) $dcWhole['allPct'], 0) }}%)</small>
+                                                    @endif
+                                                </td>
+                                                <td class="text-right text-nowrap">
+                                                    <strong>{{ $fmt::bitrate((float) ($dcWhole['leavingBps'] ?? 0)) }}</strong>
+                                                    @if($dcWhole['leavingPct'] !== null)
+                                                        <small class="text-muted">({{ number_format((float) $dcWhole['leavingPct'], 0) }}%)</small>
+                                                    @endif
+                                                </td>
+                                                <td class="text-right text-nowrap">
+                                                    <strong>{{ $fmt::bitrate((float) ($dcWhole['enteringBps'] ?? 0)) }}</strong>
+                                                    @if($dcWhole['enteringPct'] !== null)
+                                                        <small class="text-muted">({{ number_format((float) $dcWhole['enteringPct'], 0) }}%)</small>
+                                                    @endif
+                                                </td>
+                                            </tr>
+                                        @endif
                                         @foreach($dcCheck['rows'] as $dcRow)
                                             <tr>
                                                 <td>
                                                     <strong>{{ $dcRow['displayName'] }}</strong>
                                                     @if(!empty($dcRow['ifAlias']))
                                                         <small class="text-muted"> — {{ \Illuminate\Support\Str::limit($dcRow['ifAlias'], 40) }}</small>
+                                                    @endif
+                                                    @if(!empty($dcRow['mayBelongToLag']))
+                                                        <span class="label label-warning" style="margin-left:4px" data-akv-tip="Entering records are below 10% of outgoing SNMP while LAG membership is unknown; its All records figure proves nothing." aria-description="Entering records are below 10% of outgoing SNMP while LAG membership is unknown; its All records figure proves nothing.">may belong to a LAG</span>
                                                     @endif
                                                     @if(empty($dcRow['qualifies']))
                                                         <span class="label label-default" style="margin-left:4px">&lt; 10 Mbps</span>
@@ -230,8 +267,8 @@
                                 </table>
                             </div>
                             <p class="text-muted" style="font-size:11px;margin:0">
-                                Compared {{ count($dcCheck['rows']) }} busy port(s)/LAG(s) using 60-minute historical RRD outgoing SNMP and Akvorado L2 bitrate ({{ (int) ($dcCheck['queryCount'] ?? 3) }} queries · {{ $dcCheck['generatedAt'] ?? '' }}).
-                                A mode is recommended only when at least 3 ports/LAGs carry &ge; 10 Mbps and all of them fall within 90–110% of SNMP while All records does not.
+                                Compared the whole switch and {{ count($dcCheck['rows']) }} busy port(s)/LAG(s) using 60-minute historical RRD outgoing SNMP and Akvorado L2 bitrate ({{ (int) ($dcCheck['queryCount'] ?? 6) }} queries{{ !empty($dcCheck['generatedAt']) ? ' · '.$dcCheck['generatedAt'] : '' }}).
+                                A mode is recommended only when the complete whole-switch All records total exceeds 110% of SNMP and both the whole switch and at least 3 ports/LAGs (&ge; 10 Mbps) fall within 90–110% in that mode.
                             </p>
                         @endif
                     @endif

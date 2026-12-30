@@ -1364,6 +1364,16 @@ namespace {
             return new Response(200, ['dimensions' => ['OutIfName', 'InIfName'], 'dimensions-limit' => 50]);
         }
         $f = (string) ($p['filter'] ?? '');
+        $dims = $p['dimensions'] ?? [];
+        if ($dims === [] && str_contains($f, 'OutIfName != ""')) {
+            // Whole switch physical SNMP = 200 + 100 + 80 + 70 = 450M
+            $v = str_contains($f, 'InIfName = ""') ? 449e6 : (str_contains($f, 'InIfName != ""') ? 372e6 : 823e6);
+            return new Response(200, [
+                't' => [$t0, $t0 + 600, $t0 + 1200, $t0 + 1800, $t0 + 2400],
+                'rows' => [['total']], 'points' => [[$v, $v, $v, $v, $v]],
+                'average' => [$v], 'axis' => [1],
+            ]);
+        }
         $rows = [];
         $avgs = [];
         if (str_contains($f, 'InIfName = ""')) {
@@ -1391,7 +1401,7 @@ namespace {
     $dcOmni = (new DoubleCountingCheckService($client, $resolver))->checkDevice($dev10);
     $check(! empty($dcOmni['ok']) && ($dcOmni['recommendedMode'] ?? null) === RecordMode::LEAVING,
         'Double-counting check recommends Leaving only on OmniSwitch Port A / Port B / LAG measured example');
-    $check(count(Http::$calls) <= 5, 'Double-counting check uses a small bounded number of Akvorado queries');
+    $check(count(Http::$calls) <= 7, 'Double-counting check uses a small bounded number of Akvorado queries');
     $check(RecordMode::forDevice($dev10) === RecordMode::ALL, 'Double-counting check NEVER changes the setting automatically');
     $l2Used = array_reduce(
         array_filter(Http::$calls, static fn (array $c): bool => str_ends_with($c['url'], '/graph/line')),
@@ -1461,7 +1471,12 @@ namespace {
         ['ifName' => '1/1/1', 'snmpBps' => 100e6, 'allBps' => 198e6, 'leavingBps' => 99e6, 'enteringBps' => 99e6],
         ['ifName' => '1/1/2', 'snmpBps' => 50e6,  'allBps' => 100e6, 'leavingBps' => 50e6, 'enteringBps' => 50e6],
         ['ifName' => '1/1/3', 'snmpBps' => 20e6,  'allBps' => 40e6,  'leavingBps' => 20e6, 'enteringBps' => 20e6],
-    ], false);
+    ], false, [
+        'complete' => true, 'snmpBps' => 170e6,
+        'allBps' => 338e6, 'allPct' => 198.8,
+        'leavingBps' => 169e6, 'leavingPct' => 99.4,
+        'enteringBps' => 169e6, 'enteringPct' => 99.4,
+    ]);
     $check(
         $evalBothFit['recommendedMode'] === RecordMode::LEAVING && str_contains(strtolower($evalBothFit['reason']), 'both'),
         'When both modes match 90-110%, recommends Leaving only and says both fit'
@@ -1471,7 +1486,12 @@ namespace {
         ['ifName' => '1/1/1', 'snmpBps' => 100e6, 'allBps' => 190e6, 'leavingBps' => 98e6, 'enteringBps' => 92e6],
         ['ifName' => '1/1/2', 'snmpBps' => 100e6, 'allBps' => 190e6, 'leavingBps' => 70e6, 'enteringBps' => 120e6], // neither fits
         ['ifName' => '1/1/3', 'snmpBps' => 100e6, 'allBps' => 190e6, 'leavingBps' => 100e6, 'enteringBps' => 90e6],
-    ], false);
+    ], false, [
+        'complete' => true, 'snmpBps' => 300e6,
+        'allBps' => 570e6, 'allPct' => 190.0,
+        'leavingBps' => 268e6, 'leavingPct' => 89.3,
+        'enteringBps' => 302e6, 'enteringPct' => 100.7,
+    ]);
     $check($evalMixed['recommendedMode'] === null && str_contains(strtolower($evalMixed['headline']), 'no clear recommendation'),
         'Mixed port ratios yield No clear recommendation');
 
@@ -1479,7 +1499,12 @@ namespace {
         ['ifName' => '1/1/1', 'snmpBps' => 100e6, 'allBps' => 99e6,  'leavingBps' => 99e6,  'enteringBps' => 0.0],
         ['ifName' => '1/1/2', 'snmpBps' => 80e6,  'allBps' => 81e6,  'leavingBps' => 81e6,  'enteringBps' => 0.0],
         ['ifName' => '1/1/3', 'snmpBps' => 60e6,  'allBps' => 59e6,  'leavingBps' => 59e6,  'enteringBps' => 0.0],
-    ], false);
+    ], false, [
+        'complete' => true, 'snmpBps' => 240e6,
+        'allBps' => 239e6, 'allPct' => 99.6,
+        'leavingBps' => 239e6, 'leavingPct' => 99.6,
+        'enteringBps' => 0.0, 'enteringPct' => 0.0,
+    ]);
     $check(
         $evalAllAlreadyGood['recommendedMode'] === null && str_contains(strtolower($evalAllAlreadyGood['headline']), 'no clear recommendation'),
         'When All records is already within 90-110% of SNMP, recommends no change'
