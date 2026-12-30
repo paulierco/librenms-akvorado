@@ -24,6 +24,7 @@
     $refEnd = $anomalies['referenceEnd'] ?? null;
     $refInput = is_int($refEnd) ? gmdate('Y-m-d\TH:i', $refEnd) : '';
     $switchPortMap = is_array($data['switchPortMap'] ?? null) ? $data['switchPortMap'] : [];
+    $lagMembership = is_array($data['lagMembership'] ?? null) ? $data['lagMembership'] : [];
     $showSwitchPorts = empty($anomalies['ifName']);
     $obsStartTs = isset($anomalies['obsStartTs']) && is_int($anomalies['obsStartTs']) ? $anomalies['obsStartTs'] : null;
     $obsEndTs = isset($anomalies['endTs']) && is_int($anomalies['endTs']) ? $anomalies['endTs'] : null;
@@ -307,14 +308,7 @@
                                         }
                                         $pIfs = is_array($p['interfaces'] ?? null) ? $p['interfaces'] : [];
                                         $pPrimary = $pIfs[0] ?? null;
-                                        $pExtra = array_slice($pIfs, 1);
-                                        $pInAll = [];
-                                        $pOutAll = [];
-                                        foreach ($pIfs as $alt) {
-                                            if (!empty($alt['in'])) { $pInAll[] = (string) $alt['in']; }
-                                            if (!empty($alt['out'])) { $pOutAll[] = (string) $alt['out']; }
-                                        }
-                                        $pMoreTip = $fmt::formatDirectionPortsTooltip($pInAll, $pOutAll);
+                                        $pPairPorts = $fmt::resolvePairSwitchPorts('src', 'dst', ['byPair' => ["src\0dst" => $pIfs]], null, null, $lagMembership);
                                     @endphp
                                     <tr>
                                         <td>
@@ -353,51 +347,13 @@
                                         </td>
                                         @if($showSwitchPorts)
                                             <td>
-                                                @if($pPrimary !== null)
-                                                    @php
-                                                        $inName = $pPrimary['in'] ?? null;
-                                                        $outName = $pPrimary['out'] ?? null;
-                                                        $inMeta = $inName !== null ? ($switchPortMap[$inName] ?? null) : null;
-                                                        $outMeta = $outName !== null ? ($switchPortMap[$outName] ?? null) : null;
-                                                        $pInTip = $inName !== null ? ('In: '.$inName.($inMeta !== null && $inMeta['ifAlias'] !== '' ? ' — '.$inMeta['ifAlias'] : '')) : '';
-                                                        $pOutTip = $outName !== null ? ('Out: '.$outName.($outMeta !== null && $outMeta['ifAlias'] !== '' ? ' — '.$outMeta['ifAlias'] : '')) : '';
-                                                        $pBothTip = ($inName !== null && $outName !== null && $inName === $outName) ? ("In: {$inName}\nOut: {$outName}".($inMeta !== null && $inMeta['ifAlias'] !== '' ? "\n".$inMeta['ifAlias'] : '')) : '';
-                                                    @endphp
-                                                    <span class="akv-port-cell">
-                                                        @if($inName !== null && $outName !== null && $inName === $outName)
-                                                            @if($inMeta !== null)
-                                                                <a class="akv-port-badge" href="{{ $anomDrillUrl($pFilter + ['port' => $inMeta['port_id']]) }}" data-akv-tip="{{ $pBothTip }}" aria-description="{{ str_replace("\n", '; ', $pBothTip) }}">{{ $inName }}</a>
-                                                            @else
-                                                                <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $pBothTip }}" aria-description="{{ str_replace("\n", '; ', $pBothTip) }}">{{ $inName }}</span>
-                                                            @endif
-                                                        @else
-                                                            @if($inName !== null)
-                                                                @if($outName === null)<span class="akv-port-dir">in:</span>@endif
-                                                                @if($inMeta !== null)
-                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($pFilter + ['port' => $inMeta['port_id']]) }}" data-akv-tip="{{ $pInTip }}" aria-description="{{ $pInTip }}">{{ $inName }}</a>
-                                                                @else
-                                                                    <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $pInTip }}" aria-description="{{ $pInTip }}">{{ $inName }}</span>
-                                                                @endif
-                                                            @endif
-                                                            @if($inName !== null && $outName !== null)
-                                                                <span class="akv-port-arrow" aria-hidden="true">→</span>
-                                                            @endif
-                                                            @if($outName !== null)
-                                                                @if($inName === null)<span class="akv-port-dir">out:</span>@endif
-                                                                @if($outMeta !== null)
-                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($pFilter + ['port' => $outMeta['port_id']]) }}" data-akv-tip="{{ $pOutTip }}" aria-description="{{ $pOutTip }}">{{ $outName }}</a>
-                                                                @else
-                                                                    <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $pOutTip }}" aria-description="{{ $pOutTip }}">{{ $outName }}</span>
-                                                                @endif
-                                                            @endif
-                                                        @endif
-                                                        @if(count($pExtra) > 0)
-                                                            <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $pMoreTip }}" aria-label="{{ count($pExtra) }} additional switch {{ count($pExtra) === 1 ? 'port' : 'ports' }}. {{ str_replace("\n", '; ', $pMoreTip) }}">+{{ count($pExtra) }}</span>
-                                                        @endif
-                                                    </span>
-                                                @else
-                                                    <span class="text-muted">—</span>
-                                                @endif
+                                                @include('akvorado-flow::hooks.port-badges', [
+                                                    'mode' => 'switch_pair',
+                                                    'pairPorts' => $pPairPorts,
+                                                    'switchPortMap' => $switchPortMap,
+                                                    'canDrill' => true,
+                                                    'drillUrl' => static fn (array $extra): string => $anomDrillUrl($pFilter + array_filter($extra, static fn ($v) => $v !== null && $v !== '')),
+                                                ])
                                             </td>
                                         @endif
                                         <td style="text-align:right;font-weight:600;white-space:nowrap">{{ $fmt::bitrate((float) $p['bps']) }}</td>
@@ -436,66 +392,20 @@
                                         $cDst = (string) ($c['extra']['destination'] ?? '');
                                         $cFilter = array_filter(['src' => $cSrc, 'dst' => $cDst], static fn (string $v): bool => $v !== '');
                                         $cIfs = is_array($c['interfaces'] ?? null) ? $c['interfaces'] : [];
-                                        $cPrimary = $cIfs[0] ?? null;
-                                        $cExtra = array_slice($cIfs, 1);
-                                        $cInAll = [];
-                                        $cOutAll = [];
-                                        foreach ($cIfs as $alt) {
-                                            if (!empty($alt['in'])) { $cInAll[] = (string) $alt['in']; }
-                                            if (!empty($alt['out'])) { $cOutAll[] = (string) $alt['out']; }
-                                        }
-                                        $cMoreTip = $fmt::formatDirectionPortsTooltip($cInAll, $cOutAll);
+                                        $cPairPorts = $fmt::resolvePairSwitchPorts('src', 'dst', ['byPair' => ["src\0dst" => $cIfs]], null, null, $lagMembership);
                                     @endphp
                                     <tr>
                                         <td><a href="{{ route('akvorado.investigator', ['target' => $cSrc]) }}"><code>{{ $cSrc }}</code></a></td>
                                         <td><a href="{{ route('akvorado.investigator', ['target' => $cDst]) }}"><code>{{ $cDst }}</code></a></td>
                                         @if($showSwitchPorts)
                                             <td>
-                                                @if($cPrimary !== null)
-                                                    @php
-                                                        $inName = $cPrimary['in'] ?? null;
-                                                        $outName = $cPrimary['out'] ?? null;
-                                                        $inMeta = $inName !== null ? ($switchPortMap[$inName] ?? null) : null;
-                                                        $outMeta = $outName !== null ? ($switchPortMap[$outName] ?? null) : null;
-                                                        $cInTip = $inName !== null ? ('In: '.$inName.($inMeta !== null && $inMeta['ifAlias'] !== '' ? ' — '.$inMeta['ifAlias'] : '')) : '';
-                                                        $cOutTip = $outName !== null ? ('Out: '.$outName.($outMeta !== null && $outMeta['ifAlias'] !== '' ? ' — '.$outMeta['ifAlias'] : '')) : '';
-                                                        $cBothTip = ($inName !== null && $outName !== null && $inName === $outName) ? ("In: {$inName}\nOut: {$outName}".($inMeta !== null && $inMeta['ifAlias'] !== '' ? "\n".$inMeta['ifAlias'] : '')) : '';
-                                                    @endphp
-                                                    <span class="akv-port-cell">
-                                                        @if($inName !== null && $outName !== null && $inName === $outName)
-                                                            @if($inMeta !== null)
-                                                                <a class="akv-port-badge" href="{{ $anomDrillUrl($cFilter + ['port' => $inMeta['port_id']]) }}" data-akv-tip="{{ $cBothTip }}" aria-description="{{ str_replace("\n", '; ', $cBothTip) }}">{{ $inName }}</a>
-                                                            @else
-                                                                <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $cBothTip }}" aria-description="{{ str_replace("\n", '; ', $cBothTip) }}">{{ $inName }}</span>
-                                                            @endif
-                                                        @else
-                                                            @if($inName !== null)
-                                                                @if($outName === null)<span class="akv-port-dir">in:</span>@endif
-                                                                @if($inMeta !== null)
-                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($cFilter + ['port' => $inMeta['port_id']]) }}" data-akv-tip="{{ $cInTip }}" aria-description="{{ $cInTip }}">{{ $inName }}</a>
-                                                                @else
-                                                                    <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $cInTip }}" aria-description="{{ $cInTip }}">{{ $inName }}</span>
-                                                                @endif
-                                                            @endif
-                                                            @if($inName !== null && $outName !== null)
-                                                                <span class="akv-port-arrow" aria-hidden="true">→</span>
-                                                            @endif
-                                                            @if($outName !== null)
-                                                                @if($inName === null)<span class="akv-port-dir">out:</span>@endif
-                                                                @if($outMeta !== null)
-                                                                    <a class="akv-port-badge" href="{{ $anomDrillUrl($cFilter + ['port' => $outMeta['port_id']]) }}" data-akv-tip="{{ $cOutTip }}" aria-description="{{ $cOutTip }}">{{ $outName }}</a>
-                                                                @else
-                                                                    <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $cOutTip }}" aria-description="{{ $cOutTip }}">{{ $outName }}</span>
-                                                                @endif
-                                                            @endif
-                                                        @endif
-                                                        @if(count($cExtra) > 0)
-                                                            <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $cMoreTip }}" aria-label="{{ count($cExtra) }} additional switch {{ count($cExtra) === 1 ? 'port' : 'ports' }}. {{ str_replace("\n", '; ', $cMoreTip) }}">+{{ count($cExtra) }}</span>
-                                                        @endif
-                                                    </span>
-                                                @else
-                                                    <span class="text-muted">—</span>
-                                                @endif
+                                                @include('akvorado-flow::hooks.port-badges', [
+                                                    'mode' => 'switch_pair',
+                                                    'pairPorts' => $cPairPorts,
+                                                    'switchPortMap' => $switchPortMap,
+                                                    'canDrill' => true,
+                                                    'drillUrl' => static fn (array $extra): string => $anomDrillUrl($cFilter + array_filter($extra, static fn ($v) => $v !== null && $v !== '')),
+                                                ])
                                             </td>
                                         @endif
                                         <td><span class="akv-anom-badge off">{{ $c['statusLabel'] ?? 'Newly observed within available telemetry' }}</span></td>

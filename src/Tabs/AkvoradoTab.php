@@ -19,6 +19,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\IncidentTimelineService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\InvestigationView;
 use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LagAnalysisService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LanPortInvestigationService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortTrafficHistory;
@@ -226,16 +227,19 @@ final class AkvoradoTab implements DeviceTab
             $showHighPorts = in_array((string) $request->query('show_high_ports', ''), ['1', 'true', 'yes'], true);
 
             $switchPortMap = [];
+            $lagMembership = [];
             if ($port === null) {
                 $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
                 $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
-                    ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifAlias']);
+                    ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias']);
                 $switchPortMap = IpEnricher::switchPortMap($ports);
+                $lagMembership = LagMembers::forDevice($device, $ports, $request->user());
             }
 
             return [
                 'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh, $showHighPorts),
                 'switchPortMap' => $switchPortMap,
+                'lagMembership' => $lagMembership,
                 'exporterReady' => false,
                 'selectedPort' => $port,
                 'period' => $minutes,
@@ -330,7 +334,7 @@ final class AkvoradoTab implements DeviceTab
         // Limit selector size. Selected port is resolved and authorized independently.
         $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
         $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
-            ->orderBy('ifName')->limit($max)->get(['port_id','ifIndex','ifName','ifAlias']);
+            ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias']);
 
         // The selected Sankey preset is loaded on demand and allowlisted server-side.
         $showSankey = $request->query('section') === 'sankey';
@@ -350,6 +354,7 @@ final class AkvoradoTab implements DeviceTab
         // Ignore ambiguous ifNames; never pick a random port from a stack.
         $switchPortMap = IpEnricher::switchPortMap($ports);
         $panel['switchPortMap'] = $switchPortMap;
+        $panel['lagMembership'] = LagMembers::forDevice($device, $ports, $request->user());
         if ($showSankey) {
             $panel['sankeyPortMap'] = array_map(static fn (array $p): int => $p['port_id'], $switchPortMap);
         }

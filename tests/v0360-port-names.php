@@ -15,8 +15,33 @@ namespace Illuminate\Database\Eloquent {
             /** @var list<object> */
             private array $rows;
             public function __construct(array $rows = []) { $this->rows = $rows; }
-            public function where(mixed $col, mixed $op = null, mixed $val = null): self { return $this; }
-            public function whereIn(string $col, array $vals): self { return $this; }
+            public function where(mixed $col, mixed $op = null, mixed $val = null): self
+            {
+                if (is_string($col) && func_num_args() >= 2) {
+                    $target = func_num_args() === 2 ? $op : $val;
+                    $operator = func_num_args() === 2 ? '=' : (string) $op;
+                    if ($operator === '=') {
+                        $this->rows = array_values(array_filter($this->rows, static function ($r) use ($col, $target): bool {
+                            if (! is_object($r) || ! property_exists($r, $col)) {
+                                return true;
+                            }
+                            return (string) ($r->{$col} ?? '') === (string) $target;
+                        }));
+                    }
+                }
+                return $this;
+            }
+            public function whereIn(string $col, array $vals): self
+            {
+                $strVals = array_map('strval', $vals);
+                $this->rows = array_values(array_filter($this->rows, static function ($r) use ($col, $strVals): bool {
+                    if (! is_object($r) || ! property_exists($r, $col)) {
+                        return true;
+                    }
+                    return in_array((string) ($r->{$col} ?? ''), $strVals, true);
+                }));
+                return $this;
+            }
             public function orWhere(mixed $col, mixed $op = null, mixed $val = null): self { return $this; }
             public function hasAccess(mixed $u): self { return $this; }
             public function orderBy(string $c, string $d = 'asc'): self { return $this; }
@@ -86,7 +111,20 @@ namespace App\Models {
             public string $ifName = '1/1/10';
             public string $ifDescr = '1/1/10';
             public string $ifAlias = 'Uplink';
+            public ?string $ifType = 'ethernetCsmacd';
             public float $ifSpeed = 10_000_000_000.0;
+        }
+    }
+    if (! class_exists(PortStack::class, false)) {
+        class PortStack
+        {
+            /** @var list<object> */
+            public static array $records = [];
+
+            public static function query(): \Illuminate\Database\Eloquent\Builder
+            {
+                return new \Illuminate\Database\Eloquent\Builder(self::$records);
+            }
         }
     }
     if (! class_exists(Location::class, false)) {
@@ -118,6 +156,15 @@ namespace LibreNMS\Interfaces\Plugins {
 }
 
 namespace Illuminate\Support {
+    if (! class_exists(Str::class, false)) {
+        final class Str
+        {
+            public static function limit(string $value, int $limit = 100, string $end = '...'): string
+            {
+                return mb_strlen($value, 'UTF-8') <= $limit ? $value : mb_substr($value, 0, $limit, 'UTF-8').$end;
+            }
+        }
+    }
     if (! class_exists(Collection::class, false)) {
         class Collection implements \Countable, \IteratorAggregate
         {
@@ -514,6 +561,7 @@ namespace {
         'src/Services/ExporterInventory.php',
         'src/Services/DeviceScope.php',
         'src/Services/IpEnricher.php',
+        'src/Services/LagMembers.php',
         'src/Services/SankeyDiagram.php',
         'src/Services/FlowAvailability.php',
         'src/Services/FlowCoverage.php',
@@ -671,6 +719,7 @@ namespace {
     use LibreNMS\Plugins\AkvoradoFlow\Services\GlobalTrafficService;
     use LibreNMS\Plugins\AkvoradoFlow\Services\IncidentCsv;
     use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
+    use LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers;
     use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
     use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
     use Illuminate\Http\Client\Response;
@@ -1335,6 +1384,227 @@ namespace {
         && $noTitleOnTipEl($globHtml),
         'Item 8: Shared fast tooltip formats ports one line per direction (In:/Out:), uses textContent only, makes +N keyboard-focusable with ARIA labels, and removes native title attributes on all data-akv-tip elements'
     );
+
+    // =========================================================================
+    // TEST 10: Item 7 LAG grouping — ports_stack membership display collapsing, tooltips & click filter
+    // =========================================================================
+    $lagPortsFixture = [
+        (object) ['port_id' => 400, 'device_id' => 1, 'ifIndex' => 40000004, 'ifName' => '0/4', 'ifType' => 'ieee8023adLag', 'ifDescr' => 'Dynamic Aggregate Number 4 ref 40000004 size 2', 'ifAlias' => 'Core Uplink'],
+        (object) ['port_id' => 123, 'device_id' => 1, 'ifIndex' => 1023, 'ifName' => '1/1/23', 'ifType' => 'ethernetCsmacd', 'ifDescr' => '1/1/23', 'ifAlias' => 'Core-A'],
+        (object) ['port_id' => 223, 'device_id' => 1, 'ifIndex' => 2023, 'ifName' => '2/1/23', 'ifType' => 'ethernetCsmacd', 'ifDescr' => '2/1/23', 'ifAlias' => 'Core-B'],
+        (object) ['port_id' => 700, 'device_id' => 1, 'ifIndex' => 40000007, 'ifName' => '0/7', 'ifType' => 'ieee8023adLag', 'ifDescr' => 'Dynamic Aggregate Number 7 ref 40000007 size 2', 'ifAlias' => 'Storage LAG'],
+        (object) ['port_id' => 124, 'device_id' => 1, 'ifIndex' => 1024, 'ifName' => '1/1/24', 'ifType' => 'ethernetCsmacd', 'ifDescr' => '1/1/24', 'ifAlias' => 'Stor-A'],
+        (object) ['port_id' => 224, 'device_id' => 1, 'ifIndex' => 2024, 'ifName' => '2/1/24', 'ifType' => 'ethernetCsmacd', 'ifDescr' => '2/1/24', 'ifAlias' => 'Stor-B'],
+        // 0/30 has NO ports_stack rows -> membership MUST stay unknown (never guess "LAG 30" from "0/30"!)
+        (object) ['port_id' => 300, 'device_id' => 1, 'ifIndex' => 40000030, 'ifName' => '0/30', 'ifType' => 'ieee8023adLag', 'ifDescr' => 'Static Aggregate Number 30 ref 40000030 size 2', 'ifAlias' => 'Unstacked'],
+        (object) ['port_id' => 109, 'device_id' => 1, 'ifIndex' => 1009, 'ifName' => '1/1/9', 'ifType' => 'ethernetCsmacd', 'ifDescr' => '1/1/9', 'ifAlias' => 'Access-9'],
+        // Non-LAG VLAN parent in ports_stack must NEVER be treated as a LAG
+        (object) ['port_id' => 900, 'device_id' => 1, 'ifIndex' => 9000, 'ifName' => 'vlan100', 'ifType' => 'l2vlan', 'ifDescr' => 'VLAN 100', 'ifAlias' => ''],
+        // Unauthorized LAG (LAG 9 has member port_id 999 which is NOT in viewer's authorized $lagPortsFixture!)
+        (object) ['port_id' => 901, 'device_id' => 1, 'ifIndex' => 40000009, 'ifName' => '0/9', 'ifType' => 'ieee8023adLag', 'ifDescr' => 'Dynamic Aggregate Number 9', 'ifAlias' => 'Restricted'],
+        (object) ['port_id' => 191, 'device_id' => 1, 'ifIndex' => 1091, 'ifName' => '1/1/91', 'ifType' => 'ethernetCsmacd', 'ifDescr' => '1/1/91', 'ifAlias' => ''],
+    ];
+    \App\Models\PortStack::$records = [
+        (object) ['device_id' => 1, 'high_port_id' => 400, 'low_port_id' => 123, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 400, 'low_port_id' => 223, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 700, 'low_port_id' => 124, 'ifStackStatus' => '1'],
+        (object) ['device_id' => 1, 'high_port_id' => 700, 'low_port_id' => 224, 'ifStackStatus' => 'active'],
+        // Inactive row on 0/30 -> must be ignored!
+        (object) ['device_id' => 1, 'high_port_id' => 300, 'low_port_id' => 109, 'ifStackStatus' => 'notInService'],
+        // Non-LAG VLAN stack -> must be ignored!
+        (object) ['device_id' => 1, 'high_port_id' => 900, 'low_port_id' => 109, 'ifStackStatus' => 'active'],
+        // Partial/unauthorized LAG 9 (member 999 missing from authorized ports) -> entire LAG 9 rejected!
+        (object) ['device_id' => 1, 'high_port_id' => 901, 'low_port_id' => 191, 'ifStackStatus' => 'active'],
+        (object) ['device_id' => 1, 'high_port_id' => 901, 'low_port_id' => 999, 'ifStackStatus' => 'active'],
+    ];
+
+    if (method_exists(LagMembers::class, 'forDevice') && method_exists(FlowFormatter::class, 'collapseDirectionPorts')) {
+        $lagMap = LagMembers::forDevice($device, $lagPortsFixture, $viewer);
+        $lagSwitchMap = IpEnricher::switchPortMap($lagPortsFixture);
+
+        $check(
+            isset($lagMap['0/4'], $lagMap['1/1/23'], $lagMap['2/1/23'], $lagMap['0/7'], $lagMap['1/1/24'], $lagMap['2/1/24'])
+            && $lagMap['0/4']['lagLabel'] === 'LAG 4' && $lagMap['0/4']['isLag'] === true && $lagMap['0/4']['lagPortId'] === 400
+            && $lagMap['1/1/23']['lagLabel'] === 'LAG 4' && $lagMap['1/1/23']['isLag'] === false && $lagMap['1/1/23']['lagPortId'] === 400
+            && $lagMap['1/1/24']['lagLabel'] === 'LAG 7' && $lagMap['1/1/24']['lagPortId'] === 700
+            && ! isset($lagMap['0/30']) // unknown membership: inactive stack row ignored, NEVER guessed from "0/30"!
+            && ! isset($lagMap['1/1/9']) // non-LAG VLAN stack ignored
+            && ! isset($lagMap['0/9']) && ! isset($lagMap['1/1/91']), // incomplete/unauthorized LAG 9 rejected!
+            'Item 7 LAG-a: LagMembers::forDevice builds verified LAG map strictly from active ports_stack rows, excludes non-LAG/inactive/partial-auth stacks, and never guesses from 0/N'
+        );
+
+        $lagConvIfs = [
+            'byPair' => [
+                // 1) LAG + one member in same direction (0/4 + 1/1/23 on out)
+                "198.51.100.1\0"."203.0.113.1" => [
+                    ['in' => '1/1/9', 'out' => '0/4', 'bps' => 60_000_000.0],
+                    ['in' => '1/1/9', 'out' => '1/1/23', 'bps' => 40_000_000.0],
+                ],
+                // 2) Two members of one LAG in same direction (1/1/23 + 2/1/23 on out)
+                "198.51.100.2\0"."203.0.113.2" => [
+                    ['in' => '1/1/9', 'out' => '2/1/23', 'bps' => 55_000_000.0],
+                    ['in' => '1/1/9', 'out' => '1/1/23', 'bps' => 45_000_000.0],
+                ],
+                // 3) Only one member seen in a direction (1/1/23 on in, 2/1/23 on out — DIFFERENT directions!)
+                "198.51.100.3\0"."203.0.113.3" => [
+                    ['in' => '1/1/23', 'out' => '2/1/23', 'bps' => 50_000_000.0],
+                ],
+                // 4) Two different LAGs in same direction (LAG 4: 1/1/23+2/1/23, LAG 7: 1/1/24+2/1/24)
+                "198.51.100.4\0"."203.0.113.4" => [
+                    ['in' => '1/1/9', 'out' => '1/1/23', 'bps' => 40_000_000.0],
+                    ['in' => '1/1/9', 'out' => '2/1/23', 'bps' => 35_000_000.0],
+                    ['in' => '1/1/9', 'out' => '1/1/24', 'bps' => 20_000_000.0],
+                    ['in' => '1/1/9', 'out' => '2/1/24', 'bps' => 15_000_000.0],
+                ],
+                // 5) LAG 4 (0/4 + 1/1/23 + 2/1/23) + standalone 1/1/9 -> +1, NOT +3!
+                "198.51.100.5\0"."203.0.113.5" => [
+                    ['in' => '1/1/24', 'out' => '0/4', 'bps' => 40_000_000.0],
+                    ['in' => '1/1/24', 'out' => '1/1/23', 'bps' => 30_000_000.0],
+                    ['in' => '1/1/24', 'out' => '2/1/23', 'bps' => 20_000_000.0],
+                    ['in' => '1/1/24', 'out' => '1/1/9', 'bps' => 10_000_000.0],
+                ],
+                // 6) Unknown membership: 0/30 + 1/1/9 -> stays 0/30 +1, NEVER guessed as LAG 30!
+                "198.51.100.6\0"."203.0.113.6" => [
+                    ['in' => '1/1/9', 'out' => '0/30', 'bps' => 50_000_000.0],
+                    ['in' => '1/1/9', 'out' => '1/1/91', 'bps' => 20_000_000.0],
+                ],
+            ],
+            'bySource' => [
+                '198.51.100.1' => [['ifName' => '0/4', 'bps' => 60_000_000.0], ['ifName' => '1/1/23', 'bps' => 40_000_000.0]],
+                '198.51.100.3' => [['ifName' => '1/1/23', 'bps' => 50_000_000.0]],
+                '198.51.100.6' => [['ifName' => '0/30', 'bps' => 50_000_000.0], ['ifName' => '1/1/91', 'bps' => 20_000_000.0]],
+            ],
+            'byDestination' => [],
+            'bySourceFallback' => [],
+            'byDestinationFallback' => [],
+        ];
+
+        $pLagPlusMember = FlowFormatter::resolvePairSwitchPorts('198.51.100.1', '203.0.113.1', $lagConvIfs, null, null, $lagMap);
+        $pTwoMembers = FlowFormatter::resolvePairSwitchPorts('198.51.100.2', '203.0.113.2', $lagConvIfs, null, null, $lagMap);
+        $pOneMemberEach = FlowFormatter::resolvePairSwitchPorts('198.51.100.3', '203.0.113.3', $lagConvIfs, null, null, $lagMap);
+        $pTwoLags = FlowFormatter::resolvePairSwitchPorts('198.51.100.4', '203.0.113.4', $lagConvIfs, null, null, $lagMap);
+        $pLagAndStandalone = FlowFormatter::resolvePairSwitchPorts('198.51.100.5', '203.0.113.5', $lagConvIfs, null, null, $lagMap);
+        $pUnknown = FlowFormatter::resolvePairSwitchPorts('198.51.100.6', '203.0.113.6', $lagConvIfs, null, null, $lagMap);
+        $pNoMap = FlowFormatter::resolvePairSwitchPorts('198.51.100.1', '203.0.113.1', $lagConvIfs, null, null, []);
+
+        $check(
+            $pLagPlusMember['out']['primary'] === 'LAG 4'
+            && ($pLagPlusMember['out']['primaryIsLag'] ?? false) === true
+            && ($pLagPlusMember['out']['primaryLagPortId'] ?? null) === 400
+            && $pLagPlusMember['moreCount'] === 0
+            && str_contains($pLagPlusMember['moreTooltip'], 'Out: LAG 4: 0/4, 1/1/23')
+            && $pTwoMembers['out']['primary'] === 'LAG 4'
+            && ($pTwoMembers['out']['primaryIsLag'] ?? false) === true
+            && ($pTwoMembers['out']['primaryLagPortId'] ?? null) === 400
+            && $pTwoMembers['moreCount'] === 0
+            && str_contains($pTwoMembers['moreTooltip'], 'Out: LAG 4: 1/1/23, 2/1/23')
+            && $pOneMemberEach['in']['primary'] === '1/1/23'
+            && ($pOneMemberEach['in']['primaryIsLag'] ?? true) === false
+            && ($pOneMemberEach['in']['primaryMemberOfLag'] ?? null) === 'LAG 4'
+            && $pOneMemberEach['out']['primary'] === '2/1/23'
+            && ($pOneMemberEach['out']['primaryIsLag'] ?? true) === false
+            && ($pOneMemberEach['out']['primaryMemberOfLag'] ?? null) === 'LAG 4'
+            && str_contains($pOneMemberEach['moreTooltip'], 'In: 1/1/23 (member of LAG 4)')
+            && str_contains($pOneMemberEach['moreTooltip'], 'Out: 2/1/23 (member of LAG 4)')
+            && $pTwoLags['out']['primary'] === 'LAG 4'
+            && $pTwoLags['moreCount'] === 1
+            && str_contains($pTwoLags['moreTooltip'], 'Out: LAG 4: 1/1/23, 2/1/23; LAG 7: 1/1/24, 2/1/24')
+            && $pLagAndStandalone['out']['primary'] === 'LAG 4'
+            && $pLagAndStandalone['moreCount'] === 1
+            && str_contains($pLagAndStandalone['moreTooltip'], 'Out: LAG 4: 0/4, 1/1/23, 2/1/23; 1/1/9')
+            && $pUnknown['out']['primary'] === '0/30'
+            && ($pUnknown['out']['primaryIsLag'] ?? true) === false
+            && $pUnknown['moreCount'] === 1
+            && ! str_contains($pUnknown['moreTooltip'], 'LAG 30')
+            && $pNoMap['out']['primary'] === '0/4' && $pNoMap['moreCount'] === 1 && ! str_contains($pNoMap['moreTooltip'], 'LAG 4'),
+            'Item 7 LAG-b: LAG+member, two members, single member (member of LAG 4), two different LAGs (+1), LAG+standalone (+1), and unknown membership (no 0/N guessing) all behave accurately'
+        );
+
+        // Verify Who talks to whom keeps exact traffic totals AND collapses LAGs, and Top talkers collapses too!
+        $lagConvs = [
+            ['source' => '198.51.100.1', 'destination' => '203.0.113.1', 'bps' => 100_000_000.0],
+            ['source' => '198.51.100.2', 'destination' => '203.0.113.2', 'bps' => 90_000_000.0],
+            ['source' => '198.51.100.3', 'destination' => '203.0.113.3', 'bps' => 50_000_000.0],
+            ['source' => '198.51.100.4', 'destination' => '203.0.113.4', 'bps' => 110_000_000.0],
+            ['source' => '198.51.100.6', 'destination' => '203.0.113.6', 'bps' => 70_000_000.0],
+        ];
+        $whoWithoutLag = FlowFormatter::whoTalksToWhom($lagConvs, 'source', $lagConvIfs, [], 8, 5, []);
+        $whoWithLag = FlowFormatter::whoTalksToWhom($lagConvs, 'source', $lagConvIfs, [], 8, 5, $lagMap);
+        $bpsIdentical = true;
+        foreach ($whoWithoutLag['groups'] as $gi => $gRaw) {
+            if (($whoWithLag['groups'][$gi]['totalBps'] ?? -1.0) !== $gRaw['totalBps']) {
+                $bpsIdentical = false;
+            }
+        }
+        $talkerLag = FlowFormatter::resolveTalkerSwitchPorts('198.51.100.1', 'source', $lagConvIfs, null, $lagMap);
+        $talkerOne = FlowFormatter::resolveTalkerSwitchPorts('198.51.100.3', 'source', $lagConvIfs, null, $lagMap);
+        $talkerUnk = FlowFormatter::resolveTalkerSwitchPorts('198.51.100.6', 'source', $lagConvIfs, null, $lagMap);
+
+        // Render port-badges and full panel to verify click URL (port=400&lag_members=1), tooltips, and zero double title!
+        $drillFn = static fn (array $c): string => '/device/1/akvorado?'.http_build_query(array_filter($c, static fn ($v) => $v !== null && $v !== ''));
+        $htmlTwoMembers = renderBlade('akvorado-flow::hooks.port-badges', [
+            'mode' => 'switch_pair', 'pairPorts' => $pTwoMembers, 'switchPortMap' => $lagSwitchMap, 'canDrill' => true, 'drillUrl' => $drillFn,
+        ]);
+        $htmlOneMember = renderBlade('akvorado-flow::hooks.port-badges', [
+            'mode' => 'switch_pair', 'pairPorts' => $pOneMemberEach, 'switchPortMap' => $lagSwitchMap, 'canDrill' => true, 'drillUrl' => $drillFn,
+        ]);
+        $htmlTwoLags = renderBlade('akvorado-flow::hooks.port-badges', [
+            'mode' => 'switch_pair', 'pairPorts' => $pTwoLags, 'switchPortMap' => $lagSwitchMap, 'canDrill' => true, 'drillUrl' => $drillFn,
+        ]);
+        $htmlUnknown = renderBlade('akvorado-flow::hooks.port-badges', [
+            'mode' => 'switch_pair', 'pairPorts' => $pUnknown, 'switchPortMap' => $lagSwitchMap, 'canDrill' => true, 'drillUrl' => $drillFn,
+        ]);
+        $panelLag = $panelOff;
+        $panelLag['deviceId'] = 1;
+        $panelLag['conversations'] = $lagConvs;
+        $panelLag['detailedFlows'] = [
+            ['source' => '198.51.100.4', 'destination' => '203.0.113.4', 'protocol' => '6', 'port' => '8006', 'ianaName' => 'wsm-server', 'bps' => 110_000_000.0],
+        ];
+        $panelLag['conversationInterfaces'] = $lagConvIfs;
+        $panelLag['switchPortMap'] = $lagSwitchMap;
+        $panelLag['lagMembership'] = $lagMap;
+        $panelLagHtml = renderBlade('akvorado-flow::hooks.panel', ['panel' => $panelLag, 'heading' => 'Switch traffic', 'context' => 'core-east-01.example.net']);
+        $explorerPos = strpos($panelLagHtml, 'Conversation explorer');
+        $explorerSlice = $explorerPos !== false ? substr($panelLagHtml, $explorerPos) : '';
+
+        $check(
+            $bpsIdentical
+            && ($whoWithLag['groups'][0]['peers'][0]['port']['primary'] ?? null) === 'LAG 4' // 198.51.100.4 -> 203.0.113.4 (two LAGs)
+            && ($whoWithLag['groups'][0]['peers'][0]['port']['more'] ?? -1) === 1
+            && ($talkerLag['ports'][0]['ifName'] ?? null) === 'LAG 4'
+            && ($talkerLag['ports'][0]['isLag'] ?? false) === true
+            && ($talkerLag['ports'][0]['lagPortId'] ?? null) === 400
+            && ($talkerOne['ports'][0]['ifName'] ?? null) === '1/1/23'
+            && ($talkerOne['ports'][0]['memberOfLag'] ?? null) === 'LAG 4'
+            && ($talkerUnk['ports'][0]['ifName'] ?? null) === '0/30'
+            && ($talkerUnk['ports'][0]['isLag'] ?? true) === false
+            && str_contains($htmlTwoMembers, 'href="/device/1/akvorado?port=400&amp;lag_members=1"')
+            && str_contains($htmlTwoMembers, '>LAG 4</a>')
+            && str_contains($htmlTwoMembers, 'Out: LAG 4: 1/1/23, 2/1/23')
+            && ! str_contains($htmlTwoMembers, '+1')
+            && str_contains($htmlOneMember, 'href="/device/1/akvorado?port=123"')
+            && ! str_contains($htmlOneMember, 'lag_members=1')
+            && str_contains($htmlOneMember, 'member of LAG 4')
+            && str_contains($htmlTwoLags, '>LAG 4</a>')
+            && str_contains($htmlTwoLags, '>+1</span>')
+            && str_contains($htmlTwoLags, 'LAG 4: 1/1/23, 2/1/23; LAG 7: 1/1/24, 2/1/24')
+            && str_contains($htmlUnknown, 'href="/device/1/akvorado?port=300"')
+            && ! str_contains($htmlUnknown, 'lag_members=1')
+            && ! str_contains($htmlUnknown, 'LAG 30')
+            && str_contains($panelLagHtml, 'lag_members=1')
+            && str_contains($panelLagHtml, '>LAG 4</a>')
+            && str_contains($explorerSlice, '>LAG 4</a>')
+            && str_contains($explorerSlice, 'lag_members=1')
+            && ! str_contains($explorerSlice, '>+3</span>')
+            && $noTitleOnTipEl($htmlTwoMembers)
+            && $noTitleOnTipEl($htmlOneMember)
+            && $noTitleOnTipEl($htmlTwoLags)
+            && $noTitleOnTipEl($panelLagHtml),
+            'Item 7 LAG-c: Clicking LAG 4 filters with lag_members=1, single member & unknown 0/30 omit lag_members, Who talks to whom & Top talkers collapse consistently with identical traffic numbers and zero double tooltips'
+        );
+    } else {
+        $check(false, 'Item 7 LAG: LagMembers::forDevice() and FlowFormatter::collapseDirectionPorts() exist');
+    }
 
     echo "\nSummary: {$passes} passed, ".count($failures)." failed.\n";
     if ($failures !== []) {

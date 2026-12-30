@@ -8,6 +8,7 @@ use App\Models\Port;
 use Illuminate\Contracts\View\View;
 use LibreNMS\Interfaces\Plugins\Hooks\PortTabHook;
 use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
+use LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
 
 final class PortTab implements PortTabHook
@@ -25,8 +26,9 @@ final class PortTab implements PortTabHook
         $user = auth()->user();
         if (! empty($panel['ok']) && $user !== null && $port->device !== null) {
             $ports = $port->device->ports()->hasAccess($user)->where('deleted', 0)->where('ifIndex', '>', 0)
-                ->limit(1500)->get(['port_id', 'ifName', 'ifAlias']);
+                ->limit(1500)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias']);
             $panel['switchPortMap'] = IpEnricher::switchPortMap($ports);
+            $panel['lagMembership'] = LagMembers::forDevice($port->device, $ports, $user);
             $ips = IpEnricher::extractFromPanel($panel);
             $enricher = app(IpEnricher::class);
             $panel['ipDevices'] = $enricher->resolve(

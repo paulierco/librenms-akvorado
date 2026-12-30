@@ -809,7 +809,7 @@ final class FlowFormatter
         foreach ($pairBuckets as $pairKey => $entries) {
             $list = array_values($entries);
             usort($list, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
-            $byPair[$pairKey] = array_slice($list, 0, 4);
+            $byPair[$pairKey] = array_slice($list, 0, 8);
         }
 
         $sortIfMap = static function (array $buckets, ?string $dir = null): array {
@@ -817,7 +817,7 @@ final class FlowFormatter
             foreach ($buckets as $ip => $ifMap) {
                 arsort($ifMap, SORT_NUMERIC);
                 $list = [];
-                foreach (array_slice($ifMap, 0, 4, true) as $ifName => $bps) {
+                foreach (array_slice($ifMap, 0, 8, true) as $ifName => $bps) {
                     $entry = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
                     if ($dir !== null) {
                         $entry['dir'] = $dir;
@@ -881,7 +881,7 @@ final class FlowFormatter
         foreach ($buckets as $ip => $ifMap) {
             arsort($ifMap, SORT_NUMERIC);
             $list = [];
-            foreach (array_slice($ifMap, 0, 4, true) as $ifName => $bps) {
+            foreach (array_slice($ifMap, 0, 8, true) as $ifName => $bps) {
                 $list[] = ['ifName' => (string) $ifName, 'bps' => (float) $bps];
             }
             $out[$ip] = $list;
@@ -940,63 +940,180 @@ final class FlowFormatter
      * 3. Opposite flow direction (`byDestination` for sources; `bySource` for destinations)
      * 4. Direction fallback (`bySourceFallback` with `out:` / `byDestinationFallback` with `in:`)
      *
+     * When verified LibreNMS `ports_stack` LAG membership (`$lagMembership`) is provided,
+     * a LAG and its members (or several members of one LAG) in the same direction collapse into
+     * one entry (e.g. "LAG 4"), while a single member keeps its name with "member of LAG 4".
+     *
      * @param array<string,mixed> $convInterfaces Output of `conversationInterfaces()`
      * @param ?array<string,mixed> $localPort Optional local FDB/device port entry for this IP
+     * @param array<string,array{lagPortId:int,lagIfName:string,lagLabel:string,lagAlias?:string,isLag:bool}> $lagMembership
      * @return array{ports: list<array<string,mixed>>, more: list<string>}
      */
     public static function resolveTalkerSwitchPorts(
         string $ip,
         string $side,
         array $convInterfaces,
-        ?array $localPort = null
+        ?array $localPort = null,
+        array $lagMembership = []
     ): array {
         $primaryMap = $side === 'destination' ? ($convInterfaces['byDestination'] ?? []) : ($convInterfaces['bySource'] ?? []);
         $oppositeMap = $side === 'destination' ? ($convInterfaces['bySource'] ?? []) : ($convInterfaces['byDestination'] ?? []);
         $dirFallbackMap = $side === 'destination' ? ($convInterfaces['byDestinationFallback'] ?? []) : ($convInterfaces['bySourceFallback'] ?? []);
 
-        $out = [];
+        $raw = [];
         $seen = [];
-        $more = [];
-
-        $addEntry = static function (array $entry) use (&$out, &$seen, &$more): void {
+        $addRaw = static function (array $entry) use (&$raw, &$seen): void {
             $name = (string) ($entry['ifName'] ?? '');
             if ($name === '' || isset($seen[$name])) {
                 return;
             }
             $seen[$name] = true;
-            if (count($out) < 2) {
-                $out[] = $entry;
-            } else {
-                $dir = is_string($entry['dir'] ?? null) ? $entry['dir'].': ' : '';
-                $more[] = $dir.$name;
-            }
+            $raw[] = $entry;
         };
 
         // 1. Primary flow direction (InIfName for sources, OutIfName for destinations)
         foreach ($primaryMap[$ip] ?? [] as $r) {
-            $addEntry(['ifName' => (string) ($r['ifName'] ?? ''), 'source' => 'flow', 'dir' => null]);
+            $addRaw([
+                'ifName' => (string) ($r['ifName'] ?? ''),
+                'source' => 'flow',
+                'dir' => null,
+                'bps' => is_numeric($r['bps'] ?? null) ? (float) $r['bps'] : 0.0,
+            ]);
         }
 
         // 2. Local switch ARP/FDB (or device-local) port when known for this IP
         if ($localPort !== null && ! empty($localPort['ifName'])) {
-            $addEntry($localPort);
+            $addRaw($localPort);
         }
 
         // 3. Opposite direction identifies where the IP is attached on egress-only / ingress-only exporters
-        if ($out === []) {
+        if ($raw === []) {
             foreach ($oppositeMap[$ip] ?? [] as $r) {
-                $addEntry(['ifName' => (string) ($r['ifName'] ?? ''), 'source' => 'flow', 'dir' => null]);
+                $addRaw([
+                    'ifName' => (string) ($r['ifName'] ?? ''),
+                    'source' => 'flow',
+                    'dir' => null,
+                    'bps' => is_numeric($r['bps'] ?? null) ? (float) $r['bps'] : 0.0,
+                ]);
             }
         }
 
         // 4. Last-resort directional fallback (e.g. unidirectional flow with unknown InIfName -> out: uplink)
-        if ($out === []) {
+        if ($raw === []) {
             foreach ($dirFallbackMap[$ip] ?? [] as $r) {
-                $addEntry([
+                $addRaw([
                     'ifName' => (string) ($r['ifName'] ?? ''),
                     'source' => 'flow',
                     'dir' => is_string($r['dir'] ?? null) ? $r['dir'] : ($side === 'destination' ? 'in' : 'out'),
+                    'bps' => is_numeric($r['bps'] ?? null) ? (float) $r['bps'] : 0.0,
                 ]);
+            }
+        }
+
+        // Display-only LAG collapsing per direction bucket when verified ports_stack membership is present.
+        $collapsed = [];
+        if ($lagMembership === []) {
+            foreach ($raw as $entry) {
+                unset($entry['bps']);
+                $collapsed[] = $entry;
+            }
+        } else {
+            $groups = [];
+            $groupOrder = [];
+            foreach ($raw as $idx => $entry) {
+                $name = (string) ($entry['ifName'] ?? '');
+                $entryDir = is_string($entry['dir'] ?? null) ? $entry['dir'] : '';
+                $lag = $lagMembership[$name] ?? null;
+                $hasLag = is_array($lag) && isset($lag['lagPortId'], $lag['lagLabel'])
+                    && (int) $lag['lagPortId'] > 0 && trim((string) $lag['lagLabel']) !== '';
+                $groupKey = $hasLag
+                    ? $entryDir."\0lag:".((int) $lag['lagPortId'])
+                    : $entryDir."\0port:".$name;
+                if (! isset($groups[$groupKey])) {
+                    $groups[$groupKey] = [
+                        'hasLag' => $hasLag,
+                        'lag' => $hasLag ? $lag : null,
+                        'dir' => is_string($entry['dir'] ?? null) ? $entry['dir'] : null,
+                        'firstIdx' => $idx,
+                        'items' => [],
+                    ];
+                    $groupOrder[] = $groupKey;
+                }
+                $groups[$groupKey]['items'][] = $entry;
+            }
+
+            foreach ($groupOrder as $gKey) {
+                $g = $groups[$gKey];
+                $items = $g['items'];
+                if (! $g['hasLag']) {
+                    $base = $items[0];
+                    unset($base['bps']);
+                    $base['isLag'] = false;
+                    $base['lagPortId'] = null;
+                    $base['memberOfLag'] = null;
+                    $base['tooltipItem'] = (string) $base['ifName'];
+                    $collapsed[] = $base;
+                    continue;
+                }
+
+                $lagMeta = $g['lag'];
+                $lagLabel = trim((string) $lagMeta['lagLabel']);
+                $lagPortId = (int) $lagMeta['lagPortId'];
+                $lagIfName = (string) ($lagMeta['lagIfName'] ?? '');
+                $lagAlias = trim((string) ($lagMeta['lagAlias'] ?? ''));
+
+                $seenLagIf = false;
+                $seenMembers = [];
+                foreach ($items as $it) {
+                    $n = (string) $it['ifName'];
+                    $m = $lagMembership[$n] ?? null;
+                    if (is_array($m) && ! empty($m['isLag'])) {
+                        $seenLagIf = true;
+                    } else {
+                        $seenMembers[] = $n;
+                    }
+                }
+                usort($seenMembers, static fn (string $a, string $b): int => strnatcmp($a, $b));
+                $seenPorts = $seenLagIf ? array_merge([$lagIfName], $seenMembers) : $seenMembers;
+
+                if (count($seenPorts) === 1 && ! $seenLagIf) {
+                    $base = $items[0];
+                    unset($base['bps']);
+                    $base['isLag'] = false;
+                    $base['lagPortId'] = null;
+                    $base['memberOfLag'] = $lagLabel;
+                    $base['tooltipItem'] = $seenPorts[0].' (member of '.$lagLabel.')';
+                    $collapsed[] = $base;
+                } else {
+                    $first = $items[0];
+                    $collapsed[] = [
+                        'ifName' => $lagLabel,
+                        'source' => (string) ($first['source'] ?? 'flow'),
+                        'dir' => $g['dir'],
+                        'port_id' => $lagPortId,
+                        'ifAlias' => $lagAlias,
+                        'isLag' => true,
+                        'lagPortId' => $lagPortId,
+                        'lagIfName' => $lagIfName,
+                        'memberOfLag' => null,
+                        'seenPorts' => $seenPorts,
+                        'tooltipItem' => $lagLabel.': '.implode(', ', $seenPorts),
+                    ];
+                }
+            }
+        }
+
+        $out = [];
+        $more = [];
+        foreach ($collapsed as $entry) {
+            if (count($out) < 2) {
+                $out[] = $entry;
+            } else {
+                $dir = is_string($entry['dir'] ?? null) ? $entry['dir'].': ' : '';
+                $moreLabel = is_string($entry['tooltipItem'] ?? null) && $entry['tooltipItem'] !== ''
+                    ? $entry['tooltipItem']
+                    : (string) ($entry['ifName'] ?? '');
+                $more[] = $dir.$moreLabel;
             }
         }
 
@@ -1256,6 +1373,145 @@ final class FlowFormatter
     }
 
     /**
+     * Collapse raw observed switch interfaces in ONE direction using verified LibreNMS
+     * `ports_stack` LAG membership (display only — never changes any traffic numbers).
+     *
+     * Rules:
+     * - Multiple members of one LAG, a LAG plus any of its members, or a verified LAG
+     *   logical interface collapse into ONE logical entry labeled with `$lagLabel` (e.g.
+     *   "LAG 4"), with tooltip item `"LAG 4: 1/1/23, 2/1/23"` and click filter `lag_members=1`.
+     * - A single physical member seen alone keeps its own interface name (e.g. "1/1/23"),
+     *   does NOT set `isLag`, and formats its tooltip item as `"1/1/23 (member of LAG 4)"`.
+     * - Ports with unknown membership stay as-is; never guesses from `"0/N"` names.
+     *
+     * @param array<string,float> $rawBucket Map of ifName => ordering weight (bps)
+     * @param array<string,array{lagPortId:int,lagIfName:string,lagLabel:string,lagAlias?:string,isLag:bool}> $lagMembership
+     * @return list<array{
+     *   label:string,
+     *   tooltipItem:string,
+     *   isLag:bool,
+     *   lagPortId:?int,
+     *   lagIfName:?string,
+     *   lagAlias:string,
+     *   memberOfLag:?string,
+     *   seenPorts:list<string>,
+     *   weight:float
+     * }>
+     */
+    public static function collapseDirectionPorts(array $rawBucket, array $lagMembership = []): array
+    {
+        if ($rawBucket === []) {
+            return [];
+        }
+
+        $groups = [];
+        foreach ($rawBucket as $ifName => $weight) {
+            $name = trim((string) $ifName);
+            if ($name === '') {
+                continue;
+            }
+            $w = is_numeric($weight) && is_finite((float) $weight) ? max(0.0, (float) $weight) : 0.0;
+            $lag = $lagMembership[$name] ?? null;
+            $hasLag = is_array($lag) && isset($lag['lagPortId'], $lag['lagLabel'])
+                && (int) $lag['lagPortId'] > 0 && trim((string) $lag['lagLabel']) !== '';
+
+            if (! $hasLag) {
+                $gKey = 'port:'.$name;
+                if (! isset($groups[$gKey])) {
+                    $groups[$gKey] = [
+                        'hasLag' => false,
+                        'lag' => null,
+                        'seenLagIf' => false,
+                        'members' => [$name],
+                        'weight' => 0.0,
+                    ];
+                }
+                $groups[$gKey]['weight'] += $w;
+                continue;
+            }
+
+            $gKey = 'lag:'.((int) $lag['lagPortId']);
+            if (! isset($groups[$gKey])) {
+                $groups[$gKey] = [
+                    'hasLag' => true,
+                    'lag' => $lag,
+                    'seenLagIf' => false,
+                    'members' => [],
+                    'weight' => 0.0,
+                ];
+            }
+            if (! empty($lag['isLag'])) {
+                $groups[$gKey]['seenLagIf'] = true;
+            } elseif (! in_array($name, $groups[$gKey]['members'], true)) {
+                $groups[$gKey]['members'][] = $name;
+            }
+            $groups[$gKey]['weight'] += $w;
+        }
+
+        $entries = [];
+        foreach ($groups as $g) {
+            if (! $g['hasLag']) {
+                $name = $g['members'][0];
+                $entries[] = [
+                    'label' => $name,
+                    'tooltipItem' => $name,
+                    'isLag' => false,
+                    'lagPortId' => null,
+                    'lagIfName' => null,
+                    'lagAlias' => '',
+                    'memberOfLag' => null,
+                    'seenPorts' => [$name],
+                    'weight' => $g['weight'],
+                ];
+                continue;
+            }
+
+            $lagMeta = $g['lag'];
+            $lagLabel = trim((string) $lagMeta['lagLabel']);
+            $lagPortId = (int) $lagMeta['lagPortId'];
+            $lagIfName = trim((string) ($lagMeta['lagIfName'] ?? ''));
+            $lagAlias = trim((string) ($lagMeta['lagAlias'] ?? ''));
+            $members = $g['members'];
+            usort($members, static fn (string $a, string $b): int => strnatcmp($a, $b));
+            $seenPorts = $g['seenLagIf'] && $lagIfName !== ''
+                ? array_merge([$lagIfName], $members)
+                : $members;
+
+            if (count($seenPorts) === 1 && ! $g['seenLagIf']) {
+                $single = $seenPorts[0];
+                $entries[] = [
+                    'label' => $single,
+                    'tooltipItem' => $single.' (member of '.$lagLabel.')',
+                    'isLag' => false,
+                    'lagPortId' => null,
+                    'lagIfName' => null,
+                    'lagAlias' => '',
+                    'memberOfLag' => $lagLabel,
+                    'seenPorts' => [$single],
+                    'weight' => $g['weight'],
+                ];
+            } else {
+                $entries[] = [
+                    'label' => $lagLabel,
+                    'tooltipItem' => $lagLabel.': '.implode(', ', $seenPorts),
+                    'isLag' => true,
+                    'lagPortId' => $lagPortId,
+                    'lagIfName' => $lagIfName !== '' ? $lagIfName : null,
+                    'lagAlias' => $lagAlias,
+                    'memberOfLag' => null,
+                    'seenPorts' => $seenPorts,
+                    'weight' => $g['weight'],
+                ];
+            }
+        }
+
+        usort($entries, static fn (array $a, array $b): int => ($b['weight'] <=> $a['weight'])
+            ?: strnatcmp($a['label'], $b['label']));
+
+        return $entries;
+    }
+
+    /**
      * Resolve switch interface port(s) for one direction (`in` or `out`) of an address.
      * Shared across Conversations, Conversation explorer, and "Who talks to whom".
      *
@@ -1270,19 +1526,48 @@ final class FlowFormatter
      * @param list<array{in?:?string,out?:?string,bps?:float}> $pairRecords
      * @param array<string,mixed> $convInterfaces
      * @param ?array<string,mixed> $fdbFallback
-     * @return array{primary:?string,more:int,all:list<string>,dir:string,source:string,fdb:?array<string,mixed>}
+     * @param array<string,array{lagPortId:int,lagIfName:string,lagLabel:string,lagAlias?:string,isLag:bool}> $lagMembership
+     * @return array{
+     *   primary:?string,
+     *   primaryIsLag:bool,
+     *   primaryLagPortId:?int,
+     *   primaryLagIfName:?string,
+     *   primaryLagAlias:string,
+     *   primaryMemberOfLag:?string,
+     *   more:int,
+     *   all:list<string>,
+     *   tooltipItems:list<string>,
+     *   dir:string,
+     *   source:string,
+     *   fdb:?array<string,mixed>
+     * }
      */
     public static function resolveDirectionPorts(
         string $address,
         string $dir,
         array $pairRecords = [],
         array $convInterfaces = [],
-        ?array $fdbFallback = null
+        ?array $fdbFallback = null,
+        array $lagMembership = []
     ): array {
         $dir = $dir === 'out' ? 'out' : 'in';
+        $empty = [
+            'primary' => null,
+            'primaryIsLag' => false,
+            'primaryLagPortId' => null,
+            'primaryLagIfName' => null,
+            'primaryLagAlias' => '',
+            'primaryMemberOfLag' => null,
+            'more' => 0,
+            'all' => [],
+            'tooltipItems' => [],
+            'dir' => $dir,
+            'source' => 'none',
+            'fdb' => null,
+        ];
         $trimmed = trim($address);
         if ($trimmed === '' || strcasecmp($trimmed, 'Other') === 0) {
-            return ['primary' => null, 'more' => 0, 'all' => [], 'dir' => $dir, 'source' => 'none', 'fdb' => null];
+            return $empty;
         }
 
         $bucket = [];
@@ -1314,13 +1599,22 @@ final class FlowFormatter
         }
 
         if ($bucket !== []) {
-            arsort($bucket, SORT_NUMERIC);
-            $all = array_values(array_map('strval', array_keys($bucket)));
+            $entries = self::collapseDirectionPorts($bucket, $lagMembership);
+            if ($entries === []) {
+                return $empty;
+            }
+            $first = $entries[0];
 
             return [
-                'primary' => $all[0],
-                'more' => max(0, count($all) - 1),
-                'all' => $all,
+                'primary' => $first['label'],
+                'primaryIsLag' => $first['isLag'],
+                'primaryLagPortId' => $first['lagPortId'],
+                'primaryLagIfName' => $first['lagIfName'],
+                'primaryLagAlias' => $first['lagAlias'],
+                'primaryMemberOfLag' => $first['memberOfLag'],
+                'more' => max(0, count($entries) - 1),
+                'all' => array_values(array_column($entries, 'label')),
+                'tooltipItems' => array_values(array_column($entries, 'tooltipItem')),
                 'dir' => $dir,
                 'source' => 'flow',
                 'fdb' => null,
@@ -1330,23 +1624,33 @@ final class FlowFormatter
         // Existing FDB / local device port fallback when no flow interface was observed in this direction.
         if (is_array($fdbFallback) && self::isUsableInterfaceName($fdbFallback['ifName'] ?? null)) {
             $fdbName = (string) $fdbFallback['ifName'];
+            $entries = self::collapseDirectionPorts([$fdbName => 1.0], $lagMembership);
+            $first = $entries[0] ?? null;
 
             return [
-                'primary' => $fdbName,
+                'primary' => $first !== null ? $first['label'] : $fdbName,
+                'primaryIsLag' => $first !== null && $first['isLag'],
+                'primaryLagPortId' => $first !== null ? $first['lagPortId'] : null,
+                'primaryLagIfName' => $first !== null ? $first['lagIfName'] : null,
+                'primaryLagAlias' => $first !== null ? $first['lagAlias'] : '',
+                'primaryMemberOfLag' => $first !== null ? $first['memberOfLag'] : null,
                 'more' => 0,
-                'all' => [$fdbName],
+                'all' => [$first !== null ? $first['label'] : $fdbName],
+                'tooltipItems' => [$first !== null ? $first['tooltipItem'] : $fdbName],
                 'dir' => $dir,
                 'source' => 'fdb',
                 'fdb' => $fdbFallback,
             ];
         }
 
-        return ['primary' => null, 'more' => 0, 'all' => [], 'dir' => $dir, 'source' => 'none', 'fdb' => null];
+        return $empty;
     }
 
     /**
      * Format switch port lists as one line per direction for tooltips:
      *   "In: 2/1/21, 1/1/24\nOut: 1/1/23, 0/4"
+     * Uses `; ` on a line whenever an item expands a collapsed LAG ("LAG 4: 1/1/23, 2/1/23; 1/1/9")
+     * so standalone ports or other LAGs are never misread as members of the first LAG.
      *
      * @param list<string> $inPorts
      * @param list<string> $outPorts
@@ -1364,15 +1668,24 @@ final class FlowFormatter
 
             return array_keys($seen);
         };
+        $joinLine = static function (array $items): string {
+            foreach ($items as $item) {
+                if (str_contains($item, ': ')) {
+                    return implode('; ', $items);
+                }
+            }
+
+            return implode(', ', $items);
+        };
 
         $lines = [];
         $inList = $clean($inPorts);
         $outList = $clean($outPorts);
         if ($inList !== []) {
-            $lines[] = 'In: '.implode(', ', $inList);
+            $lines[] = 'In: '.$joinLine($inList);
         }
         if ($outList !== []) {
-            $lines[] = 'Out: '.implode(', ', $outList);
+            $lines[] = 'Out: '.$joinLine($outList);
         }
 
         return implode("\n", $lines);
@@ -1383,15 +1696,16 @@ final class FlowFormatter
      * conversation pair across Top conversations and Conversation explorer.
      *
      * Combines separate ingress-only and egress-only `byPair` records by direction, counts
-     * only additional distinct ports in `moreCount`, lists all ports by direction in
-     * `moreTooltip`, and never shows switch ports for "Other" on either side.
+     * only additional distinct logical ports/LAGs in `moreCount`, lists all ports by direction
+     * in `moreTooltip`, and never shows switch ports for "Other" on either side.
      *
      * @param array<string,mixed> $convInterfaces
      * @param ?array<string,mixed> $fallbackSrc
      * @param ?array<string,mixed> $fallbackDst
+     * @param array<string,array{lagPortId:int,lagIfName:string,lagLabel:string,lagAlias?:string,isLag:bool}> $lagMembership
      * @return array{
-     *   in:array{primary:?string,more:int,all:list<string>,dir:string,source:string,fdb:?array<string,mixed>},
-     *   out:array{primary:?string,more:int,all:list<string>,dir:string,source:string,fdb:?array<string,mixed>},
+     *   in:array{primary:?string,primaryIsLag:bool,primaryLagPortId:?int,primaryLagIfName:?string,primaryLagAlias:string,primaryMemberOfLag:?string,more:int,all:list<string>,tooltipItems:list<string>,dir:string,source:string,fdb:?array<string,mixed>},
+     *   out:array{primary:?string,primaryIsLag:bool,primaryLagPortId:?int,primaryLagIfName:?string,primaryLagAlias:string,primaryMemberOfLag:?string,more:int,all:list<string>,tooltipItems:list<string>,dir:string,source:string,fdb:?array<string,mixed>},
      *   srcIsOther:bool,
      *   dstIsOther:bool,
      *   moreCount:int,
@@ -1403,7 +1717,8 @@ final class FlowFormatter
         string $destination,
         array $convInterfaces = [],
         ?array $fallbackSrc = null,
-        ?array $fallbackDst = null
+        ?array $fallbackDst = null,
+        array $lagMembership = []
     ): array {
         $srcTrim = trim($source);
         $dstTrim = trim($destination);
@@ -1413,8 +1728,8 @@ final class FlowFormatter
         $byPair = is_array($convInterfaces['byPair'] ?? null) ? $convInterfaces['byPair'] : [];
         $pairRecords = is_array($byPair[$srcTrim."\0".$dstTrim] ?? null) ? $byPair[$srcTrim."\0".$dstTrim] : [];
 
-        $in = self::resolveDirectionPorts($srcTrim, 'in', $pairRecords, $convInterfaces, $srcIsOther ? null : $fallbackSrc);
-        $out = self::resolveDirectionPorts($dstTrim, 'out', $pairRecords, $convInterfaces, $dstIsOther ? null : $fallbackDst);
+        $in = self::resolveDirectionPorts($srcTrim, 'in', $pairRecords, $convInterfaces, $srcIsOther ? null : $fallbackSrc, $lagMembership);
+        $out = self::resolveDirectionPorts($dstTrim, 'out', $pairRecords, $convInterfaces, $dstIsOther ? null : $fallbackDst, $lagMembership);
 
         $shownPrimary = [];
         if ($in['primary'] !== null) {
@@ -1442,7 +1757,7 @@ final class FlowFormatter
             'srcIsOther' => $srcIsOther,
             'dstIsOther' => $dstIsOther,
             'moreCount' => count($extraDistinct),
-            'moreTooltip' => self::formatDirectionPortsTooltip($in['all'], $out['all']),
+            'moreTooltip' => self::formatDirectionPortsTooltip($in['tooltipItems'], $out['tooltipItems']),
         ];
     }
 
@@ -1462,6 +1777,7 @@ final class FlowFormatter
      * @param list<array{source:string,destination:string,bps:float}> $conversations
      * @param array<string,mixed> $convInterfaces
      * @param array<string,mixed> $servicePorts
+     * @param array<string,array{lagPortId:int,lagIfName:string,lagLabel:string,lagAlias?:string,isLag:bool}> $lagMembership
      * @return array{
      *     groupBy:string,
      *     conversationCount:int,
@@ -1471,7 +1787,7 @@ final class FlowFormatter
      *         address:string,
      *         isOther:bool,
      *         totalBps:float,
-     *         port:array{primary:?string,more:int,all:list<string>,dir:string},
+     *         port:array{primary:?string,primaryIsLag:bool,primaryLagPortId:?int,primaryLagIfName:?string,primaryLagAlias:string,primaryMemberOfLag:?string,more:int,all:list<string>,tooltipItems:list<string>,dir:string},
      *         totalPeerCount:int,
      *         morePeerCount:int,
      *         peers:list<array{
@@ -1480,7 +1796,7 @@ final class FlowFormatter
      *             destination:string,
      *             isOther:bool,
      *             bps:float,
-     *             port:array{primary:?string,more:int,all:list<string>,dir:string},
+     *             port:array{primary:?string,primaryIsLag:bool,primaryLagPortId:?int,primaryLagIfName:?string,primaryLagAlias:string,primaryMemberOfLag:?string,more:int,all:list<string>,tooltipItems:list<string>,dir:string},
      *             service:array{ports:list<array<string,mixed>>,more:int}
      *         }>
      *     }>
@@ -1492,7 +1808,8 @@ final class FlowFormatter
         array $convInterfaces = [],
         array $servicePorts = [],
         int $maxGroups = 8,
-        int $maxPeers = 5
+        int $maxPeers = 5,
+        array $lagMembership = []
     ): array {
         $groupBy = $groupBy === 'destination' ? 'destination' : 'source';
         $parentField = $groupBy === 'destination' ? 'destination' : 'source';
@@ -1549,7 +1866,7 @@ final class FlowFormatter
                 }
 
                 // Shared exact-direction port helper (returns null immediately for "Other").
-                $peerPortResolved = self::resolveDirectionPorts($peerAddr, $childPortDir, $pairRecords, $convInterfaces);
+                $peerPortResolved = self::resolveDirectionPorts($peerAddr, $childPortDir, $pairRecords, $convInterfaces, null, $lagMembership);
 
                 $svc = is_array($svcByPair[$pairKey] ?? null) ? $svcByPair[$pairKey] : ['ports' => [], 'more' => 0];
                 $allPeers[] = [
@@ -1560,8 +1877,14 @@ final class FlowFormatter
                     'bps' => $row['bps'],
                     'port' => [
                         'primary' => $peerPortResolved['primary'],
+                        'primaryIsLag' => $peerPortResolved['primaryIsLag'],
+                        'primaryLagPortId' => $peerPortResolved['primaryLagPortId'],
+                        'primaryLagIfName' => $peerPortResolved['primaryLagIfName'],
+                        'primaryLagAlias' => $peerPortResolved['primaryLagAlias'],
+                        'primaryMemberOfLag' => $peerPortResolved['primaryMemberOfLag'],
                         'more' => $peerPortResolved['more'],
                         'all' => $peerPortResolved['all'],
+                        'tooltipItems' => $peerPortResolved['tooltipItems'],
                         'dir' => $peerPortResolved['dir'],
                     ],
                     'service' => [
@@ -1571,7 +1894,7 @@ final class FlowFormatter
                 ];
             }
 
-            $parentPortResolved = self::resolveDirectionPorts((string) $parentAddr, $parentPortDir, $groupPairRecords, $convInterfaces);
+            $parentPortResolved = self::resolveDirectionPorts((string) $parentAddr, $parentPortDir, $groupPairRecords, $convInterfaces, null, $lagMembership);
 
             $realPeers = [];
             $otherPeers = [];
@@ -1595,8 +1918,14 @@ final class FlowFormatter
                 'totalBps' => $groupTotal,
                 'port' => [
                     'primary' => $parentPortResolved['primary'],
+                    'primaryIsLag' => $parentPortResolved['primaryIsLag'],
+                    'primaryLagPortId' => $parentPortResolved['primaryLagPortId'],
+                    'primaryLagIfName' => $parentPortResolved['primaryLagIfName'],
+                    'primaryLagAlias' => $parentPortResolved['primaryLagAlias'],
+                    'primaryMemberOfLag' => $parentPortResolved['primaryMemberOfLag'],
                     'more' => $parentPortResolved['more'],
                     'all' => $parentPortResolved['all'],
+                    'tooltipItems' => $parentPortResolved['tooltipItems'],
                     'dir' => $parentPortResolved['dir'],
                 ],
                 'totalPeerCount' => count($allPeers),

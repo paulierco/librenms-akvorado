@@ -8,6 +8,7 @@ use App\Models\Device;
 use Illuminate\Contracts\View\View;
 use LibreNMS\Interfaces\Plugins\Hooks\DeviceOverviewHook;
 use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
+use LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers;
 use LibreNMS\Plugins\AkvoradoFlow\Services\TrafficService;
 
 final class DeviceOverview implements DeviceOverviewHook
@@ -33,8 +34,9 @@ final class DeviceOverview implements DeviceOverviewHook
         $user = auth()->user();
         if (! empty($panel['ok']) && $user !== null) {
             $ports = $device->ports()->hasAccess($user)->where('deleted', 0)->where('ifIndex', '>', 0)
-                ->limit(1500)->get(['port_id', 'ifName', 'ifAlias']);
+                ->limit(1500)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias']);
             $panel['switchPortMap'] = IpEnricher::switchPortMap($ports);
+            $panel['lagMembership'] = LagMembers::forDevice($device, $ports, $user);
             $ips = IpEnricher::extractFromPanel($panel);
             $enricher = app(IpEnricher::class);
             $panel['ipDevices'] = $enricher->resolve(

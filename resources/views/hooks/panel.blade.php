@@ -158,6 +158,7 @@
         return $norm !== null ? ($ipDevices[$norm] ?? null) : null;
     };
     $switchPortMap = is_array($panel['switchPortMap'] ?? null) ? $panel['switchPortMap'] : [];
+    $lagMembership = is_array($panel['lagMembership'] ?? null) ? $panel['lagMembership'] : [];
     $localSwitchPorts = is_array($panel['localSwitchPorts'] ?? null) ? $panel['localSwitchPorts'] : [];
     $convInterfaces = is_array($panel['conversationInterfaces'] ?? null) ? $panel['conversationInterfaces'] : ['byPair' => [], 'bySource' => [], 'byDestination' => []];
     $servicePorts = is_array($panel['servicePorts'] ?? null) ? $panel['servicePorts'] : ['byPair' => [], 'bySource' => [], 'byDestination' => []];
@@ -184,12 +185,13 @@
     };
     $validIp = static fn ($value): bool => is_string($value) && $value !== '::' && (bool) filter_var($value, FILTER_VALIDATE_IP);
     $validPort = static fn ($value): bool => is_scalar($value) && preg_match('/\A[0-9]{1,5}\z/D', (string)$value) && (int)$value <= 65535;
-    $switchPortsForIp = static function (string $ip, string $side) use ($fmt, $convInterfaces, $localPortForIp, $validIp): array {
+    $switchPortsForIp = static function (string $ip, string $side) use ($fmt, $convInterfaces, $localPortForIp, $validIp, $lagMembership): array {
         return $fmt::resolveTalkerSwitchPorts(
             $ip,
             $side,
             $convInterfaces,
-            $validIp($ip) ? $localPortForIp($ip) : null
+            $validIp($ip) ? $localPortForIp($ip) : null,
+            $lagMembership
         );
     };
     $servicePortsForIp = static function (string $ip, string $side) use ($servicePorts): array {
@@ -938,7 +940,7 @@
                                     $pairSvcs = $servicePorts['byPair'][$pairKey] ?? ['ports' => [], 'more' => 0];
                                     $fbSrcPort = $localPortForIp($srcIp);
                                     $fbDstPort = $localPortForIp($dstIp);
-                                    $pairPorts = $fmt::resolvePairSwitchPorts($srcIp, $dstIp, $convInterfaces, $fbSrcPort, $fbDstPort);
+                                    $pairPorts = $fmt::resolvePairSwitchPorts($srcIp, $dstIp, $convInterfaces, $fbSrcPort, $fbDstPort, $lagMembership);
                                     $srcHost = $hostCell::fromEnrichment(
                                         $srcIp,
                                         $srcDev,
@@ -967,8 +969,8 @@
             @php
                 $whoConvs = is_array($panel['conversations'] ?? null) ? $panel['conversations'] : [];
                 $whoTables = [
-                    'source' => $fmt::whoTalksToWhom($whoConvs, 'source', $convInterfaces, $servicePorts, 8, 5),
-                    'destination' => $fmt::whoTalksToWhom($whoConvs, 'destination', $convInterfaces, $servicePorts, 8, 5),
+                    'source' => $fmt::whoTalksToWhom($whoConvs, 'source', $convInterfaces, $servicePorts, 8, 5, $lagMembership),
+                    'destination' => $fmt::whoTalksToWhom($whoConvs, 'destination', $convInterfaces, $servicePorts, 8, 5, $lagMembership),
                 ];
             @endphp
             <div class="akv-card akv-full akv-pad akv-section" data-akv-section="talkers" hidden>
@@ -1010,24 +1012,30 @@
                                             );
                                             $gPort = $grp['port'];
                                             $gPortName = $gPort['primary'];
-                                            $gPortMeta = $gPortName !== null ? ($switchPortMap[$gPortName] ?? null) : null;
-                                            $gPortTooltip = $gPort['all'] !== []
+                                            $gPortIsLag = !empty($gPort['primaryIsLag']);
+                                            $gPortMeta = $gPortName !== null ? ($switchPortMap[$gPortIsLag ? ($gPort['primaryLagIfName'] ?? $gPortName) : $gPortName] ?? null) : null;
+                                            $gPortId = $gPortIsLag ? ($gPort['primaryLagPortId'] ?? ($gPortMeta['port_id'] ?? null)) : ($gPortMeta['port_id'] ?? null);
+                                            $gPortAlias = $gPortIsLag
+                                                ? (string) (($gPort['primaryLagAlias'] ?? '') !== '' ? $gPort['primaryLagAlias'] : ($gPortMeta['ifAlias'] ?? ''))
+                                                : (string) ($gPortMeta['ifAlias'] ?? '');
+                                            $gTipItems = !empty($gPort['tooltipItems']) && is_array($gPort['tooltipItems']) ? $gPort['tooltipItems'] : $gPort['all'];
+                                            $gPortTooltip = $gTipItems !== []
                                                 ? $fmt::formatDirectionPortsTooltip(
-                                                    $gPort['dir'] === 'out' ? [] : $gPort['all'],
-                                                    $gPort['dir'] === 'out' ? $gPort['all'] : []
+                                                    $gPort['dir'] === 'out' ? [] : $gTipItems,
+                                                    $gPort['dir'] === 'out' ? $gTipItems : []
                                                 )
                                                 : '';
-                                            $gBadgeTip = $gPortTooltip.($gPortMeta !== null && $gPortMeta['ifAlias'] !== '' ? ' — '.$gPortMeta['ifAlias'] : '');
+                                            $gBadgeTip = $gPortTooltip.(count($gTipItems) === 1 && $gPortAlias !== '' ? ' — '.$gPortAlias : '');
                                         @endphp
                                         <tr class="akv-who-group{{ $gIsOther ? ' is-other' : '' }}">
                                             <td>@include('akvorado-flow::partials.host-cell', ['host' => $gHost, 'filterLink' => true])</td>
                                             <td>
                                                 @if($gPortName !== null)
                                                     <span class="akv-port-cell">
-                                                        @if($canDrill && $gPortMeta !== null)
-                                                            <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $gPortMeta['port_id'], 'lag_members' => null]) }}" data-akv-tip="{{ $gBadgeTip }}" aria-description="{{ $gBadgeTip }}">{{ $gPortName }}</a>
+                                                        @if($canDrill && $gPortId)
+                                                            <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $gPortId, 'lag_members' => $gPortIsLag ? '1' : null]) }}" data-akv-tip="{{ $gBadgeTip }}" aria-description="{{ $gBadgeTip }}">{{ $gPortName }}</a>
                                                         @else
-                                                            <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $gPortTooltip }}" aria-description="{{ $gPortTooltip }}">{{ $gPortName }}</span>
+                                                            <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $gBadgeTip }}" aria-description="{{ $gBadgeTip }}">{{ $gPortName }}</span>
                                                         @endif
                                                         @if($gPort['more'] > 0)
                                                             <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $gPortTooltip }}" aria-label="{{ $gPort['more'] }} additional switch {{ $gPort['more'] === 1 ? 'port' : 'ports' }}. {{ $gPortTooltip }}">+{{ $gPort['more'] }}</span>
@@ -1054,14 +1062,20 @@
                                                 );
                                                 $pPort = $peer['port'];
                                                 $pPortName = $pPort['primary'];
-                                                $pPortMeta = $pPortName !== null ? ($switchPortMap[$pPortName] ?? null) : null;
-                                                $pPortTooltip = $pPort['all'] !== []
+                                                $pPortIsLag = !empty($pPort['primaryIsLag']);
+                                                $pPortMeta = $pPortName !== null ? ($switchPortMap[$pPortIsLag ? ($pPort['primaryLagIfName'] ?? $pPortName) : $pPortName] ?? null) : null;
+                                                $pPortId = $pPortIsLag ? ($pPort['primaryLagPortId'] ?? ($pPortMeta['port_id'] ?? null)) : ($pPortMeta['port_id'] ?? null);
+                                                $pPortAlias = $pPortIsLag
+                                                    ? (string) (($pPort['primaryLagAlias'] ?? '') !== '' ? $pPort['primaryLagAlias'] : ($pPortMeta['ifAlias'] ?? ''))
+                                                    : (string) ($pPortMeta['ifAlias'] ?? '');
+                                                $pTipItems = !empty($pPort['tooltipItems']) && is_array($pPort['tooltipItems']) ? $pPort['tooltipItems'] : $pPort['all'];
+                                                $pPortTooltip = $pTipItems !== []
                                                     ? $fmt::formatDirectionPortsTooltip(
-                                                        $pPort['dir'] === 'out' ? [] : $pPort['all'],
-                                                        $pPort['dir'] === 'out' ? $pPort['all'] : []
+                                                        $pPort['dir'] === 'out' ? [] : $pTipItems,
+                                                        $pPort['dir'] === 'out' ? $pTipItems : []
                                                     )
                                                     : '';
-                                                $pBadgeTip = $pPortTooltip.($pPortMeta !== null && $pPortMeta['ifAlias'] !== '' ? ' — '.$pPortMeta['ifAlias'] : '');
+                                                $pBadgeTip = $pPortTooltip.(count($pTipItems) === 1 && $pPortAlias !== '' ? ' — '.$pPortAlias : '');
                                             @endphp
                                             <tr class="akv-who-peer{{ $pIsOther ? ' is-other' : '' }}">
                                                 <td>
@@ -1073,10 +1087,10 @@
                                                 <td>
                                                     @if($pPortName !== null)
                                                         <span class="akv-port-cell">
-                                                            @if($canDrill && $pPortMeta !== null)
-                                                                <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $pPortMeta['port_id'], 'lag_members' => null]) }}" data-akv-tip="{{ $pBadgeTip }}" aria-description="{{ $pBadgeTip }}">{{ $pPortName }}</a>
+                                                            @if($canDrill && $pPortId)
+                                                                <a class="akv-port-badge" data-akv-filter-link href="{{ $drillUrl(['port' => $pPortId, 'lag_members' => $pPortIsLag ? '1' : null]) }}" data-akv-tip="{{ $pBadgeTip }}" aria-description="{{ $pBadgeTip }}">{{ $pPortName }}</a>
                                                             @else
-                                                                <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $pPortTooltip }}" aria-description="{{ $pPortTooltip }}">{{ $pPortName }}</span>
+                                                                <span class="akv-port-badge" tabindex="0" data-akv-tip="{{ $pBadgeTip }}" aria-description="{{ $pBadgeTip }}">{{ $pPortName }}</span>
                                                             @endif
                                                             @if($pPort['more'] > 0)
                                                                 <span class="akv-port-more" tabindex="0" role="button" data-akv-tip="{{ $pPortTooltip }}" aria-label="{{ $pPort['more'] }} additional switch {{ $pPort['more'] === 1 ? 'port' : 'ports' }}. {{ $pPortTooltip }}">+{{ $pPort['more'] }}</span>
@@ -1149,7 +1163,7 @@
                                 $svcTip = (string) ($svcRes['tooltip'] ?? '');
                                 $fbSrcPort = $localPortForIp($srcIp);
                                 $fbDstPort = $localPortForIp($dstIp);
-                                $pairPorts = $fmt::resolvePairSwitchPorts($srcIp, $dstIp, $convInterfaces, $fbSrcPort, $fbDstPort);
+                                $pairPorts = $fmt::resolvePairSwitchPorts($srcIp, $dstIp, $convInterfaces, $fbSrcPort, $fbDstPort, $lagMembership);
                                 $srcHost = $hostCell::fromEnrichment(
                                     $srcIp,
                                     $srcDev,

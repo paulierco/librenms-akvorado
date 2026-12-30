@@ -118,6 +118,9 @@ namespace App\Models {
         public int $device_id;
         public int $high_ifIndex;
         public int $low_ifIndex;
+        public ?int $high_port_id;
+        public ?int $low_port_id;
+        public ?string $ifStackStatus;
     }
 
     class User extends Model

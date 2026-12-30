@@ -11,53 +11,67 @@
             $pairIfs = is_array($pairIfs ?? null) ? $pairIfs : [];
             $fallbackSrc = is_array($fallbackSrc ?? null) ? $fallbackSrc : null;
             $fallbackDst = is_array($fallbackDst ?? null) ? $fallbackDst : null;
+            $lagMapArg = is_array($lagMembership ?? null) ? $lagMembership : [];
             $resolvedPair = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::resolvePairSwitchPorts(
                 'src',
                 'dst',
                 ['byPair' => ["src\0dst" => $pairIfs]],
                 $fallbackSrc,
-                $fallbackDst
+                $fallbackDst,
+                $lagMapArg
             );
         }
-        $inInfo = $resolvedPair['in'] ?? ['primary' => null, 'all' => [], 'source' => 'none', 'fdb' => null];
-        $outInfo = $resolvedPair['out'] ?? ['primary' => null, 'all' => [], 'source' => 'none', 'fdb' => null];
+        $inInfo = $resolvedPair['in'] ?? ['primary' => null, 'all' => [], 'tooltipItems' => [], 'source' => 'none', 'fdb' => null];
+        $outInfo = $resolvedPair['out'] ?? ['primary' => null, 'all' => [], 'tooltipItems' => [], 'source' => 'none', 'fdb' => null];
         $inName = $inInfo['primary'] ?? null;
         $outName = $outInfo['primary'] ?? null;
+        $inIsLag = !empty($inInfo['primaryIsLag']);
+        $outIsLag = !empty($outInfo['primaryIsLag']);
         $inIsFdb = ($inInfo['source'] ?? 'none') === 'fdb';
         $outIsFdb = ($outInfo['source'] ?? 'none') === 'fdb';
         $inFdb = is_array($inInfo['fdb'] ?? null) ? $inInfo['fdb'] : null;
         $outFdb = is_array($outInfo['fdb'] ?? null) ? $outInfo['fdb'] : null;
-        $inMeta = $inName !== null ? ($switchPortMap[$inName] ?? null) : null;
-        $outMeta = $outName !== null ? ($switchPortMap[$outName] ?? null) : null;
-        $inPortId = $inIsFdb ? ($inFdb['port_id'] ?? ($inMeta['port_id'] ?? null)) : ($inMeta['port_id'] ?? null);
-        $outPortId = $outIsFdb ? ($outFdb['port_id'] ?? ($outMeta['port_id'] ?? null)) : ($outMeta['port_id'] ?? null);
-        $inAlias = $inIsFdb ? (string) ($inFdb['ifAlias'] ?? ($inMeta['ifAlias'] ?? '')) : (string) ($inMeta['ifAlias'] ?? '');
-        $outAlias = $outIsFdb ? (string) ($outFdb['ifAlias'] ?? ($outMeta['ifAlias'] ?? '')) : (string) ($outMeta['ifAlias'] ?? '');
+        $inMeta = $inName !== null ? ($switchPortMap[$inIsLag ? ($inInfo['primaryLagIfName'] ?? $inName) : $inName] ?? null) : null;
+        $outMeta = $outName !== null ? ($switchPortMap[$outIsLag ? ($outInfo['primaryLagIfName'] ?? $outName) : $outName] ?? null) : null;
+        $inPortId = $inIsLag
+            ? ($inInfo['primaryLagPortId'] ?? ($inMeta['port_id'] ?? null))
+            : ($inIsFdb ? ($inFdb['port_id'] ?? ($inMeta['port_id'] ?? null)) : ($inMeta['port_id'] ?? null));
+        $outPortId = $outIsLag
+            ? ($outInfo['primaryLagPortId'] ?? ($outMeta['port_id'] ?? null))
+            : ($outIsFdb ? ($outFdb['port_id'] ?? ($outMeta['port_id'] ?? null)) : ($outMeta['port_id'] ?? null));
+        $inAlias = $inIsLag
+            ? (string) (($inInfo['primaryLagAlias'] ?? '') !== '' ? $inInfo['primaryLagAlias'] : ($inMeta['ifAlias'] ?? ''))
+            : ($inIsFdb ? (string) ($inFdb['ifAlias'] ?? ($inMeta['ifAlias'] ?? '')) : (string) ($inMeta['ifAlias'] ?? ''));
+        $outAlias = $outIsLag
+            ? (string) (($outInfo['primaryLagAlias'] ?? '') !== '' ? $outInfo['primaryLagAlias'] : ($outMeta['ifAlias'] ?? ''))
+            : ($outIsFdb ? (string) ($outFdb['ifAlias'] ?? ($outMeta['ifAlias'] ?? '')) : (string) ($outMeta['ifAlias'] ?? ''));
+        $inTipItems = !empty($inInfo['tooltipItems']) && is_array($inInfo['tooltipItems']) ? $inInfo['tooltipItems'] : ($inInfo['all'] ?: ($inName !== null ? [$inName] : []));
+        $outTipItems = !empty($outInfo['tooltipItems']) && is_array($outInfo['tooltipItems']) ? $outInfo['tooltipItems'] : ($outInfo['all'] ?: ($outName !== null ? [$outName] : []));
         $srcIsOther = !empty($resolvedPair['srcIsOther']);
         $dstIsOther = !empty($resolvedPair['dstIsOther']);
         $moreCount = (int) ($resolvedPair['moreCount'] ?? 0);
         $moreTooltip = (string) ($resolvedPair['moreTooltip'] ?? '');
         $inTooltip = $inName !== null
-            ? ('In: '.implode(', ', $inInfo['all'] ?: [$inName])
-                .($inAlias !== '' ? ' — '.$inAlias : '')
+            ? (\LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::formatDirectionPortsTooltip($inTipItems, [])
+                .(count($inTipItems) === 1 && $inAlias !== '' ? ' — '.$inAlias : '')
                 .($inIsFdb ? "\nSource learned via FDB".(!empty($inFdb['vlan']) ? ' (VLAN '.$inFdb['vlan'].')' : '') : ''))
             : '';
         $outTooltip = $outName !== null
-            ? ('Out: '.implode(', ', $outInfo['all'] ?: [$outName])
-                .($outAlias !== '' ? ' — '.$outAlias : '')
+            ? (\LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::formatDirectionPortsTooltip([], $outTipItems)
+                .(count($outTipItems) === 1 && $outAlias !== '' ? ' — '.$outAlias : '')
                 .($outIsFdb ? "\nDestination learned via FDB".(!empty($outFdb['vlan']) ? ' (VLAN '.$outFdb['vlan'].')' : '') : ''))
             : '';
-        $bothSameTooltip = ($inName !== null && $outName !== null && $inName === $outName)
-            ? (\LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::formatDirectionPortsTooltip($inInfo['all'] ?: [$inName], $outInfo['all'] ?: [$outName])
+        $bothSameTooltip = ($inName !== null && $outName !== null && $inName === $outName && $inIsLag === $outIsLag)
+            ? (\LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::formatDirectionPortsTooltip($inTipItems, $outTipItems)
                 .($inAlias !== '' ? "\n".$inAlias : ''))
             : '';
     @endphp
     @if($inName === null && $outName === null)
         <span class="text-muted">—</span>
-    @elseif($inName !== null && $outName !== null && $inName === $outName)
+    @elseif($inName !== null && $outName !== null && $inName === $outName && $inIsLag === $outIsLag)
         <span class="akv-port-cell">
             @if($canDrill && $inPortId)
-                <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $bothSameTooltip }}" aria-description="{{ str_replace("\n", '; ', $bothSameTooltip) }}">{{ $inName }}</a>
+                <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => $inIsLag ? '1' : null]) }}" data-akv-tip="{{ $bothSameTooltip }}" aria-description="{{ str_replace("\n", '; ', $bothSameTooltip) }}">{{ $inName }}</a>
             @else
                 <span class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $bothSameTooltip }}" aria-description="{{ str_replace("\n", '; ', $bothSameTooltip) }}">{{ $inName }}</span>
             @endif
@@ -70,7 +84,7 @@
             @if($inName !== null)
                 @if($outName === null && !$dstIsOther)<span class="akv-port-dir">in:</span>@endif
                 @if($canDrill && $inPortId)
-                    <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $inTooltip }}" aria-description="{{ str_replace("\n", '; ', $inTooltip) }}">{{ $inName }}</a>
+                    <a class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $inPortId, 'lag_members' => $inIsLag ? '1' : null]) }}" data-akv-tip="{{ $inTooltip }}" aria-description="{{ str_replace("\n", '; ', $inTooltip) }}">{{ $inName }}</a>
                 @else
                     <span class="akv-port-badge {{ $inIsFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $inTooltip }}" aria-description="{{ str_replace("\n", '; ', $inTooltip) }}">{{ $inName }}</span>
                 @endif
@@ -83,7 +97,7 @@
             @if($outName !== null)
                 @if($inName === null && !$srcIsOther)<span class="akv-port-dir">out:</span>@endif
                 @if($canDrill && $outPortId)
-                    <a class="akv-port-badge {{ $outIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $outPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $outTooltip }}" aria-description="{{ str_replace("\n", '; ', $outTooltip) }}">{{ $outName }}</a>
+                    <a class="akv-port-badge {{ $outIsFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $outPortId, 'lag_members' => $outIsLag ? '1' : null]) }}" data-akv-tip="{{ $outTooltip }}" aria-description="{{ str_replace("\n", '; ', $outTooltip) }}">{{ $outName }}</a>
                 @else
                     <span class="akv-port-badge {{ $outIsFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $outTooltip }}" aria-description="{{ str_replace("\n", '; ', $outTooltip) }}">{{ $outName }}</span>
                 @endif
@@ -138,7 +152,9 @@
         $swInAll = [];
         $swOutAll = [];
         foreach ($swList as $swItem) {
-            $n = (string) ($swItem['ifName'] ?? '');
+            $n = is_string($swItem['tooltipItem'] ?? null) && $swItem['tooltipItem'] !== ''
+                ? $swItem['tooltipItem']
+                : (string) ($swItem['ifName'] ?? '');
             if ($n === '') continue;
             $d = is_string($swItem['dir'] ?? null) ? $swItem['dir'] : ($swSide === 'destination' ? 'out' : 'in');
             if ($d === 'out') { $swOutAll[] = $n; } else { $swInAll[] = $n; }
@@ -163,13 +179,18 @@
             @foreach($swList as $swp)
                 @php
                     $swName = (string) ($swp['ifName'] ?? '');
-                    $swMap = $switchPortMap[$swName] ?? null;
-                    $swPortId = $swp['port_id'] ?? ($swMap['port_id'] ?? null);
-                    $swAlias = (string) ($swp['ifAlias'] ?? ($swMap['ifAlias'] ?? ''));
+                    $swIsLag = !empty($swp['isLag']);
+                    $swLookupKey = $swIsLag ? (string) ($swp['lagIfName'] ?? $swName) : $swName;
+                    $swMap = $switchPortMap[$swLookupKey] ?? null;
+                    $swPortId = $swIsLag
+                        ? ($swp['lagPortId'] ?? ($swp['port_id'] ?? ($swMap['port_id'] ?? null)))
+                        : ($swp['port_id'] ?? ($swMap['port_id'] ?? null));
+                    $swAlias = (string) (($swp['ifAlias'] ?? '') !== '' ? $swp['ifAlias'] : ($swMap['ifAlias'] ?? ''));
                     $swDir = is_string($swp['dir'] ?? null) ? $swp['dir'] : null;
                     $isFdb = ($swp['source'] ?? 'flow') === 'fdb';
                     $dirLabel = ($swDir === 'out' || ($swDir === null && $swSide === 'destination')) ? 'Out: ' : 'In: ';
-                    $swTitle = $dirLabel.$swName
+                    $swTipItem = is_string($swp['tooltipItem'] ?? null) && $swp['tooltipItem'] !== '' ? $swp['tooltipItem'] : $swName;
+                    $swTitle = $dirLabel.$swTipItem
                         .($swAlias !== '' ? ' — '.$swAlias : '')
                         .($isFdb ? "\nFDB port on this switch".(!empty($swp['vlan']) ? ' (VLAN '.$swp['vlan'].')' : '') : '');
                 @endphp
@@ -178,7 +199,7 @@
                         <span class="akv-port-dir">{{ $swDir }}:</span>
                     @endif
                     @if($canDrill && $swPortId)
-                        <a class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $swPortId, 'lag_members' => null]) }}" data-akv-tip="{{ $swTitle }}" aria-description="{{ str_replace("\n", '; ', $swTitle) }}">{{ $swName }}</a>
+                        <a class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" data-akv-filter-link href="{{ $drillUrl(['port' => $swPortId, 'lag_members' => $swIsLag ? '1' : null]) }}" data-akv-tip="{{ $swTitle }}" aria-description="{{ str_replace("\n", '; ', $swTitle) }}">{{ $swName }}</a>
                     @else
                         <span class="akv-port-badge {{ $isFdb ? 'akv-port-fdb' : '' }}" tabindex="0" data-akv-tip="{{ $swTitle }}" aria-description="{{ str_replace("\n", '; ', $swTitle) }}">{{ $swName }}</span>
                     @endif
