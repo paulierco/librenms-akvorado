@@ -595,7 +595,8 @@ final class SiteRegionalOverviewService
             $endIso = $now->format('Y-m-d\TH:i:s\Z');
             $startDt = $now->sub(new \DateInterval('PT'.$minutes.'M'));
             $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
-            $prevStartIso = $startDt->sub(new \DateInterval('PT'.$minutes.'M'))->format('Y-m-d\TH:i:s\Z');
+            $prevStartDt = $startDt->sub(new \DateInterval('PT'.$minutes.'M'));
+            $prevStartIso = $prevStartDt->format('Y-m-d\TH:i:s\Z');
             $breakdownLimit = $this->client->boundedLimit(20);
 
             $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
@@ -608,7 +609,7 @@ final class SiteRegionalOverviewService
             ]));
 
             try {
-                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy, $breakdownLimit): array {
+                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $prevStartDt, $startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy, $breakdownLimit): array {
                     $requests = [
                         'current' => [
                             'endpoint' => 'graph/line',
@@ -638,7 +639,11 @@ final class SiteRegionalOverviewService
                         ];
                     }
                     $responses = $this->client->postPool($requests);
-                    $out = [];
+                    $out = [
+                        '_queryPrevStart' => $prevStartDt->getTimestamp(),
+                        '_queryStart' => $startDt->getTimestamp(),
+                        '_queryEnd' => $now->getTimestamp(),
+                    ];
                     foreach ($responses as $k => $res) {
                         $out[$k] = $res['ok'] ? $res['data'] : null;
                     }
@@ -646,18 +651,22 @@ final class SiteRegionalOverviewService
                     return $out;
                 });
 
+                $qPrevStart = is_int($raw['_queryPrevStart'] ?? null) ? $raw['_queryPrevStart'] : $prevStartDt->getTimestamp();
+                $qStart = is_int($raw['_queryStart'] ?? null) ? $raw['_queryStart'] : $startDt->getTimestamp();
+                $qEnd = is_int($raw['_queryEnd'] ?? null) ? $raw['_queryEnd'] : $now->getTimestamp();
+
                 if (is_array($raw['current'] ?? null)) {
-                    $curLine = FlowFormatter::line($raw['current'], 'l3bps', $minutes);
+                    $curLine = FlowFormatter::line($raw['current'], 'l3bps', $minutes, false, $qEnd, $qStart);
                     $observedTrafficBps = (float) ($curLine['avg'] ?? 0.0);
                     $observedTrafficIncomplete = false;
                 }
                 if (is_array($raw['previous'] ?? null)) {
-                    $prevLine = FlowFormatter::line($raw['previous'], 'l3bps', $minutes, true);
+                    $prevLine = FlowFormatter::line($raw['previous'], 'l3bps', $minutes, true, $qStart, $qPrevStart);
                     $previousTrafficBps = (float) ($prevLine['avg'] ?? 0.0);
                     $deltaPercent = $observedTrafficBps !== null ? self::percentDelta($observedTrafficBps, $previousTrafficBps) : null;
                 }
                 if ($isAkvoradoDim && is_array($raw['breakdown'] ?? null)) {
-                    foreach (FlowFormatter::rankings($raw['breakdown'], 'l3bps', $breakdownLimit, $groupBy) as $row) {
+                    foreach (FlowFormatter::rankings($raw['breakdown'], 'l3bps', $breakdownLimit, $groupBy, $qEnd, $qStart) as $row) {
                         $label = trim((string) ($row['label'] ?? ''));
                         if ($label === '' || $label === '??') {
                             $label = 'Other / Unclassified';

@@ -164,7 +164,7 @@ final class QosAnalysisService
 
         $advertised = $this->client->advertisedDimensions() ?? [];
         $dscpDim = null;
-        foreach (['DSCP', 'IPTOS', 'SrcDSCP', 'DstDSCP'] as $cand) {
+        foreach (['DSCP', 'Dscp', 'IPTos', 'IPTOS', 'SrcDSCP', 'DstDSCP'] as $cand) {
             if (in_array($cand, $advertised, true)) {
                 $dscpDim = $cand;
                 break;
@@ -235,13 +235,13 @@ final class QosAnalysisService
             ]);
 
             if (! empty($res['cur_dscp']['ok']) && is_array($res['cur_dscp']['data'] ?? null)) {
-                $curRows = FlowFormatter::rankings($res['cur_dscp']['data'], 'l3bps', $dscpLimit, $dscpDim);
+                $curRows = FlowFormatter::rankings($res['cur_dscp']['data'], 'l3bps', $dscpLimit, $dscpDim, $endTs, $startTs);
             }
             if (! empty($res['prev_dscp']['ok']) && is_array($res['prev_dscp']['data'] ?? null)) {
-                $prevRows = FlowFormatter::rankings($res['prev_dscp']['data'], 'l3bps', $dscpLimit, $dscpDim);
+                $prevRows = FlowFormatter::rankings($res['prev_dscp']['data'], 'l3bps', $dscpLimit, $dscpDim, $startTs, $startTs - $span);
             }
             if (! empty($res['unmarked_sip']['ok']) && is_array($res['unmarked_sip']['data'] ?? null)) {
-                $unmarkedVoice = (float) (FlowFormatter::line($res['unmarked_sip']['data'], 'l3bps', $minutes, true)['avg'] ?? 0.0) > 0.0;
+                $unmarkedVoice = (float) (FlowFormatter::line($res['unmarked_sip']['data'], 'l3bps', $minutes, true, $endTs, $startTs)['avg'] ?? 0.0) > 0.0;
             }
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: QoS analysis query failed', ['exception_type' => get_class($e)]);

@@ -68,11 +68,17 @@ final class McpResponseFormatter
         ];
 
         if ($includePoints) {
-            $out['points'] = self::downsampleSeries(
-                is_array($curve['timestamps'] ?? null) ? $curve['timestamps'] : [],
-                is_array($curve['nullableSamples'] ?? null) ? $curve['nullableSamples'] : (is_array($curve['samples'] ?? null) ? $curve['samples'] : []),
-                $s
-            );
+            $usePlot = ! empty($curve['partialTailExcluded']) && is_array($curve['plotTimestamps'] ?? null);
+            $tsList = $usePlot
+                ? $curve['plotTimestamps']
+                : (is_array($curve['timestamps'] ?? null) ? $curve['timestamps'] : []);
+            $valList = is_array($curve['nullableSamples'] ?? null)
+                ? $curve['nullableSamples']
+                : (is_array($curve['samples'] ?? null) ? $curve['samples'] : []);
+            if ($usePlot) {
+                $valList = array_slice($valList, 0, count($tsList));
+            }
+            $out['points'] = self::downsampleSeries($tsList, $valList, $s);
         }
 
         return $out;

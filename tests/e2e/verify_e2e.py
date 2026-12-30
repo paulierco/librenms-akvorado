@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Real HTTP end-to-end verification suite for LibreNMS Akvorado (v0.39.0).
+Real HTTP end-to-end verification suite for LibreNMS Akvorado (v0.39.1).
 
 Executes A2 pre-check and A4 checks #1-#10 strictly through real HTTP requests
 against the running Akvorado Console API and LibreNMS web/REST/MCP endpoints.
@@ -61,7 +61,7 @@ class LibreNmsHttpSession:
             url,
             headers={
                 "Accept": "text/html,application/xhtml+xml,application/json",
-                "User-Agent": "librenms-akvorado-e2e/0.39.0",
+                "User-Agent": "librenms-akvorado-e2e/0.39.1",
             },
         )
         t0 = time.monotonic()
@@ -912,6 +912,62 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     record("A4 #4 Double-counting check", True, "S2 recommends 'Leaving only'; S1 reports 'double counting was not detected'")
 
     # -------------------------------------------------------------------------
+    # Points 16 & 17: Real-system S2 double-counting check with two busy chassis
+    # links without flow records (once with "VFL" in ifDescr, once without),
+    # plus a busy normal port without sFlow that must stay visible in the list.
+    # -------------------------------------------------------------------------
+    try:
+        # 16A: Two busy AOS7 VFL ports (1/1/25, 1/1/26, 3 Mbps RRD each, no sFlow) -> excluded from Whole switch SNMP (80 Mbps)
+        docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "set-s2-chassis-links", "vfl"])
+        st_vfl, body_vfl, _ = admin_sess.get(f"/device/{s2['device_id']}/akvorado?section=diagnostics&check_double_counting=1")
+        vis_vfl = visible_html_text(body_vfl)
+        vfl_whole_snmp = extract_table_cell_bps(body_vfl, "Whole switch", 1)
+        if st_vfl != 200 or "Recommend: Leaving only" not in vis_vfl:
+            record("Point 16A S2 with VFL chassis links", False, f"HTTP {st_vfl}; expected 'Recommend: Leaving only'")
+        assert_within_pct(vfl_whole_snmp, 80_000_000.0, 1.0, "Point 16A Whole switch SNMP excludes VFL links (80 Mbps)")
+        if (
+            "2 port(s) identified as links between units sent no flow records and were excluded from the whole-switch SNMP total: 1/1/25, 1/1/26"
+            not in vis_vfl
+        ):
+            record("Point 16A S2 VFL note", False, f"Expected excluded inter-unit link note naming 1/1/25, 1/1/26 in visible text")
+        if "data-akv-dc-no-flow-ports" in body_vfl:
+            record("Point 16A S2 VFL no unexplained silent ports", False, "Unexpected unexplained silent-port note when only VFL links lacked flows")
+        record("Point 16A S2 with VFL chassis links", True, "Excluded 1/1/25, 1/1/26 from whole-switch SNMP (80 Mbps), explained below table, recommended Leaving only")
+
+        # 16B: Two busy non-VFL chassis links (1/1/25, 1/1/26, 3 Mbps RRD each, no sFlow) -> kept in SNMP (86 Mbps) + explained
+        docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "set-s2-chassis-links", "plain"])
+        st_pln, body_pln, _ = admin_sess.get(f"/device/{s2['device_id']}/akvorado?section=diagnostics&check_double_counting=1")
+        vis_pln = visible_html_text(body_pln)
+        pln_whole_snmp = extract_table_cell_bps(body_pln, "Whole switch", 1)
+        if st_pln != 200 or "Recommend: Leaving only" not in vis_pln:
+            record("Point 16B S2 with non-VFL chassis links", False, f"HTTP {st_pln}; expected 'Recommend: Leaving only'")
+        assert_within_pct(pln_whole_snmp, 86_000_000.0, 1.0, "Point 16B Whole switch SNMP keeps non-VFL links (86 Mbps)")
+        if (
+            "2 port(s) sent no flow records: 1/1/25, 1/1/26" not in vis_pln
+            or "This is normal for links between chassis. Otherwise, check that sFlow is enabled on them." not in vis_pln
+        ):
+            record("Point 16B S2 non-VFL note", False, "Expected no-flow ports note naming 1/1/25, 1/1/26 and chassis-link explanation")
+        record("Point 16B S2 with non-VFL chassis links", True, "Kept 1/1/25, 1/1/26 in whole-switch SNMP (86 Mbps), listed with share below table, recommended Leaving only")
+
+        # 17: Busy normal port 1/1/10 (ifAlias='Stack room uplink', 2 Mbps RRD, no sFlow) alongside VFL links -> stays visible, never hidden!
+        docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "set-s2-chassis-links", "normal-port"])
+        st_np, body_np, _ = admin_sess.get(f"/device/{s2['device_id']}/akvorado?section=diagnostics&check_double_counting=1")
+        vis_np = visible_html_text(body_np)
+        np_whole_snmp = extract_table_cell_bps(body_np, "Whole switch", 1)
+        if st_np != 200 or "Recommend: Leaving only" not in vis_np:
+            record("Point 17 S2 busy normal port without sFlow", False, f"HTTP {st_np}; expected 'Recommend: Leaving only'")
+        assert_within_pct(np_whole_snmp, 82_000_000.0, 1.0, "Point 17 Whole switch SNMP keeps normal port 1/1/10 (82 Mbps)")
+        if (
+            "1 port(s) sent no flow records: 1/1/10" not in vis_np
+            or "1/1/10 (probably" in vis_np
+            or "excluded from the whole-switch SNMP total: 1/1/25, 1/1/26" not in vis_np
+        ):
+            record("Point 17 S2 normal port visibility", False, "Expected 1/1/10 visible in no-flow list and NOT hidden as a chassis link")
+        record("Point 17 Busy normal port without sFlow", True, "VFL 1/1/25, 1/1/26 excluded; normal port 1/1/10 ('Stack room uplink') kept in SNMP (82 Mbps) and visible in no-flow list")
+    finally:
+        docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "set-s2-chassis-links", "none"])
+
+    # -------------------------------------------------------------------------
     # A4 #5: S3 LAG with ports_stack vs without ports_stack
     # -------------------------------------------------------------------------
     s3_lag_pid = s3["ports"]["0/4"]
@@ -1040,7 +1096,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         {
             "protocolVersion": "2025-11-25",
             "capabilities": {},
-            "clientInfo": {"name": "e2e-test", "version": "0.39.0"},
+            "clientInfo": {"name": "e2e-test", "version": "0.39.1"},
         },
         protocol_version="2025-11-25",
     )
@@ -1093,10 +1149,37 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     mcp_top_bps = float(mcp_convs["conversations"][0]["avg_l3_bps"])
     rest_top_bps = float(rest_convs["data"]["conversations"][0]["bps"])
     assert_within_pct(mcp_top_bps, rest_top_bps, 0.1, "A4 #7 MCP vs REST top conversation bps")
+
+    # Point 18: Also verify MCP parity with REST/Pages on Exporter Health, Top talkers, and IP Investigator
+    st_meh, body_meh, raw_meh = mcp_call(args.librenms_url, admin_token, "tools/call", {"name": "get_exporter_health", "arguments": {}})
+    if st_meh != 200:
+        record("Point 18 MCP get_exporter_health", False, f"HTTP {st_meh}: {raw_meh[:250]}")
+    meh_data = extract_mcp_structured(body_meh)
+    meh_s1 = [e for e in (meh_data.get("exporters") or []) if e.get("hostname") == "s1-ingress.example.net"]
+    if not meh_s1 or meh_s1[0].get("avg_l3_bps") is None:
+        record("Point 18 MCP get_exporter_health", False, f"Missing S1 avg_l3_bps in MCP get_exporter_health: {meh_data}")
+    assert_within_pct(float(meh_s1[0]["avg_l3_bps"]), s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP get_exporter_health S1 vs sent")
+
+    st_mtt, body_mtt, raw_mtt = mcp_call(args.librenms_url, admin_token, "tools/call", {"name": "get_top_talkers", "arguments": {"period": 60}})
+    if st_mtt != 200:
+        record("Point 18 MCP get_top_talkers", False, f"HTTP {st_mtt}: {raw_mtt[:250]}")
+    mtt_data = extract_mcp_structured(body_mtt)
+    mtt_s1 = [e for e in (mtt_data.get("exporters") or []) if e.get("ip") == "192.0.2.11" or e.get("label") == "192.0.2.11"]
+    if not mtt_s1:
+        record("Point 18 MCP get_top_talkers", False, f"Missing S1 exporter in MCP get_top_talkers: {mtt_data}")
+    mtt_val = float(mtt_s1[0].get("avg_l3_bps") or mtt_s1[0].get("value_bps") or mtt_s1[0].get("avg_bps") or 0.0)
+    assert_within_pct(mtt_val, s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP get_top_talkers S1 vs sent")
+
+    st_mip, body_mip, raw_mip = mcp_call(args.librenms_url, admin_token, "tools/call", {"name": "investigate_ip", "arguments": {"target": "198.51.100.11", "period": 60}})
+    if st_mip != 200:
+        record("Point 18 MCP investigate_ip", False, f"HTTP {st_mip}: {raw_mip[:250]}")
+    mip_data = extract_mcp_structured(body_mip)
+    assert_within_pct(float(mip_data.get("outbound_avg_bps") or 0.0), s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP investigate_ip outbound vs sent")
+
     record(
         "A4 #7 REST and MCP parity",
         True,
-        f"Page ({s1_page_bps/1e6:.2f} Mbps), REST ({s1_avg_bps/1e6:.2f} Mbps), and MCP ({mcp_s1_avg/1e6:.2f} Mbps) agree",
+        f"Page ({s1_page_bps/1e6:.2f} Mbps), REST ({s1_avg_bps/1e6:.2f} Mbps), and MCP ({mcp_s1_avg/1e6:.2f} Mbps) agree across traffic, conversations, exporter health, top talkers, and IP investigator",
     )
 
     # -------------------------------------------------------------------------

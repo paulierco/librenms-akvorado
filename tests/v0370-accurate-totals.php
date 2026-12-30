@@ -1359,7 +1359,35 @@ namespace {
     // Port A (200M): all 197% (394M), leaving 98% (196M), entering 98% (196M)
     // Port B (100M): all 132% (132M), leaving 103% (103M), entering 29% (29M)
     // LAG 4 (80M+70M=150M): all = 297M (198%), leaving = 1/1/23 79M + 2/1/23 71M = 150M (100%), entering = 0/4 147M (98%)
-    Http::$handler = static function (string $m, string $url, array $p) use ($t0): Response {
+    $mkRealAkvLine = static function (array $p, array $rows, array $rates): array {
+        $startTs = isset($p['start']) ? strtotime((string) $p['start']) : (time() - 3600);
+        $endTs = isset($p['end']) ? strtotime((string) $p['end']) : time();
+        $n = max(5, (int) ($p['points'] ?? 12));
+        $step = max(1, (int) round(($endTs - $startTs) / $n));
+        $ts = [];
+        for ($i = 0; $i <= $n; $i++) {
+            $ts[] = $startTs + $i * $step;
+        }
+        $pts = [];
+        $avgs = [];
+        $tots = [];
+        foreach ($rates as $bps) {
+            $pts[] = array_merge(array_fill(0, $n, (float) $bps), [0.0]);
+            $avgs[] = ((float) $bps * $n) / (float) ($n + 1);
+            $tots[] = (float) $bps * $n * (float) $step;
+        }
+
+        return [
+            't' => $ts,
+            'rows' => $rows,
+            'points' => $pts,
+            'average' => $avgs,
+            'total' => $tots,
+            'axis' => array_fill(0, count($rows), 1),
+        ];
+    };
+
+    Http::$handler = static function (string $m, string $url, array $p) use ($mkRealAkvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['OutIfName', 'InIfName'], 'dimensions-limit' => 50]);
         }
@@ -1368,11 +1396,7 @@ namespace {
         if ($dims === [] && str_contains($f, 'OutIfName != ""')) {
             // Whole switch physical SNMP = 200 + 100 + 80 + 70 = 450M
             $v = str_contains($f, 'InIfName = ""') ? 449e6 : (str_contains($f, 'InIfName != ""') ? 372e6 : 823e6);
-            return new Response(200, [
-                't' => [$t0, $t0 + 600, $t0 + 1200, $t0 + 1800, $t0 + 2400],
-                'rows' => [['total']], 'points' => [[$v, $v, $v, $v, $v]],
-                'average' => [$v], 'axis' => [1],
-            ]);
+            return new Response(200, $mkRealAkvLine($p, [['total']], [$v]));
         }
         $rows = [];
         $avgs = [];
@@ -1389,11 +1413,7 @@ namespace {
                 $avgs[] = $bps;
             }
         }
-        $pts = array_map(static fn (float $v): array => [$v, $v, $v, $v, $v], $avgs);
-        return new Response(200, [
-            't' => [$t0, $t0 + 600, $t0 + 1200, $t0 + 1800, $t0 + 2400],
-            'rows' => $rows, 'points' => $pts, 'average' => $avgs, 'axis' => array_fill(0, count($rows), 1),
-        ]);
+        return new Response(200, $mkRealAkvLine($p, $rows, $avgs));
     };
 
     config(['akvorado-flow.exporter_record_modes' => '{}']);
@@ -1401,7 +1421,7 @@ namespace {
     $dcOmni = (new DoubleCountingCheckService($client, $resolver))->checkDevice($dev10);
     $check(! empty($dcOmni['ok']) && ($dcOmni['recommendedMode'] ?? null) === RecordMode::LEAVING,
         'Double-counting check recommends Leaving only on OmniSwitch Port A / Port B / LAG measured example');
-    $check(count(Http::$calls) <= 7, 'Double-counting check uses a small bounded number of Akvorado queries');
+    $check(count(Http::$calls) <= 10, 'Double-counting check uses a small bounded number of Akvorado queries');
     $check(RecordMode::forDevice($dev10) === RecordMode::ALL, 'Double-counting check NEVER changes the setting automatically');
     $l2Used = array_reduce(
         array_filter(Http::$calls, static fn (array $c): bool => str_ends_with($c['url'], '/graph/line')),
@@ -1624,7 +1644,7 @@ namespace {
     Cache::$store = [];
     Http::$calls = [];
     $tRecent = time() - 300;
-    Http::$handler = static function (string $m, string $url, array $p) use ($tRecent): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($mkRealAkvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['ExporterAddress'], 'dimensions-limit' => 50]);
         }
@@ -1636,32 +1656,13 @@ namespace {
         }
         $f = (string) ($p['filter'] ?? '');
         $dims = $p['dimensions'] ?? [];
-        $times = [$tRecent, $tRecent + 60, $tRecent + 120, $tRecent + 180, $tRecent + 240];
         if ($dims === ['ExporterAddress'] && $f === 'InIfName = ""') {
-            return new Response(200, [
-                't' => $times,
-                'rows' => [['192.0.2.10'], ['192.0.2.20']],
-                'points' => [[100e6, 100e6, 100e6, 100e6, 100e6], [90e6, 90e6, 90e6, 90e6, 90e6]],
-                'average' => [100e6, 90e6],
-                'axis' => [1, 1],
-            ]);
+            return new Response(200, $mkRealAkvLine($p, [['192.0.2.10'], ['192.0.2.20']], [100e6, 90e6]));
         }
         if ($dims === ['ExporterAddress']) {
-            return new Response(200, [
-                't' => $times,
-                'rows' => [['192.0.2.10'], ['192.0.2.20']],
-                'points' => [[200e6, 200e6, 200e6, 200e6, 200e6], [180e6, 180e6, 180e6, 180e6, 180e6]],
-                'average' => [200e6, 180e6],
-                'axis' => [1, 1],
-            ]);
+            return new Response(200, $mkRealAkvLine($p, [['192.0.2.10'], ['192.0.2.20']], [200e6, 180e6]));
         }
-        return new Response(200, [
-            't' => $times,
-            'rows' => [['total']],
-            'points' => [[280e6, 280e6, 280e6, 280e6, 280e6]],
-            'average' => [280e6],
-            'axis' => [1],
-        ]);
+        return new Response(200, $mkRealAkvLine($p, [['total']], [280e6]));
     };
 
     $healthRes = (new ExporterHealthService($client, $resolver, $inventory))->evaluate($viewer);
@@ -1705,7 +1706,7 @@ namespace {
     config(['akvorado-flow.exporter_record_modes' => '{"10":"entering"}']);
     Cache::$store = [];
     Http::$calls = [];
-    Http::$handler = static function (string $m, string $url, array $p) use ($tRecent): Response {
+    Http::$handler = static function (string $m, string $url, array $p) use ($mkRealAkvLine): Response {
         if ($m === 'GET' && str_ends_with($url, '/configuration')) {
             return new Response(200, ['dimensions' => ['ExporterAddress'], 'dimensions-limit' => 50]);
         }
@@ -1716,22 +1717,13 @@ namespace {
             return new Response(200, ['TimeReceived' => time() - 5]);
         }
         $f = (string) ($p['filter'] ?? '');
-        $times = [$tRecent, $tRecent + 60, $tRecent + 120, $tRecent + 180, $tRecent + 240];
         if ($f === 'InIfName != ""') {
-            return new Response(200, [
-                't' => $times, 'rows' => [['192.0.2.10']], 'points' => [[75e6, 75e6, 75e6, 75e6, 75e6]], 'average' => [75e6], 'axis' => [1],
-            ]);
+            return new Response(200, $mkRealAkvLine($p, [['192.0.2.10']], [75e6]));
         }
         if ($f === 'InIfName = ""') {
-            return new Response(200, [
-                't' => $times, 'rows' => [['192.0.2.10']], 'points' => [[10e6, 10e6, 10e6, 10e6, 10e6]], 'average' => [10e6], 'axis' => [1],
-            ]);
+            return new Response(200, $mkRealAkvLine($p, [['192.0.2.10']], [10e6]));
         }
-        return new Response(200, [
-            't' => $times, 'rows' => [['192.0.2.10'], ['192.0.2.20']],
-            'points' => [[175e6, 175e6, 175e6, 175e6, 175e6], [180e6, 180e6, 180e6, 180e6, 180e6]],
-            'average' => [175e6, 180e6], 'axis' => [1, 1],
-        ]);
+        return new Response(200, $mkRealAkvLine($p, [['192.0.2.10'], ['192.0.2.20']], [175e6, 180e6]));
     };
     $healthEnt = (new ExporterHealthService($client, $resolver, $inventory))->evaluate($viewer);
     $entRow10 = null;

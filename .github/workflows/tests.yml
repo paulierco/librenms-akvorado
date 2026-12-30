@@ -65,6 +65,37 @@ jobs:
           node tests/incident-sharing.js
           node tests/historical-overlay-render.js
 
+  librenms-recordings:
+    name: LibreNMS recordings (inter-unit links)
+    runs-on: ubuntu-latest
+    env:
+      LIBRENMS_COMMIT: '7fbd759e5fe04bbf1720379083632c7d9a128310'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: json, mbstring
+      - name: Cache LibreNMS recorded devices (tests/data)
+        id: cache-recordings
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/librenms-recordings/tests/data
+          key: librenms-tests-data-${{ env.LIBRENMS_COMMIT }}
+      - name: Download LibreNMS tests/data at pinned commit (not committed to repo)
+        if: steps.cache-recordings.outputs.cache-hit != 'true'
+        run: |
+          rm -rf "${{ runner.temp }}/librenms-recordings"
+          git init -q "${{ runner.temp }}/librenms-recordings"
+          git -C "${{ runner.temp }}/librenms-recordings" remote add origin https://github.com/librenms/librenms.git
+          git -C "${{ runner.temp }}/librenms-recordings" sparse-checkout init --cone
+          git -C "${{ runner.temp }}/librenms-recordings" sparse-checkout set tests/data
+          git -C "${{ runner.temp }}/librenms-recordings" fetch --depth 1 --filter=blob:none origin "${{ env.LIBRENMS_COMMIT }}"
+          git -C "${{ runner.temp }}/librenms-recordings" checkout -q FETCH_HEAD
+      - name: Run inter-unit link helper across all recorded LibreNMS devices
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/recordings/check-inter-unit-links.php "${{ runner.temp }}/librenms-recordings/tests/data"
+
   e2e:
     name: E2E (${{ matrix.label }})
     runs-on: ubuntu-latest

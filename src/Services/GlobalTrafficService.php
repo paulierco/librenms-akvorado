@@ -246,7 +246,10 @@ final class GlobalTrafficService
                     'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, $convLimit, $focus, $limitType, $modesByIp)],
                 ];
                 $responses = $this->client->postPool($requests);
-                $out = [];
+                $out = [
+                    '_queryStart' => $now->modify('-'.$minutes.' minutes')->getTimestamp(),
+                    '_queryEnd' => $now->getTimestamp(),
+                ];
                 foreach ($responses as $key => $res) {
                     $out[$key] = $res['ok'] ? $res['data'] : null;
                 }
@@ -297,13 +300,16 @@ final class GlobalTrafficService
             ];
         }
 
-        $rankings = $raw['rankings'] !== null ? FlowFormatter::rankings($raw['rankings'], $metric, $rankLimit, $dimension) : [];
+        $qStart = is_int($raw['_queryStart'] ?? null) ? $raw['_queryStart'] : $now->modify('-'.$minutes.' minutes')->getTimestamp();
+        $qEnd = is_int($raw['_queryEnd'] ?? null) ? $raw['_queryEnd'] : $now->getTimestamp();
+
+        $rankings = $raw['rankings'] !== null ? FlowFormatter::rankings($raw['rankings'], $metric, $rankLimit, $dimension, $qEnd, $qStart) : [];
         if ($raw['rankings'] === null) { $partial[] = 'top talkers'; }
 
-        $exporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], 'l3bps', $rankLimit, 'ExporterAddress') : [];
+        $exporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], 'l3bps', $rankLimit, 'ExporterAddress', $qEnd, $qStart) : [];
         if ($raw['exporters'] === null) { $partial[] = 'exporters'; }
 
-        $ports = $raw['ports'] !== null ? FlowFormatter::rankings($raw['ports'], 'l3bps', $rankLimit, 'DstPort') : [];
+        $ports = $raw['ports'] !== null ? FlowFormatter::rankings($raw['ports'], 'l3bps', $rankLimit, 'DstPort', $qEnd, $qStart) : [];
         $ports = array_slice(array_values(array_filter(
             $ports,
             static function (array $row): bool {

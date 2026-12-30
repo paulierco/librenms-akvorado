@@ -245,8 +245,11 @@ final class LanPortInvestigationService
                 $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
             } else {
                 $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+                $endTs = $now->getTimestamp();
+                $startDt = $now->sub(new \DateInterval('PT'.max(5, $minutes).'M'));
+                $startTs = $startDt->getTimestamp();
                 $endIso = $now->format('Y-m-d\TH:i:s\Z');
-                $startIso = $now->sub(new \DateInterval('PT'.max(5, $minutes).'M'))->format('Y-m-d\TH:i:s\Z');
+                $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
             }
             $convLimit = $this->client->boundedLimit(12);
             try {
@@ -270,7 +273,7 @@ final class LanPortInvestigationService
                 ]);
                 if (! empty($res['line']['ok']) && is_array($res['line']['data'] ?? null)) {
                     $flowAvailable = true;
-                    $flowAvgBps = (float) (FlowFormatter::line($res['line']['data'], 'l3bps', $minutes, $bounds !== null)['avg'] ?? 0.0);
+                    $flowAvgBps = (float) (FlowFormatter::line($res['line']['data'], 'l3bps', $minutes, $bounds !== null, $endTs, $startTs)['avg'] ?? 0.0);
                 }
                 if (! empty($res['convs']['ok']) && is_array($res['convs']['data'] ?? null)) {
                     $conversations = FlowFormatter::conversations($res['convs']['data'], $convLimit);

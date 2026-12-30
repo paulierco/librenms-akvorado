@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single-command real Akvorado + real LibreNMS end-to-end test runner (v0.39.0).
+# Single-command real Akvorado + real LibreNMS end-to-end test runner (v0.39.1).
 #
 # Usable both on a developer laptop (with Docker + Python 3) and in GitHub Actions.
 # Starts the real stack, sends deterministic sFlow v5 packets, tests installation &
@@ -212,7 +212,7 @@ wait_for_url "LibreNMS (/up)" "${LIBRENMS_URL}/up" 240
 wait_for_url "LibreNMS (/login)" "${LIBRENMS_URL}/login" 180
 
 # 5. Prepare local Composer VCS repo inside LibreNMS container and run A4 #10 upgrade flow:
-#    install v0.37.0 -> seed LibreNMS + save v0.37.0 settings -> upgrade to PR (0.39.0) -> verify settings
+#    install v0.37.0 -> seed LibreNMS + save v0.37.0 settings -> upgrade to PR (0.39.1) -> verify settings
 dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh prepare-repo
 dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.37.0
 
@@ -228,7 +228,7 @@ RESTRICTED_TOKEN="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" us
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-v0370-settings "$S2_ID"
 
 # Upgrade from v0.37.0 to the PR version via LibreNMS's normal plugin procedure
-dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.39.0
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.39.1
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php verify-upgraded-settings "$S2_ID"
 
 # Restart PHP-FPM cleanly under s6-overlay so web workers reload opcache with the PR code

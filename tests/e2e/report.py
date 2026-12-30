@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Markdown report builder for the real Akvorado + LibreNMS E2E suite (v0.39.0)."""
+"""Markdown report builder for the real Akvorado + LibreNMS E2E suite (v0.39.1)."""
 
 from __future__ import annotations
 

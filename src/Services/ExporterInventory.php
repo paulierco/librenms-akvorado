@@ -10,6 +10,9 @@ use Illuminate\Support\Facades\Log;
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
+if (! class_exists(FlowFormatter::class, false) && is_file(__DIR__.'/FlowFormatter.php')) {
+    require_once __DIR__.'/FlowFormatter.php';
+}
 
 /**
  * Exporter inventory: what Akvorado knows about, and what it is actually receiving.
@@ -64,15 +67,16 @@ final class ExporterInventory
                 max(60, min(3600, (int) config('akvorado-flow.inventory_cache_seconds', 300))),
                 function () use ($minutes, $limit): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+                    $startDt = $now->modify('-'.$minutes.' minutes');
                     $response = $this->client->post('graph/line', [
                         'dimensions' => ['ExporterAddress'],
-                        'start' => $now->modify('-'.$minutes.' minutes')->format('Y-m-d\TH:i:s\Z'),
+                        'start' => $startDt->format('Y-m-d\TH:i:s\Z'),
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
                         'limit' => $limit, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
                     ]);
                     return [
                         'addresses' => self::normalizeAddressRows($response),
-                        'rates' => self::normalizeAddressRates($response),
+                        'rates' => self::normalizeAddressRates($response, $now->getTimestamp(), $startDt->getTimestamp()),
                         'truncated' => self::isQueryTruncated($response, $limit),
                     ];
                 });
@@ -171,14 +175,12 @@ final class ExporterInventory
      * Average observed L3 bitrate (bps) per canonical exporter address.
      * @return array<string,float>
      */
-    public static function normalizeAddressRates(array $response): array
+    public static function normalizeAddressRates(array $response, ?int $rangeEnd = null, ?int $rangeStart = null): array
     {
         $rows = $response['rows'] ?? [];
         if (! is_array($rows) || count($rows) > 100000) {
             return [];
         }
-        $averages = is_array($response['average'] ?? null) ? $response['average'] : [];
-        $points = is_array($response['points'] ?? null) ? $response['points'] : [];
         $rates = [];
         foreach ($rows as $i => $row) {
             $value = is_array($row) ? ($row[0] ?? null) : null;
@@ -188,15 +190,7 @@ final class ExporterInventory
             $canonical = self::canonicalIp($entry);
             if ($canonical === null) { continue; }
 
-            $bps = null;
-            if (isset($averages[$i]) && is_numeric($averages[$i]) && is_finite((float) $averages[$i]) && (float) $averages[$i] >= 0) {
-                $bps = (float) $averages[$i];
-            } elseif (isset($points[$i]) && is_array($points[$i]) && $points[$i] !== []) {
-                $valid = array_values(array_filter($points[$i], static fn ($v) => is_numeric($v) && is_finite((float) $v) && (float) $v >= 0));
-                if ($valid !== []) {
-                    $bps = array_sum(array_map('floatval', $valid)) / count($valid);
-                }
-            }
+            $bps = FlowFormatter::seriesAverage($response, (int) $i, $rangeEnd, $rangeStart);
             if ($bps !== null) {
                 $rates[$canonical] = max($rates[$canonical] ?? 0.0, $bps);
             }
@@ -249,16 +243,17 @@ final class ExporterInventory
             try {
                 $cached = Cache::remember($cacheKey, $ttl, function () use ($minutes, $limit, $filter): array {
                     $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+                    $startDt = $now->modify('-'.$minutes.' minutes');
                     $response = $this->client->post('graph/line', [
                         'dimensions' => ['ExporterAddress'],
                         'filter' => $filter,
-                        'start' => $now->modify('-'.$minutes.' minutes')->format('Y-m-d\TH:i:s\Z'),
+                        'start' => $startDt->format('Y-m-d\TH:i:s\Z'),
                         'end' => $now->format('Y-m-d\TH:i:s\Z'),
                         'limit' => $limit, 'points' => 5, 'units' => 'l3bps', 'bidirectional' => false,
                     ]);
 
                     return [
-                        'rates' => self::normalizeAddressRates($response),
+                        'rates' => self::normalizeAddressRates($response, $now->getTimestamp(), $startDt->getTimestamp()),
                         'truncated' => self::isQueryTruncated($response, $limit),
                     ];
                 });

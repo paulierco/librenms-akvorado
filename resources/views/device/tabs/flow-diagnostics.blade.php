@@ -199,7 +199,7 @@
                                             <tr class="info">
                                                 <td>
                                                     <strong>Whole switch</strong>
-                                                    <small class="text-muted">({{ (int) ($dcWhole['portsWithHistory'] ?? 0) }}/{{ (int) ($dcWhole['physicalPortCount'] ?? 0) }} physical ports, excl. LAGs)</small>
+                                                    <small class="text-muted">({{ (int) ($dcWhole['portsWithHistory'] ?? 0) }}/{{ (int) ($dcWhole['physicalPortCount'] ?? 0) }} physical ports, excl. LAGs{{ !empty($dcWhole['excludedInterUnitCount']) ? ' &amp; '.(int) $dcWhole['excludedInterUnitCount'].' inter-unit link(s)' : '' }})</small>
                                                     @if(empty($dcWhole['complete']))
                                                         <span class="label label-warning" style="margin-left:4px" @if(!empty($dcWhole['incompleteReason'])) data-akv-tip="{{ $dcWhole['incompleteReason'] }}" aria-description="{{ $dcWhole['incompleteReason'] }}" @endif>Incomplete</span>
                                                     @endif
@@ -266,7 +266,22 @@
                                     </tbody>
                                 </table>
                             </div>
-                            <p class="text-muted" style="font-size:11px;margin:0">
+                            @if(!empty($dcCheck['excludedInterUnitNote']))
+                                <div class="akv-caveat-bar" role="note" data-akv-dc-excluded-links style="margin-top:8px;margin-bottom:6px">
+                                    {{ $dcCheck['excludedInterUnitNote'] }}
+                                </div>
+                            @endif
+                            @if(!empty($dcCheck['noFlowPortsNote']))
+                                <div class="akv-caveat-bar" role="note" data-akv-dc-no-flow-ports style="margin-top:8px;margin-bottom:6px">
+                                    {{ $dcCheck['noFlowPortsNote'] }}
+                                </div>
+                            @endif
+                            @if(!empty($dcCheck['presenceCheckIncomplete']))
+                                <div class="akv-caveat-bar" role="note" data-akv-dc-presence-incomplete style="margin-top:8px;margin-bottom:6px">
+                                    Could not verify flow presence for every physical port &ge; 1 Mbps; unverified ports were kept in the whole-switch SNMP total.
+                                </div>
+                            @endif
+                            <p class="text-muted" style="font-size:11px;margin:6px 0 0">
                                 Compared the whole switch and {{ count($dcCheck['rows']) }} busy port(s)/LAG(s) using 60-minute historical RRD outgoing SNMP and Akvorado L2 bitrate ({{ (int) ($dcCheck['queryCount'] ?? 6) }} queries{{ !empty($dcCheck['generatedAt']) ? ' · '.$dcCheck['generatedAt'] : '' }}).
                                 A mode is recommended only when the complete whole-switch All records total exceeds 110% of SNMP and both the whole switch and at least 3 ports/LAGs (&ge; 10 Mbps) fall within 90–110% in that mode.
                             </p>

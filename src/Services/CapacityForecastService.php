@@ -260,15 +260,16 @@ final class CapacityForecastService
                 $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
                 $dir = ! $portScope['outAvailable'] ? 'in' : 'both';
                 try {
+                    $akvStart = $now - ($akvDays * 86400);
                     $res = $this->client->post('graph/line', [
-                        'start' => gmdate('Y-m-d\TH:i:s\Z', $now - ($akvDays * 86400)),
+                        'start' => gmdate('Y-m-d\TH:i:s\Z', $akvStart),
                         'end' => gmdate('Y-m-d\TH:i:s\Z', $now),
                         'filter' => FlowQuery::filter((string) $resolved['ip'], $inScope, $dir, [], $recordMode, $outArg),
                         'dimensions' => [],
                         'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps',
                         'points' => min(240, max(24, $akvDays * 6)),
                     ]);
-                    foreach (AnomalyDetectionService::extractLinePoints($res) as $pt) {
+                    foreach (AnomalyDetectionService::extractLinePoints($res, $now, $akvStart) as $pt) {
                         $samples[] = ['ts' => $pt['ts'], 'bps' => $pt['value']];
                     }
                 } catch (\Throwable) {

@@ -443,7 +443,7 @@ final class IpInvestigatorService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit): array {
+            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit): array {
                 $requests = [
                     'outbound' => [
                         'endpoint' => 'graph/line',
@@ -511,7 +511,10 @@ final class IpInvestigatorService
                     ],
                 ];
                 $responses = $this->client->postPool($requests);
-                $out = [];
+                $out = [
+                    '_queryStart' => $startDt->getTimestamp(),
+                    '_queryEnd' => $now->getTimestamp(),
+                ];
                 foreach ($responses as $key => $res) {
                     $out[$key] = $res['ok'] ? $res['data'] : null;
                 }
@@ -528,11 +531,14 @@ final class IpInvestigatorService
             return $this->emptyResult($target, $context, $totalMapped, count($selected), 'Akvorado did not return data for this investigation.', false);
         }
 
-        $outLine = $raw['outbound'] !== null ? FlowFormatter::line($raw['outbound'], $metric, $minutes) : null;
-        $inLine = $raw['inbound'] !== null ? FlowFormatter::line($raw['inbound'], $metric, $minutes) : null;
+        $qStart = is_int($raw['_queryStart'] ?? null) ? $raw['_queryStart'] : $startDt->getTimestamp();
+        $qEnd = is_int($raw['_queryEnd'] ?? null) ? $raw['_queryEnd'] : $now->getTimestamp();
+
+        $outLine = $raw['outbound'] !== null ? FlowFormatter::line($raw['outbound'], $metric, $minutes, false, $qEnd, $qStart) : null;
+        $inLine = $raw['inbound'] !== null ? FlowFormatter::line($raw['inbound'], $metric, $minutes, false, $qEnd, $qStart) : null;
         $seen = self::firstAndLastSeen($outLine, $inLine);
 
-        $rawExporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], $metric, $expLimit, 'ExporterAddress') : [];
+        $rawExporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], $metric, $expLimit, 'ExporterAddress', $qEnd, $qStart) : [];
         $observingExporters = [];
         foreach ($rawExporters as $row) {
             if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
@@ -550,7 +556,7 @@ final class IpInvestigatorService
 
         $destinations = [];
         if ($raw['destinations'] !== null) {
-            foreach (FlowFormatter::rankings($raw['destinations'], 'l3bps', $dstLimit, 'DstAddr') as $row) {
+            foreach (FlowFormatter::rankings($raw['destinations'], 'l3bps', $dstLimit, 'DstAddr', $qEnd, $qStart) as $row) {
                 if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
                     continue;
                 }

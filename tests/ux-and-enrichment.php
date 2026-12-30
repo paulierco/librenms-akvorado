@@ -119,13 +119,31 @@ assertTrue($mix[0]['label'] === 'TCP/443' && $mix[0]['service'] === 'HTTPS'
     'portBreakdown attaches service name and numeric proto/port for click-to-filter');
 
 // 5. ExporterInventory live bitrate extraction & status.
+// Real Akvorado N+1 response (5 buckets + 1 empty boundary bucket at endTs):
+// Akvorado raw average is 5/6 of real rate; total = sum(points) * stepSeconds.
+$invEnd = strtotime('2026-11-20T12:00:00Z');
+$invStart = $invEnd - 3600;
+$invTimes = [
+    gmdate('Y-m-d\TH:i:s\Z', $invStart),
+    gmdate('Y-m-d\TH:i:s\Z', $invStart + 720),
+    gmdate('Y-m-d\TH:i:s\Z', $invStart + 1440),
+    gmdate('Y-m-d\TH:i:s\Z', $invStart + 2160),
+    gmdate('Y-m-d\TH:i:s\Z', $invStart + 2880),
+    gmdate('Y-m-d\TH:i:s\Z', $invEnd),
+];
 $rates = ExporterInventory::normalizeAddressRates([
+    't' => $invTimes,
     'rows' => [['192.0.2.10'], ['::ffff:192.0.2.11'], ['Other']],
-    'average' => [125000000.0, null, 9999.0],
-    'points' => [[100, 200], [40000000.0, 60000000.0], [9999.0, 9999.0]],
-]);
-assertTrue($rates['c000020a'] === 125000000.0 && $rates['c000020b'] === 50000000.0 && count($rates) === 2,
-    'normalizeAddressRates extracts average L3 bps with points fallback and excludes Other');
+    'total' => [125000000.0 * 3600, null, 9999.0 * 3600],
+    'average' => [125000000.0 * 5 / 6, null, 9999.0 * 5 / 6],
+    'points' => [
+        [125000000.0, 125000000.0, 125000000.0, 125000000.0, 125000000.0, 0.0],
+        [40000000.0, 60000000.0, 40000000.0, 60000000.0, 50000000.0, 0.0],
+        [9999.0, 9999.0, 9999.0, 9999.0, 9999.0, 0.0],
+    ],
+], $invEnd, $invStart);
+assertTrue(abs($rates['c000020a'] - 125000000.0) < 1.0 && abs($rates['c000020b'] - 50000000.0) < 1.0 && count($rates) === 2,
+    'normalizeAddressRates extracts corrected average L3 bps (total + points fallback) and excludes Other');
 
 $inv = new ExporterInventory(new AkvoradoClient(), new ExporterResolver());
 $status = $inv->status(

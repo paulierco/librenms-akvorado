@@ -44,12 +44,11 @@ final class ExporterHealthService
      * @param array<string,mixed> $payload
      * @return array<string,array{avg:float,last_ts:?int,age_seconds:?int,had_earlier_flows:bool}>
      */
-    public static function extractExporterSeriesStats(array $payload, int $nowTs): array
+    public static function extractExporterSeriesStats(array $payload, int $nowTs, ?int $rangeStart = null): array
     {
         $times = $payload['t'] ?? [];
         $rows = $payload['rows'] ?? [];
         $points = $payload['points'] ?? [];
-        $averages = $payload['average'] ?? [];
         if (! is_array($times) || ! is_array($rows) || ! is_array($points)) {
             return [];
         }
@@ -68,15 +67,11 @@ final class ExporterHealthService
             $series = is_array($points[$i] ?? null) ? $points[$i] : [];
             $lastTs = null;
             $firstTs = null;
-            $sum = 0.0;
-            $cnt = 0;
             foreach ($series as $idx => $val) {
                 if (! is_numeric($val)) {
                     continue;
                 }
                 $num = max(0.0, (float) $val);
-                $sum += $num;
-                $cnt++;
                 $ts = $stamps[$idx] ?? null;
                 if ($num > 0.0 && is_int($ts)) {
                     if ($firstTs === null || $ts < $firstTs) {
@@ -88,7 +83,7 @@ final class ExporterHealthService
                 }
             }
 
-            $avg = is_numeric($averages[$i] ?? null) ? max(0.0, (float) $averages[$i]) : ($cnt > 0 ? $sum / $cnt : 0.0);
+            $avg = FlowFormatter::seriesAverage($payload, (int) $i, $nowTs, $rangeStart) ?? 0.0;
             $age = $lastTs !== null ? max(0, $nowTs - $lastTs) : null;
 
             $out[$canonical] = [
@@ -465,7 +460,9 @@ final class ExporterHealthService
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $nowTs = $now->getTimestamp();
         $endIso = $now->format('Y-m-d\TH:i:s\Z');
-        $startIso = $now->sub(new \DateInterval('PT60M'))->format('Y-m-d\TH:i:s\Z');
+        $startDt = $now->sub(new \DateInterval('PT60M'));
+        $startTs = $startDt->getTimestamp();
+        $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
 
         // 1. Collector health & per-exporter flow telemetry (3 parallel cached queries).
         $exporterLimit = $this->client->boundedLimit(250);
@@ -484,7 +481,7 @@ final class ExporterHealthService
         $unkTruncated = false;
 
         try {
-            $probe = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): array {
+            $probe = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $startTs, $nowTs, $exporterLimit): array {
                 $flowLast = $this->client->flowLastTimestamp();
                 $responses = $this->client->postPool([
                     'bps' => [
@@ -515,20 +512,24 @@ final class ExporterHealthService
 
                 return [
                     'flowLast' => $flowLast,
+                    'queryStart' => $startTs,
+                    'queryEnd' => $nowTs,
                     'bps' => $responses['bps']['ok'] ? $responses['bps']['data'] : null,
                     'fps' => $responses['fps']['ok'] ? $responses['fps']['data'] : null,
                     'unknown_in' => $responses['unknown_in']['ok'] ? $responses['unknown_in']['data'] : null,
                 ];
             });
 
+            $probeStart = is_int($probe['queryStart'] ?? null) ? $probe['queryStart'] : $startTs;
+            $probeEnd = is_int($probe['queryEnd'] ?? null) ? $probe['queryEnd'] : $nowTs;
             $collectorLastTs = is_int($probe['flowLast'] ?? null) ? $probe['flowLast'] : null;
             $collectorLag = $collectorLastTs !== null ? max(0, $nowTs - $collectorLastTs) : null;
             $bpsOk = is_array($probe['bps'] ?? null);
             $unkOk = is_array($probe['unknown_in'] ?? null);
             $collectorReachable = $bpsOk || $collectorLastTs !== null;
-            $bpsStats = $bpsOk ? self::extractExporterSeriesStats($probe['bps'], $nowTs) : [];
-            $fpsStats = is_array($probe['fps'] ?? null) ? self::extractExporterSeriesStats($probe['fps'], $nowTs) : [];
-            $unkStats = $unkOk ? self::extractExporterSeriesStats($probe['unknown_in'], $nowTs) : [];
+            $bpsStats = $bpsOk ? self::extractExporterSeriesStats($probe['bps'], $probeEnd, $probeStart) : [];
+            $fpsStats = is_array($probe['fps'] ?? null) ? self::extractExporterSeriesStats($probe['fps'], $probeEnd, $probeStart) : [];
+            $unkStats = $unkOk ? self::extractExporterSeriesStats($probe['unknown_in'], $probeEnd, $probeStart) : [];
             $bpsTruncated = $bpsOk && self::isExporterQueryTruncated($probe['bps'], $exporterLimit);
             $unkTruncated = $unkOk && self::isExporterQueryTruncated($probe['unknown_in'], $exporterLimit);
         } catch (\Throwable $e) {
@@ -596,7 +597,7 @@ final class ExporterHealthService
                     ]);
                 });
                 $entOk = is_array($enteringPayload);
-                $enteringStats = $entOk ? self::extractExporterSeriesStats($enteringPayload, $nowTs) : [];
+                $enteringStats = $entOk ? self::extractExporterSeriesStats($enteringPayload, $nowTs, $startTs) : [];
                 $entTruncated = $entOk && self::isExporterQueryTruncated($enteringPayload, $exporterLimit);
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: exporter health entering-mode probe failed', ['exception_type' => get_class($e)]);

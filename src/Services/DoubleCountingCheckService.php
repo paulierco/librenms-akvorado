@@ -14,6 +14,9 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
 if (! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php')) {
     require_once __DIR__.'/LagMembers.php';
 }
+if (! class_exists(FlowFormatter::class, false) && is_file(__DIR__.'/FlowFormatter.php')) {
+    require_once __DIR__.'/FlowFormatter.php';
+}
 
 /**
  * On-demand administrator diagnostic ("Check for double counting").
@@ -30,14 +33,25 @@ if (! class_exists(LagMembers::class, false) && is_file(__DIR__.'/LagMembers.php
 final class DoubleCountingCheckService
 {
     public const MAX_CANDIDATES = 5;
+    public const MAX_CANDIDATE_PREFETCH = 12;
     public const MAX_WHOLE_SWITCH_PORTS = 256;
     public const MAX_MISSING_HISTORY_POLL_PCT = 5.0;
     public const MIN_QUALIFYING_PORTS = 3;
     public const MIN_SNMP_BPS = 10_000_000.0; // 10 Mbps
+    public const MIN_PRESENCE_CHECK_SNMP_BPS = 1_000_000.0; // 1 Mbps
     public const MATCH_LOW_PCT = 90.0;
     public const MATCH_HIGH_PCT = 110.0;
     public const MAY_BELONG_TO_LAG_ENTERING_PCT = 10.0;
     public const WINDOW_MINUTES = 60;
+
+    public const INTER_UNIT_CERTAIN = 'certain';
+    public const INTER_UNIT_POSSIBLE = 'possible';
+
+    /** Cisco LibreNMS OS slugs covered by StackPort / StackSub-St / stack-port naming. */
+    private const CISCO_OSES = ['ios', 'iosxe', 'iosxr', 'nxos', 'ciscosb', 'catos'];
+
+    /** Firewall OS slugs whose ha1 / ha2 / ha1-a interfaces may be HA/inter-unit links. */
+    private const HA_FIREWALL_OSES = ['fortigate', 'panos'];
 
     /** Non-physical IF-MIB interface types excluded from whole-switch physical SNMP sums (LAGs are excluded via LagMembers::isLagPort()). */
     private const NON_PHYSICAL_IF_TYPES = [
@@ -65,6 +79,133 @@ final class DoubleCountingCheckService
         $type = is_string($port->ifType ?? null) ? trim($port->ifType) : '';
 
         return $type === '' || ! in_array($type, self::NON_PHYSICAL_IF_TYPES, true);
+    }
+
+    /**
+     * Identify whether LibreNMS port metadata indicates an inter-unit / chassis link.
+     *
+     * Always matches a complete interface name or a separate word — never a substring of
+     * another word. Uses only data LibreNMS already stores (never sends SNMP queries).
+     *
+     * Returns:
+     * - 'certain'  for vendor-guaranteed stacking/chassis links (AOS7 VFL, AOS6 Stacking Port,
+     *              Cisco StackPort/StackSub-St/stack-port, Juniper vcp-*)
+     * - 'possible' for hints that must stay in whole-switch totals (FortiGate/Palo Alto ha*,
+     *              peerlink, or operator-typed ifAlias words VLT/VLTi/VSX/ISL/MLAG/peer-link)
+     * - null       for all other ports
+     */
+    public static function classifyInterUnitLink(object $port, ?string $deviceOs = null): ?string
+    {
+        $ifName = is_string($port->ifName ?? null) ? trim($port->ifName) : '';
+        $ifDescr = is_string($port->ifDescr ?? null) ? trim($port->ifDescr) : '';
+        $ifAlias = is_string($port->ifAlias ?? null) ? trim($port->ifAlias) : '';
+
+        $rawOs = $deviceOs;
+        if (($rawOs === null || trim($rawOs) === '') && isset($port->device) && is_object($port->device) && is_string($port->device->os ?? null)) {
+            $rawOs = $port->device->os;
+        }
+        $os = strtolower(trim((string) ($rawOs ?? '')));
+
+        // Certain rules
+        if ($os === 'aos7' && $ifDescr !== '' && preg_match('/(?<![A-Za-z0-9])VFL(?![A-Za-z0-9])/i', $ifDescr) === 1) {
+            return self::INTER_UNIT_CERTAIN;
+        }
+        if ($os === 'aos6' && $ifName !== '' && preg_match('/\AStacking Port\s+\d+\/Stack[AB]\z/i', $ifName) === 1) {
+            return self::INTER_UNIT_CERTAIN;
+        }
+        if (in_array($os, self::CISCO_OSES, true) && $ifName !== '' && preg_match('/\A(?:StackPort\d+|StackSub-St\d+-\d+|stack-port)\z/i', $ifName) === 1) {
+            return self::INTER_UNIT_CERTAIN;
+        }
+        if ($os === 'junos' && $ifName !== '' && preg_match('/\Avcp-[A-Za-z0-9\/.:_-]+\z/i', $ifName) === 1) {
+            return self::INTER_UNIT_CERTAIN;
+        }
+
+        // Possible-only rules (kept in whole-switch SNMP total)
+        if (in_array($os, self::HA_FIREWALL_OSES, true) && $ifName !== '' && preg_match('/\A(?:dedicated-)?ha(?:\d+(?:-[a-z0-9]+)?)?\z/i', $ifName) === 1) {
+            return self::INTER_UNIT_POSSIBLE;
+        }
+        if ($ifName !== '' && preg_match('/\Apeerlink\z/i', $ifName) === 1) {
+            return self::INTER_UNIT_POSSIBLE;
+        }
+        if ($ifAlias !== '' && preg_match('/(?<![A-Za-z0-9])(?:VLTi?|VSX|ISL|MLAG|peer-link)(?![A-Za-z0-9])/i', $ifAlias) === 1) {
+            return self::INTER_UNIT_POSSIBLE;
+        }
+
+        return null;
+    }
+
+    /**
+     * Format the human-readable notes displayed below the double-counting table for
+     * busy physical ports (>= 1 Mbps outgoing SNMP) that sent no Akvorado flow records.
+     *
+     * @param list<array{ifName:string,snmpBps:float,probablyInterUnit?:bool}> $noFlowPorts
+     * @param list<array{ifName:string,snmpBps:float}> $excludedInterUnitLinks
+     * @return array{
+     *     noFlowTotalBps:float,
+     *     noFlowSharePct:?float,
+     *     noFlowPortsNote:?string,
+     *     excludedInterUnitTotalBps:float,
+     *     excludedInterUnitNote:?string
+     * }
+     */
+    public static function formatNoFlowSummary(
+        array $noFlowPorts,
+        array $excludedInterUnitLinks,
+        float $wholeSnmpBps,
+        bool $hasUnknownLagMembership = false
+    ): array {
+        $excludedTotal = 0.0;
+        $excludedNames = [];
+        foreach ($excludedInterUnitLinks as $item) {
+            $excludedTotal += max(0.0, (float) ($item['snmpBps'] ?? 0.0));
+            $excludedNames[] = (string) ($item['ifName'] ?? '');
+        }
+        $excludedNote = null;
+        if ($excludedInterUnitLinks !== []) {
+            $excludedNote = sprintf(
+                '%d port(s) identified as links between units sent no flow records and were excluded from the whole-switch SNMP total: %s (%s).',
+                count($excludedInterUnitLinks),
+                implode(', ', $excludedNames),
+                FlowFormatter::bitrate($excludedTotal)
+            );
+        }
+
+        $noFlowTotal = 0.0;
+        $noFlowLabels = [];
+        foreach ($noFlowPorts as $item) {
+            $noFlowTotal += max(0.0, (float) ($item['snmpBps'] ?? 0.0));
+            $name = (string) ($item['ifName'] ?? '');
+            $noFlowLabels[] = ! empty($item['probablyInterUnit'])
+                ? $name.' (probably a link between units)'
+                : $name;
+        }
+        $sharePct = ($wholeSnmpBps > 0.0 && $noFlowPorts !== [])
+            ? round(100.0 * $noFlowTotal / $wholeSnmpBps, 1)
+            : null;
+        $noFlowNote = null;
+        if ($noFlowPorts !== []) {
+            $shareText = $sharePct === null
+                ? '0%'
+                : ($sharePct >= 1.0 ? number_format(round($sharePct), 0).'%' : number_format($sharePct, 1).'%');
+            $noFlowNote = sprintf(
+                '%d port(s) sent no flow records: %s (%s, %s of outgoing SNMP). This is normal for links between chassis. Otherwise, check that sFlow is enabled on them.',
+                count($noFlowPorts),
+                implode(', ', $noFlowLabels),
+                FlowFormatter::bitrate($noFlowTotal),
+                $shareText
+            );
+            if ($hasUnknownLagMembership) {
+                $noFlowNote .= ' Because LAG membership is unknown in LibreNMS, a LAG member may also be listed because its records name the LAG.';
+            }
+        }
+
+        return [
+            'noFlowTotalBps' => $noFlowTotal,
+            'noFlowSharePct' => $sharePct,
+            'noFlowPortsNote' => $noFlowNote,
+            'excludedInterUnitTotalBps' => $excludedTotal,
+            'excludedInterUnitNote' => $excludedNote,
+        ];
     }
 
     /**
@@ -343,6 +484,7 @@ final class DoubleCountingCheckService
         $lagMap = LagMembers::forDevice($device, array_values($allPorts));
         $verifiedLags = [];
         $memberPortIds = [];
+        $memberToLagIfName = [];
         foreach ($lagMap as $ifName => $info) {
             $lagId = (int) $info['lagPortId'];
             if (! isset($verifiedLags[$lagId])) {
@@ -361,6 +503,7 @@ final class DoubleCountingCheckService
                     if (trim((string) ($pObj->ifName ?? '')) === $ifName) {
                         $verifiedLags[$lagId]['members'][$pid] = $pObj;
                         $memberPortIds[$pid] = true;
+                        $memberToLagIfName[$pid] = (string) $info['lagIfName'];
                         break;
                     }
                 }
@@ -545,13 +688,35 @@ final class DoubleCountingCheckService
         }
 
         usort($candidates, static fn (array $a, array $b): int => ($b['snmpBps'] <=> $a['snmpBps']) ?: strnatcmp($a['ifName'], $b['ifName']));
-        $selected = array_slice($candidates, 0, self::MAX_CANDIDATES);
+        // Prefetch up to 12 busiest candidates in the same pool so up to 5 flow-observed
+        // ports/LAGs can be compared even if busy chassis links have zero flow records.
+        $prefetchCandidates = array_slice($candidates, 0, self::MAX_CANDIDATE_PREFETCH);
 
-        // 3. Issue bounded pooled L2 bitrate queries:
+        // Identify every physical port with >= 1 Mbps outgoing SNMP (60m RRD) to check whether
+        // Akvorado observed any record with this port as InIfName or OutIfName.
+        $presenceCheckPorts = [];
+        $presenceIfNames = [];
+        foreach ($portsToRead as $p) {
+            $pid = (int) $p->port_id;
+            $outBps = $rrdOutByPortId[$pid] ?? null;
+            if ($outBps === null || $outBps < self::MIN_PRESENCE_CHECK_SNMP_BPS) {
+                continue;
+            }
+            $ifName = trim((string) ($p->ifName ?? ''));
+            if ($ifName === '' || ! FlowQuery::validInterfaceName($ifName) || ($nameCounts[$ifName] ?? 0) !== 1) {
+                continue;
+            }
+            $presenceCheckPorts[$ifName] = $p;
+            $presenceIfNames[] = $ifName;
+        }
+        usort($presenceIfNames, 'strnatcmp');
+
+        // 3. Issue bounded pooled L2 bitrate queries in one parallel pool:
         //    - 3 whole-switch queries (all, leaving, entering) with OutIfName != ""
-        //    - Per-interface queries for the selected busy ports/LAGs (all, leaving, entering)
+        //    - Per-interface queries for the prefetched busy ports/LAGs (all, leaving, entering)
+        //    - Batched InIfName / OutIfName presence checks for all physical ports >= 1 Mbps
         $neededIfs = [];
-        foreach ($selected as $cand) {
+        foreach ($prefetchCandidates as $cand) {
             foreach ($cand['flowInterfaces'] as $ifn) {
                 $neededIfs[$ifn] = true;
             }
@@ -559,6 +724,7 @@ final class DoubleCountingCheckService
         $neededList = array_keys($neededIfs);
         $dimLimit = $this->client->boundedLimit(50);
         $chunks = array_chunk($neededList, max(1, min(25, $dimLimit)));
+        $presenceChunks = $presenceIfNames !== [] ? array_chunk($presenceIfNames, max(1, min(50, $dimLimit))) : [];
 
         $requests = [
             'whole_all' => [
@@ -636,12 +802,69 @@ final class DoubleCountingCheckService
             }
         }
 
+        $presenceChunkNames = [];
+        foreach ($presenceChunks as $pIdx => $pChunkIfs) {
+            $pLimit = $this->client->boundedLimit(max(1, count($pChunkIfs)));
+            foreach (['in' => 'InIfName', 'out' => 'OutIfName'] as $dirKey => $field) {
+                $quoted = array_map(
+                    static fn (string $n): string => $field.' = "'.str_replace(['\\', '"'], ['\\\\', '\\"'], $n).'"',
+                    $pChunkIfs
+                );
+                $clause = count($quoted) === 1 ? $quoted[0] : '('.implode(' OR ', $quoted).')';
+                $reqKey = 'presence_'.$dirKey.'_'.$pIdx;
+                $presenceChunkNames[$reqKey] = ['dir' => $dirKey, 'names' => $pChunkIfs];
+                $requests[$reqKey] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $startIso,
+                        'end' => $endIso,
+                        'filter' => 'ExporterAddress = '.$exporterIp.' AND '.$clause,
+                        'dimensions' => [$field],
+                        'limit' => $pLimit,
+                        'limitType' => 'avg',
+                        'units' => 'l2bps',
+                        'points' => 5,
+                        'bidirectional' => false,
+                    ],
+                ];
+            }
+        }
+
         $rates = ['all' => [], 'leaving' => [], 'entering' => []];
         $wholeRates = ['all' => 0.0, 'leaving' => 0.0, 'entering' => 0.0];
+        /** @var array<string,array<string,?bool>> $presenceDir */
+        $presenceDir = ['in' => [], 'out' => []];
+        $presenceIncomplete = false;
         try {
             $responses = $this->client->postPool($requests);
             foreach ($requests as $reqKey => $_spec) {
                 $res = $responses[$reqKey] ?? null;
+                if (isset($presenceChunkNames[$reqKey])) {
+                    $meta = $presenceChunkNames[$reqKey];
+                    if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
+                        $presenceIncomplete = true;
+                        foreach ($meta['names'] as $n) {
+                            $presenceDir[$meta['dir']][$n] = null;
+                        }
+                        continue;
+                    }
+                    $parsedPresence = self::extractInterfacePresence($res['data'], $meta['names']);
+                    if ($parsedPresence === null) {
+                        $presenceIncomplete = true;
+                        foreach ($meta['names'] as $n) {
+                            $presenceDir[$meta['dir']][$n] = null;
+                        }
+                        continue;
+                    }
+                    foreach ($parsedPresence as $n => $obs) {
+                        $presenceDir[$meta['dir']][$n] = $obs;
+                        if ($obs === null) {
+                            $presenceIncomplete = true;
+                        }
+                    }
+                    continue;
+                }
+
                 if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
                     $err = is_array($res) && isset($res['error']) && $res['error'] instanceof \Throwable ? $res['error'] : null;
                     Log::warning('Akvorado plugin: double-counting check query failed', [
@@ -667,11 +890,11 @@ final class DoubleCountingCheckService
                 }
                 if (str_starts_with($reqKey, 'whole_')) {
                     $wMode = substr($reqKey, 6);
-                    $wholeRates[$wMode] = self::extractTotalAverage($res['data']);
+                    $wholeRates[$wMode] = self::extractTotalAverage($res['data'], $endTs, $startTs);
                     continue;
                 }
                 [$mKey] = explode('_', $reqKey, 2);
-                foreach (self::extractInterfaceAverages($res['data']) as $ifName => $bps) {
+                foreach (self::extractInterfaceAverages($res['data'], $endTs, $startTs) as $ifName => $bps) {
                     $rates[$mKey][$ifName] = ($rates[$mKey][$ifName] ?? 0.0) + $bps;
                 }
             }
@@ -695,7 +918,88 @@ final class DoubleCountingCheckService
             ];
         }
 
-        // 4. Assemble Whole switch row and per-port / per-LAG comparison rows.
+        // 4. Evaluate physical ports (>= 1 Mbps outgoing SNMP) with no Akvorado records.
+        //    - Certain inter-unit link AND no flow records: leave out of whole-switch SNMP total & report below table.
+        //    - Certain inter-unit link WITH flow records: keep in total.
+        //    - Possible inter-unit link: always keep in total; if no records, add "probably a link between units".
+        //    - No match: keep in total and list below table.
+        $deviceOs = is_string($device->os ?? null) ? trim($device->os) : '';
+        /** @var array<string,?bool> $portHasFlow */
+        $portHasFlow = [];
+        $excludedInterUnitLinks = [];
+        $excludedPortIds = [];
+        $noFlowPorts = [];
+        $rawWholeSnmpBps = $wholeSnmpBps;
+
+        foreach ($presenceIfNames as $ifName) {
+            $p = $presenceCheckPorts[$ifName];
+            $pid = (int) $p->port_id;
+            $obsIn = $presenceDir['in'][$ifName] ?? null;
+            $obsOut = $presenceDir['out'][$ifName] ?? null;
+            $lagRate = isset($memberToLagIfName[$pid]) ? (float) ($rates['all'][$memberToLagIfName[$pid]] ?? 0.0) : 0.0;
+
+            if ($obsIn === true || $obsOut === true || $lagRate > 0.0) {
+                $portHasFlow[$ifName] = true;
+                continue;
+            }
+            if ($obsIn === false && $obsOut === false) {
+                $portHasFlow[$ifName] = false;
+                $snmpOut = (float) ($rrdOutByPortId[$pid] ?? 0.0);
+                $linkClass = self::classifyInterUnitLink($p, $deviceOs);
+                if ($linkClass === self::INTER_UNIT_CERTAIN) {
+                    $wholeSnmpBps = max(0.0, $wholeSnmpBps - $snmpOut);
+                    $excludedPortIds[$pid] = true;
+                    $excludedInterUnitLinks[] = [
+                        'portId' => $pid,
+                        'ifName' => $ifName,
+                        'ifDescr' => trim((string) ($p->ifDescr ?? '')),
+                        'ifAlias' => trim((string) ($p->ifAlias ?? '')),
+                        'snmpBps' => $snmpOut,
+                        'classification' => self::INTER_UNIT_CERTAIN,
+                    ];
+                } else {
+                    $noFlowPorts[] = [
+                        'portId' => $pid,
+                        'ifName' => $ifName,
+                        'ifDescr' => trim((string) ($p->ifDescr ?? '')),
+                        'ifAlias' => trim((string) ($p->ifAlias ?? '')),
+                        'snmpBps' => $snmpOut,
+                        'classification' => $linkClass,
+                        'probablyInterUnit' => $linkClass === self::INTER_UNIT_POSSIBLE,
+                    ];
+                }
+            } else {
+                $portHasFlow[$ifName] = null;
+            }
+        }
+
+        // Select up to 5 busy comparison rows, never picking excluded certain inter-unit links
+        // and preferring ports/LAGs that actually have observed flow records so zero-flow
+        // chassis links do not crowd out or invalidate sFlow-enabled ports.
+        $nonExcludedCandidates = array_values(array_filter(
+            $prefetchCandidates,
+            static fn (array $cand): bool => empty($excludedPortIds[(int) $cand['portId']])
+        ));
+        $observedCandidates = array_values(array_filter(
+            $nonExcludedCandidates,
+            static function (array $cand) use ($portHasFlow, $rates): bool {
+                foreach ($cand['flowInterfaces'] as $ifn) {
+                    if (($portHasFlow[$ifn] ?? null) === true || (float) ($rates['all'][$ifn] ?? 0.0) > 0.0) {
+                        return true;
+                    }
+                    if (! array_key_exists($ifn, $portHasFlow) || $portHasFlow[$ifn] === null) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        ));
+        $selected = array_slice($observedCandidates !== [] ? $observedCandidates : $nonExcludedCandidates, 0, self::MAX_CANDIDATES);
+
+        $noFlowSummary = self::formatNoFlowSummary($noFlowPorts, $excludedInterUnitLinks, $wholeSnmpBps, $hasUnknownLagMembership);
+
+        // 5. Assemble Whole switch row and per-port / per-LAG comparison rows.
         $wholePct = static fn (float $v): ?float => ($wholeComplete && $wholeSnmpBps > 0.0) ? round(100.0 * $v / $wholeSnmpBps, 1) : null;
         $wholeSwitch = [
             'displayName' => 'Whole switch',
@@ -704,6 +1008,8 @@ final class DoubleCountingCheckService
             'physicalPortCount' => $totalPhysicalPorts,
             'portsWithHistory' => $portsWithHistory,
             'portsWithoutHistory' => $portsWithoutHistory,
+            'excludedInterUnitCount' => count($excludedInterUnitLinks),
+            'rawSnmpBps' => $rawWholeSnmpBps,
             'missingPollPct' => $missingPollPct,
             'snmpBps' => $wholeSnmpBps,
             'allBps' => $wholeRates['all'],
@@ -771,6 +1077,14 @@ final class DoubleCountingCheckService
             'qualifyingCount' => $eval['qualifyingCount'],
             'wholeSwitch' => $wholeSwitch,
             'rows' => $rows,
+            'noFlowPorts' => $noFlowPorts,
+            'noFlowTotalBps' => $noFlowSummary['noFlowTotalBps'],
+            'noFlowSharePct' => $noFlowSummary['noFlowSharePct'],
+            'noFlowPortsNote' => $noFlowSummary['noFlowPortsNote'],
+            'excludedInterUnitLinks' => $excludedInterUnitLinks,
+            'excludedInterUnitTotalBps' => $noFlowSummary['excludedInterUnitTotalBps'],
+            'excludedInterUnitNote' => $noFlowSummary['excludedInterUnitNote'],
+            'presenceCheckIncomplete' => $presenceIncomplete,
             'skippedUnknownLags' => $skippedUnknownLags,
             'hasUnknownLagMembership' => $hasUnknownLagMembership,
             'unknownLagNote' => $hasUnknownLagMembership
@@ -786,15 +1100,84 @@ final class DoubleCountingCheckService
     }
 
     /**
-     * Extract total average bitrate (bps) from an ungrouped (`dimensions: []`) `graph/line` response.
+     * Extract confirmed presence (`true`), confirmed absence (`false`), or indeterminate (`null`)
+     * for a batch of queried interface names from an `InIfName` or `OutIfName` `graph/line` response.
+     *
+     * @param array<string,mixed> $payload
+     * @param list<string> $queriedNames
+     * @return ?array<string,?bool>
+     */
+    public static function extractInterfacePresence(array $payload, array $queriedNames): ?array
+    {
+        $rows = $payload['rows'] ?? null;
+        if (! is_array($rows)) {
+            return null;
+        }
+        $points = is_array($payload['points'] ?? null) ? $payload['points'] : [];
+        $averages = is_array($payload['average'] ?? null) ? $payload['average'] : [];
+        $totals = is_array($payload['total'] ?? null) ? $payload['total'] : [];
+
+        $requested = array_fill_keys($queriedNames, true);
+        $observed = [];
+        $otherPositive = false;
+
+        foreach ($rows as $i => $row) {
+            if (! is_array($row) || ! isset($row[0]) || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $label = trim((string) $row[0]);
+            if ($label === '') {
+                continue;
+            }
+
+            $positive = false;
+            if (isset($points[$i]) && is_array($points[$i])) {
+                foreach ($points[$i] as $v) {
+                    if (is_numeric($v) && is_finite((float) $v) && (float) $v > 0.0) {
+                        $positive = true;
+                        break;
+                    }
+                }
+            }
+            if (! $positive && isset($totals[$i]) && is_numeric($totals[$i]) && is_finite((float) $totals[$i]) && (float) $totals[$i] > 0.0) {
+                $positive = true;
+            }
+            if (! $positive && isset($averages[$i]) && is_numeric($averages[$i]) && is_finite((float) $averages[$i]) && (float) $averages[$i] > 0.0) {
+                $positive = true;
+            }
+
+            if (isset($requested[$label])) {
+                if ($positive) {
+                    $observed[$label] = true;
+                }
+            } elseif (strcasecmp($label, 'Other') === 0 && $positive) {
+                $otherPositive = true;
+            }
+        }
+
+        $result = [];
+        foreach ($queriedNames as $name) {
+            if (! empty($observed[$name])) {
+                $result[$name] = true;
+            } elseif ($otherPositive) {
+                $result[$name] = null;
+            } else {
+                $result[$name] = false;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Extract total average bitrate (bps) from an ungrouped (`dimensions: []`) `graph/line` response
+     * using the shared Akvorado series average helper.
      *
      * @param array<string,mixed> $payload
      */
-    public static function extractTotalAverage(array $payload): float
+    public static function extractTotalAverage(array $payload, ?int $rangeEnd = null, ?int $rangeStart = null): float
     {
         $rows = $payload['rows'] ?? [];
-        $averages = is_array($payload['average'] ?? null) ? $payload['average'] : [];
-        $points = is_array($payload['points'] ?? null) ? $payload['points'] : [];
         if (! is_array($rows)) {
             return 0.0;
         }
@@ -804,20 +1187,9 @@ final class DoubleCountingCheckService
             if ((int) ($payload['axis'][$i] ?? 1) !== 1) {
                 continue;
             }
-            if (isset($averages[$i]) && is_numeric($averages[$i]) && is_finite((float) $averages[$i]) && (float) $averages[$i] >= 0.0) {
-                $total += (float) $averages[$i];
-            } elseif (isset($points[$i]) && is_array($points[$i])) {
-                $sum = 0.0;
-                $cnt = 0;
-                foreach ($points[$i] as $v) {
-                    if (is_numeric($v) && is_finite((float) $v) && (float) $v >= 0.0) {
-                        $sum += (float) $v;
-                        $cnt++;
-                    }
-                }
-                if ($cnt > 0) {
-                    $total += $sum / $cnt;
-                }
+            $avg = FlowFormatter::seriesAverage($payload, (int) $i, $rangeEnd, $rangeStart);
+            if ($avg !== null && $avg >= 0.0) {
+                $total += $avg;
             }
         }
 
@@ -826,16 +1198,14 @@ final class DoubleCountingCheckService
 
     /**
      * Extract average bitrate (bps) per interface name from a `graph/line` response
-     * grouped by `OutIfName`.
+     * grouped by `OutIfName`, using the shared Akvorado series average helper.
      *
      * @param array<string,mixed> $payload
      * @return array<string,float>
      */
-    public static function extractInterfaceAverages(array $payload): array
+    public static function extractInterfaceAverages(array $payload, ?int $rangeEnd = null, ?int $rangeStart = null): array
     {
         $rows = $payload['rows'] ?? [];
-        $averages = is_array($payload['average'] ?? null) ? $payload['average'] : [];
-        $points = is_array($payload['points'] ?? null) ? $payload['points'] : [];
         if (! is_array($rows)) {
             return [];
         }
@@ -850,23 +1220,8 @@ final class DoubleCountingCheckService
                 continue;
             }
 
-            $avg = null;
-            if (isset($averages[$i]) && is_numeric($averages[$i]) && is_finite((float) $averages[$i]) && (float) $averages[$i] >= 0.0) {
-                $avg = (float) $averages[$i];
-            } elseif (isset($points[$i]) && is_array($points[$i])) {
-                $sum = 0.0;
-                $cnt = 0;
-                foreach ($points[$i] as $v) {
-                    if (is_numeric($v) && is_finite((float) $v) && (float) $v >= 0.0) {
-                        $sum += (float) $v;
-                        $cnt++;
-                    }
-                }
-                if ($cnt > 0) {
-                    $avg = $sum / $cnt;
-                }
-            }
-            if ($avg !== null) {
+            $avg = FlowFormatter::seriesAverage($payload, (int) $i, $rangeEnd, $rangeStart);
+            if ($avg !== null && $avg >= 0.0) {
                 $out[$label] = ($out[$label] ?? 0.0) + $avg;
             }
         }

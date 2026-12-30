@@ -388,6 +388,9 @@ final class SpikeInvestigationService
 
         try {
             $raw = Cache::remember($cacheKey, $cacheTtl, function () use (
+                $startDt,
+                $endDt,
+                $prevStartDt,
                 $startIso,
                 $endIso,
                 $prevStartIso,
@@ -435,7 +438,11 @@ final class SpikeInvestigationService
                     ],
                 ];
                 $responses = $this->client->postPool($requests);
-                $out = [];
+                $out = [
+                    '_queryPrevStart' => $prevStartDt->getTimestamp(),
+                    '_queryStart' => $startDt->getTimestamp(),
+                    '_queryEnd' => $endDt->getTimestamp(),
+                ];
                 foreach ($responses as $k => $res) {
                     $out[$k] = $res['ok'] ? $res['data'] : null;
                 }
@@ -453,8 +460,11 @@ final class SpikeInvestigationService
         }
 
         $isHistorical = $bounds !== null;
-        $curLine = $raw['cur_line'] !== null ? FlowFormatter::line($raw['cur_line'], 'l3bps', (int) round($durSec / 60), $isHistorical) : null;
-        $prevLine = $raw['prev_line'] !== null ? FlowFormatter::line($raw['prev_line'], 'l3bps', (int) round($durSec / 60), true) : null;
+        $qPrevStart = is_int($raw['_queryPrevStart'] ?? null) ? $raw['_queryPrevStart'] : $prevStartDt->getTimestamp();
+        $qStart = is_int($raw['_queryStart'] ?? null) ? $raw['_queryStart'] : $startDt->getTimestamp();
+        $qEnd = is_int($raw['_queryEnd'] ?? null) ? $raw['_queryEnd'] : $endDt->getTimestamp();
+        $curLine = $raw['cur_line'] !== null ? FlowFormatter::line($raw['cur_line'], 'l3bps', (int) round($durSec / 60), $isHistorical, $qEnd, $qStart) : null;
+        $prevLine = $raw['prev_line'] !== null ? FlowFormatter::line($raw['prev_line'], 'l3bps', (int) round($durSec / 60), true, $qStart, $qPrevStart) : null;
 
         $curAvg = (float) ($curLine['avg'] ?? 0.0);
         $curPeak = (float) ($curLine['max'] ?? 0.0);
@@ -477,8 +487,8 @@ final class SpikeInvestigationService
         $protocolChanges = self::compareProtocols($curProto, $prevProto);
 
         // Exporter health context
-        $expTotalAvg = $raw['exp_total'] !== null ? (float) (FlowFormatter::line($raw['exp_total'], 'l3bps', 60, $isHistorical)['avg'] ?? 0.0) : 0.0;
-        $expUnkAvg = $raw['exp_unk'] !== null ? (float) (FlowFormatter::line($raw['exp_unk'], 'l3bps', 60, $isHistorical)['avg'] ?? 0.0) : 0.0;
+        $expTotalAvg = $raw['exp_total'] !== null ? (float) (FlowFormatter::line($raw['exp_total'], 'l3bps', 60, $isHistorical, $qEnd, $qStart)['avg'] ?? 0.0) : 0.0;
+        $expUnkAvg = $raw['exp_unk'] !== null ? (float) (FlowFormatter::line($raw['exp_unk'], 'l3bps', 60, $isHistorical, $qEnd, $qStart)['avg'] ?? 0.0) : 0.0;
         $unknownIngressPct = $expTotalAvg > 0.0 ? min(100.0, round(100.0 * $expUnkAvg / $expTotalAvg, 1)) : null;
 
         // Interface errors & discards from LibreNMS Port model

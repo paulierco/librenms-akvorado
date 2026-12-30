@@ -392,6 +392,71 @@ try {
             break;
         }
 
+        case 'set-s2-chassis-links': {
+            $mode = (string) ($argv[2] ?? 'none');
+            $s2 = Device::query()->where('hostname', 's2-double.example.net')->firstOrFail();
+            $extraNames = ['1/1/25', '1/1/26', '1/1/10'];
+            $existing = Port::query()->where('device_id', $s2->device_id)->whereIn('ifName', $extraNames)->get();
+            foreach ($existing as $ep) {
+                $rrd = '/data/rrd/'.$s2->hostname.'/port-id'.$ep->port_id.'.rrd';
+                if (is_file($rrd)) {
+                    @unlink($rrd);
+                }
+                $ep->delete();
+            }
+
+            $created = [];
+            if ($mode === 'vfl' || $mode === 'normal-port') {
+                foreach ([['ifIndex' => 225, 'ifName' => '1/1/25'], ['ifIndex' => 226, 'ifName' => '1/1/26']] as $c) {
+                    $p = createOrUpdatePort($s2, [
+                        'ifIndex' => $c['ifIndex'],
+                        'ifName' => $c['ifName'],
+                        'ifDescr' => 'Alcatel-Lucent OS6860 XNI VFL '.$c['ifName'],
+                        'ifAlias' => 'Alcatel-Lucent OS6860 XNI VFL '.$c['ifName'],
+                        'ifType' => 'ethernetCsmacd',
+                        'ifSpeed' => 40_000_000_000,
+                        'inBps' => 3_000_000.0,
+                        'outBps' => 3_000_000.0,
+                    ]);
+                    $created[$c['ifName']] = (int) $p->port_id;
+                }
+            } elseif ($mode === 'plain') {
+                foreach ([['ifIndex' => 225, 'ifName' => '1/1/25'], ['ifIndex' => 226, 'ifName' => '1/1/26']] as $c) {
+                    $p = createOrUpdatePort($s2, [
+                        'ifIndex' => $c['ifIndex'],
+                        'ifName' => $c['ifName'],
+                        'ifDescr' => 'Alcatel-Lucent OS NI '.$c['ifName'],
+                        'ifAlias' => 'Alcatel-Lucent OS NI '.$c['ifName'],
+                        'ifType' => 'ethernetCsmacd',
+                        'ifSpeed' => 40_000_000_000,
+                        'inBps' => 3_000_000.0,
+                        'outBps' => 3_000_000.0,
+                    ]);
+                    $created[$c['ifName']] = (int) $p->port_id;
+                }
+            } elseif ($mode !== 'none') {
+                throw new InvalidArgumentException('Unknown set-s2-chassis-links mode: '.$mode);
+            }
+
+            if ($mode === 'normal-port') {
+                $np = createOrUpdatePort($s2, [
+                    'ifIndex' => 210,
+                    'ifName' => '1/1/10',
+                    'ifDescr' => 'Alcatel-Lucent OS NI 1/1/10',
+                    'ifAlias' => 'Stack room uplink',
+                    'ifType' => 'ethernetCsmacd',
+                    'ifSpeed' => 10_000_000_000,
+                    'inBps' => 2_000_000.0,
+                    'outBps' => 2_000_000.0,
+                ]);
+                $created['1/1/10'] = (int) $np->port_id;
+            }
+
+            Cache::flush();
+            echo json_encode(['ok' => true, 'mode' => $mode, 'ports' => $created], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
         case 'set-s3-stack': {
             $present = ($argv[2] ?? '1') === '1';
             $s3 = Device::query()->where('hostname', 's3-lag.example.net')->firstOrFail();

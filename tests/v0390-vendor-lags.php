@@ -556,10 +556,13 @@ namespace {
                 return true;
             }));
 
+            $startTs = isset($payload['start']) ? strtotime((string) $payload['start']) : (time() - 3600);
+            $endTs = isset($payload['end']) ? strtotime((string) $payload['end']) : time();
+            $step = max(1, (int) round(($endTs - $startTs) / max(1, $points)));
+            // Real Akvorado returns points + 1 buckets ending at $endTs with trailing 0.0.
             $ts = [];
-            $base = time() - 3600;
-            for ($i = 0; $i < $points; $i++) {
-                $ts[] = $base + $i * 300;
+            for ($i = 0; $i <= $points; $i++) {
+                $ts[] = $startTs + $i * $step;
             }
 
             if ($dims === ['OutIfName']) {
@@ -569,17 +572,19 @@ namespace {
                 }
                 $rows = [];
                 $avg = [];
+                $tot = [];
                 $pts = [];
                 $axis = [];
                 foreach ($byIf as $ifn => $bps) {
                     $rows[] = [$ifn];
-                    $avg[] = $bps;
-                    $pts[] = array_fill(0, $points, $bps);
+                    $avg[] = $bps * $points / (float) ($points + 1);
+                    $tot[] = $bps * $points * (float) $step;
+                    $pts[] = array_merge(array_fill(0, $points, $bps), [0.0]);
                     $axis[] = 1;
                 }
 
                 return new \Illuminate\Http\Client\Response(200, [
-                    't' => $ts, 'rows' => $rows, 'average' => $avg, 'points' => $pts, 'axis' => $axis,
+                    't' => $ts, 'rows' => $rows, 'average' => $avg, 'total' => $tot, 'points' => $pts, 'axis' => $axis,
                 ]);
             }
 
@@ -591,8 +596,9 @@ namespace {
             return new \Illuminate\Http\Client\Response(200, [
                 't' => $ts,
                 'rows' => [['total']],
-                'average' => [$sum],
-                'points' => [array_fill(0, $points, $sum)],
+                'average' => [$sum * $points / (float) ($points + 1)],
+                'total' => [$sum * $points * (float) $step],
+                'points' => [array_merge(array_fill(0, $points, $sum), [0.0])],
                 'axis' => [1],
             ]);
         };
