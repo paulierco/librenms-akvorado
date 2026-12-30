@@ -32,6 +32,14 @@ final class PortNameResolver
     /** @var array{TCP:array<string,string>,UDP:array<string,string>} */
     private static array $cachedCustomMap = ['TCP' => [], 'UDP' => []];
 
+    /**
+     * @var array{
+     *   TCP:array<string,array{lineIndex:int,lineNumber:int,protocol:string,bothProtocols:bool,port:string,name:string}>,
+     *   UDP:array<string,array{lineIndex:int,lineNumber:int,protocol:string,bothProtocols:bool,port:string,name:string}>
+     * }
+     */
+    private static array $cachedCustomEntries = ['TCP' => [], 'UDP' => []];
+
     private static int $customParseCount = 0;
 
     /**
@@ -50,6 +58,7 @@ final class PortNameResolver
     {
         self::$cachedCustomRaw = null;
         self::$cachedCustomMap = ['TCP' => [], 'UDP' => []];
+        self::$cachedCustomEntries = ['TCP' => [], 'UDP' => []];
         self::$customParseCount = 0;
         self::$cachedCommunity = null;
         self::$communityLoadCount = 0;
@@ -729,18 +738,159 @@ final class PortNameResolver
         self::$cachedCustomRaw = $raw;
         if (trim($raw) === '') {
             self::$cachedCustomMap = ['TCP' => [], 'UDP' => []];
+            self::$cachedCustomEntries = ['TCP' => [], 'UDP' => []];
 
             return self::$cachedCustomMap;
         }
 
         self::$customParseCount++;
-        $parsed = self::parseCustomNames($raw, false);
-        self::$cachedCustomMap = [
-            'TCP' => $parsed['tcp'],
-            'UDP' => $parsed['udp'],
-        ];
+        $indexed = self::indexCustomEntries($raw);
+        self::$cachedCustomEntries = $indexed;
+        $tcp = [];
+        $udp = [];
+        foreach ($indexed['TCP'] as $p => $entry) {
+            $tcp[$p] = $entry['name'];
+        }
+        foreach ($indexed['UDP'] as $p => $entry) {
+            $udp[$p] = $entry['name'];
+        }
+        self::$cachedCustomMap = ['TCP' => $tcp, 'UDP' => $udp];
 
         return self::$cachedCustomMap;
+    }
+
+    /**
+     * Scan raw custom_port_names text with the exact same non-strict first-match semantics
+     * as parseCustomNames($raw, false), returning the active line metadata per TCP/UDP port.
+     *
+     * @return array{
+     *   TCP:array<string,array{lineIndex:int,lineNumber:int,protocol:string,bothProtocols:bool,port:string,name:string}>,
+     *   UDP:array<string,array{lineIndex:int,lineNumber:int,protocol:string,bothProtocols:bool,port:string,name:string}>
+     * }
+     */
+    public static function indexCustomEntries(string $raw): array
+    {
+        $out = ['TCP' => [], 'UDP' => []];
+        $seen = ['TCP' => [], 'UDP' => []];
+        $entryCount = 0;
+        $lines = preg_split('/\r\n|\r|\n/', $raw) ?: [];
+
+        foreach ($lines as $idx => $line) {
+            $lineNo = $idx + 1;
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                continue;
+            }
+            $eqPos = strpos($line, '=');
+            if ($eqPos === false) {
+                continue;
+            }
+            $left = trim(substr($line, 0, $eqPos));
+            $rightRaw = substr($line, $eqPos + 1);
+            $name = trim($rightRaw);
+
+            $bothProtocols = false;
+            $entryProto = '';
+            $targetProtos = [];
+            $portStr = '';
+            if (str_contains($left, '/')) {
+                $parts = explode('/', $left, 3);
+                if (count($parts) !== 2) {
+                    continue;
+                }
+                $proto = strtoupper(trim($parts[0]));
+                $portCandidate = trim($parts[1]);
+                if (($proto !== 'TCP' && $proto !== 'UDP') || ! ctype_digit($portCandidate) || (int) $portCandidate < 1 || (int) $portCandidate > 65535) {
+                    continue;
+                }
+                $entryProto = $proto;
+                $targetProtos = [$proto];
+                $portStr = (string) (int) $portCandidate;
+            } else {
+                if (! ctype_digit($left) || (int) $left < 1 || (int) $left > 65535) {
+                    continue;
+                }
+                $bothProtocols = true;
+                $entryProto = '';
+                $targetProtos = ['TCP', 'UDP'];
+                $portStr = (string) (int) $left;
+            }
+
+            if (preg_match('/[\x00-\x1F\x7F]/', $rightRaw) === 1) {
+                continue;
+            }
+            $nameLen = mb_strlen($name, 'UTF-8');
+            if ($nameLen < 1 || $nameLen > self::MAX_NAME_LENGTH) {
+                continue;
+            }
+
+            $overlap = false;
+            foreach ($targetProtos as $tp) {
+                if (isset($seen[$tp][$portStr])) {
+                    $overlap = true;
+                    break;
+                }
+            }
+            if ($overlap) {
+                continue;
+            }
+
+            $entryCount++;
+            if ($entryCount > self::MAX_CUSTOM_ENTRIES) {
+                break;
+            }
+
+            $meta = [
+                'lineIndex' => $idx,
+                'lineNumber' => $lineNo,
+                'protocol' => $entryProto,
+                'bothProtocols' => $bothProtocols,
+                'port' => $portStr,
+                'name' => $name,
+            ];
+            foreach ($targetProtos as $tp) {
+                $seen[$tp][$portStr] = $lineNo;
+                $out[$tp][$portStr] = $meta;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Find the active custom_port_names line whose name is currently displayed for a port.
+     *
+     * @return ?array{lineIndex:int,lineNumber:int,protocol:string,bothProtocols:bool,port:string,name:string}
+     */
+    public static function findCustomEntry(?string $protocol, string|int $port, ?string $rawOverride = null): ?array
+    {
+        $portNorm = FlowFormatter::normalizePort($port);
+        if ($portNorm === null || $portNorm === '0') {
+            return null;
+        }
+        $normProto = self::normalizeProtocol($protocol);
+        if ($normProto !== null && $normProto !== 'TCP' && $normProto !== 'UDP') {
+            return null;
+        }
+
+        if ($rawOverride !== null) {
+            $entries = self::indexCustomEntries($rawOverride);
+        } else {
+            self::loadCustomMap();
+            $entries = self::$cachedCustomEntries;
+        }
+
+        if ($normProto === 'TCP' || $normProto === 'UDP') {
+            return $entries[$normProto][$portNorm] ?? null;
+        }
+
+        $tcpEntry = $entries['TCP'][$portNorm] ?? null;
+        $udpEntry = $entries['UDP'][$portNorm] ?? null;
+        if ($tcpEntry !== null && $udpEntry !== null && $tcpEntry['lineIndex'] === $udpEntry['lineIndex']) {
+            return $tcpEntry;
+        }
+
+        return $tcpEntry ?? $udpEntry;
     }
 
     /**
@@ -837,12 +987,22 @@ final class PortNameResolver
 
     /**
      * Determine whether a displayed protocol/port entry is eligible for the inline
-     * "Name this port" action. Returns null for "Other", "Unclassified", port 0,
-     * out-of-range ports, non-TCP/UDP protocols, or ports that already have a
-     * custom name for that protocol (or both TCP & UDP when protocol is unknown).
+     * "Name this port" / "Rename this port" pencil action.
+     * Returns null for "Other", "Unclassified", port 0, out-of-range ports, or
+     * non-TCP/UDP protocols. Ports that already have a custom name remain eligible
+     * with `isCustom => true`, `currentName`, `bothProtocols`, and `tooltip => 'Rename this port'`.
      *
      * @param  ?array<string,mixed>  $resolved  Optional pre-computed output from self::resolve()
-     * @return ?array{protocol:string,port:string,label:string}
+     * @return ?array{
+     *   protocol:string,
+     *   displayProtocol:string,
+     *   port:string,
+     *   label:string,
+     *   isCustom:bool,
+     *   currentName:?string,
+     *   bothProtocols:bool,
+     *   tooltip:string
+     * }
      */
     public static function nameablePort(
         ?string $protocol,
@@ -876,7 +1036,23 @@ final class PortNameResolver
 
         $res = $resolved ?? self::resolve($normProto, $portStr, $ianaLabel);
         if (! empty($res['isCustom'])) {
-            return null;
+            $entry = self::findCustomEntry($normProto, $portStr);
+            if ($entry === null) {
+                return null;
+            }
+            $entryProto = $entry['bothProtocols'] ? '' : $entry['protocol'];
+            $displayProto = $normProto ?? $entryProto;
+
+            return [
+                'protocol' => $entryProto,
+                'displayProtocol' => $displayProto,
+                'port' => $portStr,
+                'label' => $displayProto !== '' ? $displayProto.'/'.$portStr : 'port '.$portStr,
+                'isCustom' => true,
+                'currentName' => $entry['name'],
+                'bothProtocols' => $entry['bothProtocols'],
+                'tooltip' => 'Rename this port',
+            ];
         }
 
         $formProto = $normProto ?? (string) ($res['suggestedCustomProto'] ?? '');
@@ -886,8 +1062,13 @@ final class PortNameResolver
 
         return [
             'protocol' => $formProto,
+            'displayProtocol' => $formProto,
             'port' => $portStr,
             'label' => $formProto !== '' ? $formProto.'/'.$portStr : 'port '.$portStr,
+            'isCustom' => false,
+            'currentName' => null,
+            'bothProtocols' => false,
+            'tooltip' => 'Name this port',
         ];
     }
 }

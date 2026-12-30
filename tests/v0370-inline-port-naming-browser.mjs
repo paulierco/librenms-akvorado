@@ -32,6 +32,8 @@ const modalBlade = fs
   .readFileSync(path.join(repoRoot, 'resources/views/partials/name-port-modal.blade.php'), 'utf8')
   .replace(/\{\{--[\s\S]*?--\}\}/g, '')
   .replace(/\{\{\s*route\('akvorado\.port-names\.store'\)\s*\}\}/g, '/plugin/akvorado/port-names')
+  .replace(/\{\{\s*route\('akvorado\.port-names\.update'\)\s*\}\}/g, '/plugin/akvorado/port-names/update')
+  .replace(/\{\{\s*route\('akvorado\.port-names\.delete'\)\s*\}\}/g, '/plugin/akvorado/port-names/delete')
   .replace(/@csrf/g, '<input type="hidden" name="_token" value="test-csrf-token">');
 const tooltipPartial = fs
   .readFileSync(path.join(repoRoot, 'resources/views/partials/tooltip.blade.php'), 'utf8')
@@ -53,14 +55,24 @@ if (!chromeBin) {
 const PENCIL_SVG =
   '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12.146 1.854a1.2 1.2 0 0 1 1.7 0l.3.3a1.2 1.2 0 0 1 0 1.7L6.3 11.7l-2.9.8a.4.4 0 0 1-.5-.5l.8-2.9 8.446-7.246zm.85.85a.2.2 0 0 0-.28 0L4.7 10.72l-.45 1.58 1.58-.45 8.016-8.016a.2.2 0 0 0 0-.28l-.85-.85z"/></svg>';
 
-function pencilHtml(id, proto, port) {
-  return `<button id="${id}" type="button" class="akv-port-pencil" data-akv-name-port data-proto="${proto}" data-port="${port}" data-akv-tip="Name ${proto}/${port}" aria-label="Name ${proto}/${port}">${PENCIL_SVG}</button>`;
+function pencilHtml(id, proto, port, opts = {}) {
+  const isCustom = !!opts.isCustom;
+  const both = !!opts.bothProtos;
+  const mode = isCustom ? 'edit' : 'create';
+  const entryProto = both ? '' : proto;
+  const tip = isCustom ? 'Rename this port' : 'Name this port';
+  const extra = isCustom
+    ? ` data-current-name="${opts.currentName || ''}"${both ? ' data-both-protos="1"' : ''}`
+    : '';
+  return `<button id="${id}" type="button" class="akv-port-pencil" data-akv-name-port data-mode="${mode}" data-proto="${entryProto}" data-display-proto="${proto}" data-port="${port}"${extra} data-akv-tip="${tip}" aria-label="${tip} (${proto}/${port})">${PENCIL_SVG}</button>`;
 }
 
-function svcBadgeHtml(prefix, proto, port, svcName, isAdmin, isCustom = false) {
+function svcBadgeHtml(prefix, proto, port, svcName, isAdmin, isCustom = false, bothProtos = false) {
   const label = `${proto}/${port}`;
   const svcSpan = svcName ? ` <span class="akv-svc-name">${svcName}</span>` : '';
-  const pencil = isAdmin && !isCustom ? pencilHtml(`${prefix}-pencil`, proto, port) : '';
+  const pencil = isAdmin
+    ? pencilHtml(`${prefix}-pencil`, proto, port, { isCustom, currentName: svcName, bothProtos })
+    : '';
   return `<span id="${prefix}-wrap" class="akv-svc-item"><a id="${prefix}-badge" class="akv-svc-badge" data-akv-filter-link href="?dst_port=${port}&proto=${proto === 'TCP' ? 6 : 17}#filtered-${prefix}" data-akv-tip="Filter to ${label}">${label}${svcSpan}</a>${pencil}</span>`;
 }
 
@@ -114,7 +126,8 @@ ${tooltipPartial}
                 <span class="akv-port-cell">
                   ${svcBadgeHtml('tt-1', 'TCP', '54976', '', isAdmin, false)}
                   ${svcBadgeHtml('tt-2', 'TCP', '445', 'SMB', isAdmin, false)}
-                  ${svcBadgeHtml('tt-custom', 'UDP', '51835', 'CorpVPN', isAdmin, true)}
+                  ${svcBadgeHtml('tt-custom', 'UDP', '51835', 'CorpVPN', isAdmin, true, false)}
+                  ${svcBadgeHtml('tt-both', 'TCP', '8443', 'UniFi', isAdmin, true, true)}
                   <span id="tt-more" class="akv-port-more" tabindex="0" role="button" data-akv-tip="1 additional port">+1</span>
                 </span>
               </td>
@@ -228,9 +241,10 @@ ${tooltipPartial}
               <td>198.51.100.10</td><td>203.0.113.20</td><td>1/1/1 → 2/1/1</td><td>UDP</td>
               <td>
                 <span id="ce-custom-wrap" class="akv-svc-item">
-                  <a data-akv-filter-link href="?dst_port=51835">51835</a>
+                  <a id="ce-custom-badge" data-akv-filter-link href="?dst_port=51835">51835</a>
                   <span class="akv-svc-tag">CorpVPN</span>
                   <a class="akv-exclude-btn" data-akv-filter-link href="?exclude_port=51835" aria-label="Exclude port 51835">−</a>
+                  ${isAdmin ? pencilHtml('ce-custom-pencil', 'UDP', '51835', { isCustom: true, currentName: 'CorpVPN' }) : ''}
                 </span>
               </td>
               <td>95.00 Mbps</td>
@@ -259,14 +273,21 @@ ${tooltipPartial}
 }
 
 const savedPayloads = [];
+const updatedPayloads = [];
+const deletedPayloads = [];
 const server = http.createServer((req, res) => {
-  if (req.method === 'POST' && req.url === '/plugin/akvorado/port-names') {
+  if (req.method === 'POST' && (req.url === '/plugin/akvorado/port-names' || req.url === '/plugin/akvorado/port-names/update' || req.url === '/plugin/akvorado/port-names/delete')) {
     let body = '';
     req.on('data', (chunk) => { body += String(chunk); });
     req.on('end', () => {
-      try { savedPayloads.push(JSON.parse(body)); } catch {}
+      try {
+        const parsed = JSON.parse(body);
+        if (req.url === '/plugin/akvorado/port-names/update') updatedPayloads.push(parsed);
+        else if (req.url === '/plugin/akvorado/port-names/delete') deletedPayloads.push(parsed);
+        else savedPayloads.push(parsed);
+      } catch {}
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, message: 'Saved custom port name.' }));
+      res.end(JSON.stringify({ ok: true, message: 'OK.' }));
     });
     return;
   }
@@ -486,9 +507,94 @@ try {
   await cdp('Page.navigate', { url: `${baseUrl}/?period=360&src=198.51.100.10&port=55&section=talkers` });
   await sleep(300);
 
-  // Check custom badge has NO pencil
-  const customHasPencil = await evalJs(`!!document.querySelector('#tt-custom-wrap .akv-port-pencil, #who-custom-wrap .akv-port-pencil')`);
-  assert.equal(customHasPencil, false, 'Custom-named port badges must have no pencil icon');
+  // Check custom badge HAS a rename pencil with tooltip "Rename this port" (v0.37.1)
+  const customPencilInfo = await evalJs(`(function(){
+    var p = document.getElementById('tt-custom-pencil');
+    return p ? { mode: p.getAttribute('data-mode'), tip: p.getAttribute('data-akv-tip'), name: p.getAttribute('data-current-name') } : null;
+  })()`);
+  assert.equal(customPencilInfo?.mode, 'edit', 'Custom-named port badge must have an edit pencil icon');
+  assert.equal(customPencilInfo?.tip, 'Rename this port', 'Custom-named port pencil tooltip must say "Rename this port"');
+  assert.equal(customPencilInfo?.name, 'CorpVPN');
+
+  // Click pencil on protocol-less custom port (8443=UniFi) -> "Rename port", prefilled, locked proto/port, both-protocols notice, Remove button
+  await evalJs(`document.getElementById('tt-both-pencil').click()`);
+  await sleep(80);
+  const bothModal = await evalJs(`(function(){
+    var m = document.querySelector('[data-akv-name-port-modal]');
+    var proto = m.querySelector('[name="protocol"]');
+    var port = m.querySelector('[name="port"]');
+    var name = m.querySelector('[name="name"]');
+    var note = m.querySelector('[data-akv-name-port-both-note]');
+    var rem = m.querySelector('[data-akv-name-port-remove]');
+    return {
+      open: !m.hidden,
+      title: m.querySelector('[data-akv-name-port-title]').textContent.trim(),
+      protoVal: proto.value,
+      protoDisabled: proto.disabled,
+      portVal: port.value,
+      portReadOnly: port.readOnly,
+      nameVal: name.value,
+      noteHidden: note.hidden,
+      noteText: note.textContent.trim(),
+      removeHidden: rem.hidden,
+      removeText: rem.textContent.trim(),
+    };
+  })()`);
+  assert.equal(bothModal.open, true);
+  assert.equal(bothModal.title, 'Rename port');
+  assert.equal(bothModal.protoVal, '');
+  assert.equal(bothModal.protoDisabled, true, 'Protocol cannot be changed in Rename port dialog');
+  assert.equal(bothModal.portVal, '8443');
+  assert.equal(bothModal.portReadOnly, true, 'Port cannot be changed in Rename port dialog');
+  assert.equal(bothModal.nameVal, 'UniFi');
+  assert.equal(bothModal.noteHidden, false, 'Protocol-less entry shows both TCP & UDP note');
+  assert.equal(bothModal.noteText, 'This name is used for both TCP and UDP');
+  assert.equal(bothModal.removeHidden, false, 'Rename dialog shows Remove custom name button');
+  assert.equal(bothModal.removeText, 'Remove custom name');
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await sleep(60);
+
+  // Rename custom UDP/51835 (CorpVPN -> WireGuard-HQ) and verify payload + return URL
+  await evalJs(`document.getElementById('tt-custom-pencil').click()`);
+  await sleep(80);
+  const renameModalState = await evalJs(`(function(){
+    var m = document.querySelector('[data-akv-name-port-modal]');
+    return {
+      title: m.querySelector('[data-akv-name-port-title]').textContent.trim(),
+      name: m.querySelector('[name="name"]').value,
+      proto: m.querySelector('[name="protocol"]').value,
+      protoDisabled: m.querySelector('[name="protocol"]').disabled,
+      bothHidden: m.querySelector('[data-akv-name-port-both-note]').hidden,
+    };
+  })()`);
+  assert.equal(renameModalState.title, 'Rename port');
+  assert.equal(renameModalState.name, 'CorpVPN');
+  assert.equal(renameModalState.proto, 'UDP');
+  assert.equal(renameModalState.protoDisabled, true);
+  assert.equal(renameModalState.bothHidden, true);
+  await evalJs(`(function(){
+    var f = document.querySelector('[data-akv-name-port-form]');
+    f.querySelector('[name="name"]').value = 'WireGuard-HQ';
+    f.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await sleep(550);
+  assert.equal(updatedPayloads[0]?.protocol, 'UDP');
+  assert.equal(updatedPayloads[0]?.port, '51835');
+  assert.equal(updatedPayloads[0]?.old_name, 'CorpVPN');
+  assert.equal(updatedPayloads[0]?.name, 'WireGuard-HQ');
+
+  // Remove custom UDP/51835 via "Remove custom name" button and verify payload + return URL
+  await evalJs(`document.getElementById('tt-custom-pencil').click()`);
+  await sleep(80);
+  await evalJs(`document.querySelector('[data-akv-name-port-remove]').click()`);
+  await sleep(550);
+  assert.equal(deletedPayloads[0]?.protocol, 'UDP');
+  assert.equal(deletedPayloads[0]?.port, '51835');
+  assert.equal(deletedPayloads[0]?.old_name, 'CorpVPN');
+  const afterRemoveUrl = await evalJs(`location.href`);
+  assert.match(afterRemoveUrl, /period=360/, 'Remove preserves time range');
+  assert.match(afterRemoveUrl, /src=198\.51\.100\.10/, 'Remove preserves filter src');
+  assert.match(afterRemoveUrl, /section=talkers/, 'Remove preserves active tab');
 
   await assertHoverAndKeyboard('Top talkers', 'tt-1', 'tt-2', 'tt-rate', 'TCP', '54976');
   // Capture desktop light screenshot while hovering tt-1 badge
@@ -520,8 +626,8 @@ try {
   // === 2. ADMIN DESKTOP: Switch to Conversations tab (Top conversations + Conversation explorer) ===
   await evalJs(`document.querySelector('[data-akv-tab="flows"]').click()`);
   await sleep(200);
-  const ceNoBadPencils = await evalJs(`!document.querySelector('#ce-custom-wrap .akv-port-pencil, #ce-unclass-wrap .akv-port-pencil, #ce-other-wrap .akv-port-pencil')`);
-  assert.equal(ceNoBadPencils, true, 'Conversation explorer hides pencil for custom port, Unclassified, and Other');
+  const ceNoBadPencils = await evalJs(`!document.querySelector('#ce-unclass-wrap .akv-port-pencil, #ce-other-wrap .akv-port-pencil') && !!document.querySelector('#ce-custom-wrap .akv-port-pencil')`);
+  assert.equal(ceNoBadPencils, true, 'Conversation explorer shows rename pencil on custom port and hides pencil for Unclassified and Other');
 
   await assertHoverAndKeyboard('Top conversations', 'tc-1', 'tc-2', 'tc-rate', 'TCP', '445');
   await assertHoverAndKeyboard('Conversation explorer', 'ce-1', null, 'ce-rate', 'UDP', '51820');

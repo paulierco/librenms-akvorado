@@ -51,6 +51,8 @@ foreach ([
     ['get', '/device/{device}/akvorado', 'device.akvorado'],
     ['get', '/device/{device}/akvorado/csv', 'device.akvorado.csv'],
     ['post', '/plugin/akvorado/port-names', 'akvorado.port-names.store'],
+    ['post', '/plugin/akvorado/port-names/update', 'akvorado.port-names.update'],
+    ['post', '/plugin/akvorado/port-names/delete', 'akvorado.port-names.delete'],
     ['get', '/plugin/akvorado/exporters', 'akvorado.exporters'],
 ] as [$method, $uri, $name]) {
     if (! $router->has($name)) {
@@ -165,7 +167,13 @@ $collectPencils = static function (DOMXPath $xp, string $tableXpath): array {
     if ($nodes !== false) {
         foreach ($nodes as $n) {
             /** @var DOMElement $n */
-            $out[] = $n->getAttribute('data-proto').'/'.$n->getAttribute('data-port');
+            $proto = $n->getAttribute('data-display-proto') ?: $n->getAttribute('data-proto');
+            $out[$proto.'/'.$n->getAttribute('data-port')] = [
+                'mode' => $n->getAttribute('data-mode'),
+                'proto' => $n->getAttribute('data-proto'),
+                'tip' => $n->getAttribute('data-akv-tip'),
+                'currentName' => $n->getAttribute('data-current-name'),
+            ];
         }
     }
     return $out;
@@ -179,12 +187,13 @@ $xpAdmin = $parseXPath($adminHtml);
 $t1Xpath = '//table[contains(@class, "akv-rank-table")]';
 $t1Pencils = $collectPencils($xpAdmin, $t1Xpath);
 $check(
-    in_array('TCP/54976', $t1Pencils, true)
-    && in_array('TCP/445', $t1Pencils, true)
-    && in_array('UDP/51820', $t1Pencils, true)
-    && in_array('TCP/873', $t1Pencils, true)
-    && ! in_array('UDP/51835', $t1Pencils, true),
-    'Admin Top talkers: pencil offered for eligible ports across multi-port rows and hidden for custom UDP/51835'
+    isset($t1Pencils['TCP/54976']) && $t1Pencils['TCP/54976']['mode'] === 'create' && $t1Pencils['TCP/54976']['tip'] === 'Name this port'
+    && isset($t1Pencils['TCP/445']) && $t1Pencils['TCP/445']['mode'] === 'create'
+    && isset($t1Pencils['UDP/51820']) && $t1Pencils['UDP/51820']['mode'] === 'create'
+    && isset($t1Pencils['TCP/873']) && $t1Pencils['TCP/873']['mode'] === 'create'
+    && isset($t1Pencils['UDP/51835']) && $t1Pencils['UDP/51835']['mode'] === 'edit'
+    && $t1Pencils['UDP/51835']['tip'] === 'Rename this port' && $t1Pencils['UDP/51835']['currentName'] === 'CorpVPN',
+    'Admin Top talkers: Name pencil on unnamed/built-in ports and Rename pencil on custom UDP/51835'
 );
 
 // Table 2: "Who talks to whom" (Service) — both By source and By destination
@@ -193,33 +202,30 @@ $t2DstXpath = '//div[@id="akv-who-panel-destination"]//table[contains(@class, "a
 $t2SrcPencils = $collectPencils($xpAdmin, $t2SrcXpath);
 $t2DstPencils = $collectPencils($xpAdmin, $t2DstXpath);
 $check(
-    in_array('TCP/54976', $t2SrcPencils, true) && in_array('TCP/445', $t2SrcPencils, true) && ! in_array('UDP/51835', $t2SrcPencils, true)
-    && in_array('TCP/54976', $t2DstPencils, true) && in_array('UDP/51820', $t2DstPencils, true) && ! in_array('UDP/51835', $t2DstPencils, true),
-    'Admin Who talks to whom (By source & By destination): pencil offered for eligible ports and hidden for custom UDP/51835'
+    isset($t2SrcPencils['TCP/54976'], $t2SrcPencils['TCP/445'], $t2SrcPencils['UDP/51835'])
+    && $t2SrcPencils['UDP/51835']['mode'] === 'edit' && $t2SrcPencils['UDP/51835']['tip'] === 'Rename this port'
+    && isset($t2DstPencils['TCP/54976'], $t2DstPencils['UDP/51820'], $t2DstPencils['UDP/51835'])
+    && $t2DstPencils['UDP/51835']['mode'] === 'edit',
+    'Admin Who talks to whom (By source & By destination): Name pencil on eligible ports and Rename pencil on custom UDP/51835'
 );
 
 // Table 3: Top conversations (Service port)
 $t3Xpath = '(//div[@data-akv-section="flows"]//table[contains(@class, "akv-table")])[1]';
 $t3Pencils = $collectPencils($xpAdmin, $t3Xpath);
 $check(
-    in_array('TCP/54976', $t3Pencils, true)
-    && in_array('TCP/445', $t3Pencils, true)
-    && in_array('UDP/51820', $t3Pencils, true)
-    && ! in_array('UDP/51835', $t3Pencils, true),
-    'Admin Top conversations: pencil offered for eligible ports in multi-port rows and hidden for custom UDP/51835'
+    isset($t3Pencils['TCP/54976'], $t3Pencils['TCP/445'], $t3Pencils['UDP/51820'], $t3Pencils['UDP/51835'])
+    && $t3Pencils['UDP/51835']['mode'] === 'edit' && $t3Pencils['UDP/51835']['tip'] === 'Rename this port',
+    'Admin Top conversations: Name pencil on eligible ports and Rename pencil on custom UDP/51835'
 );
 
 // Table 4: Conversation explorer (Destination port)
 $t4Xpath = '(//div[@data-akv-section="flows"]//table[contains(@class, "akv-table")])[2]';
 $t4Pencils = $collectPencils($xpAdmin, $t4Xpath);
 $check(
-    in_array('TCP/54976', $t4Pencils, true)
-    && in_array('TCP/445', $t4Pencils, true)
-    && in_array('UDP/51820', $t4Pencils, true)
-    && in_array('TCP/873', $t4Pencils, true)
-    && ! in_array('UDP/51835', $t4Pencils, true)
-    && count($t4Pencils) === 4,
-    'Admin Conversation explorer: pencil offered ONLY on the 4 eligible rows (hidden for custom UDP/51835, Unclassified, port 0, Other, ICMP)'
+    isset($t4Pencils['TCP/54976'], $t4Pencils['TCP/445'], $t4Pencils['UDP/51820'], $t4Pencils['TCP/873'], $t4Pencils['UDP/51835'])
+    && $t4Pencils['UDP/51835']['mode'] === 'edit' && $t4Pencils['UDP/51835']['tip'] === 'Rename this port'
+    && count($t4Pencils) === 5,
+    'Admin Conversation explorer: pencil offered on the 5 TCP/UDP rows (4 Name + 1 Rename) and hidden for Unclassified, port 0, Other, ICMP'
 );
 
 // None of the 4 tables should use the wide .akv-name-port-btn text button
@@ -237,7 +243,7 @@ $dupTips = $xpAdmin->query('//*[@data-akv-tip and @title]');
 $check($dupTips !== false && $dupTips->length === 0,
     'No element in rendered panel carries both data-akv-tip and native title');
 
-// Live custom-name update on CACHED $panel['servicePorts']: after saving TCP/54976=AppSync, reload hides pencil & shows AppSync immediately
+// Live custom-name update on CACHED $panel['servicePorts']: after saving TCP/54976=AppSync, reload shows AppSync & switches pencil to Rename this port
 config(['akvorado-flow.custom_port_names' => "UDP/51835=CorpVPN\nTCP/54976=AppSync\n"]);
 PortNameResolver::resetCache();
 $afterSaveHtml = $renderHtml(true);
@@ -245,10 +251,10 @@ $xpAfter = $parseXPath($afterSaveHtml);
 $t1After = $collectPencils($xpAfter, $t1Xpath);
 $t4After = $collectPencils($xpAfter, $t4Xpath);
 $check(
-    ! in_array('TCP/54976', $t1After, true)
-    && ! in_array('TCP/54976', $t4After, true)
+    isset($t1After['TCP/54976']) && $t1After['TCP/54976']['mode'] === 'edit' && $t1After['TCP/54976']['tip'] === 'Rename this port' && $t1After['TCP/54976']['currentName'] === 'AppSync'
+    && isset($t4After['TCP/54976']) && $t4After['TCP/54976']['mode'] === 'edit'
     && str_contains($afterSaveHtml, 'AppSync'),
-    'After saving custom name TCP/54976=AppSync, cached servicePorts re-render immediately shows AppSync and hides pencil in all tables'
+    'After saving custom name TCP/54976=AppSync, cached servicePorts re-render immediately shows AppSync and switches pencil to Rename this port'
 );
 
 // 2. Render as NORMAL USER (not plugin.admin)

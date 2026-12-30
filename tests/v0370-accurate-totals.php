@@ -1752,22 +1752,48 @@ namespace {
     \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resetCache();
 
     $np1 = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', '54976');
-    $check($np1 === ['protocol' => 'TCP', 'port' => '54976', 'label' => 'TCP/54976'], 'nameablePort accepts unnamed TCP/54976');
+    $check(
+        is_array($np1) && $np1['protocol'] === 'TCP' && $np1['port'] === '54976' && $np1['label'] === 'TCP/54976'
+        && $np1['isCustom'] === false && $np1['tooltip'] === 'Name this port',
+        'nameablePort accepts unnamed TCP/54976'
+    );
 
     $np2 = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('6', '445');
-    $check($np2 === ['protocol' => 'TCP', 'port' => '445', 'label' => 'TCP/445'], 'nameablePort accepts built-in TCP/445 when no custom name exists');
+    $check(
+        is_array($np2) && $np2['protocol'] === 'TCP' && $np2['port'] === '445' && $np2['label'] === 'TCP/445'
+        && $np2['isCustom'] === false && $np2['tooltip'] === 'Name this port',
+        'nameablePort accepts built-in TCP/445 when no custom name exists'
+    );
 
     $npCustomUdp = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('UDP', '51835');
-    $check($npCustomUdp === null, 'nameablePort hides port that already has a custom name (UDP/51835)');
+    $check(
+        is_array($npCustomUdp) && $npCustomUdp['isCustom'] === true && $npCustomUdp['protocol'] === 'UDP'
+        && $npCustomUdp['port'] === '51835' && $npCustomUdp['currentName'] === 'CorpVPN'
+        && $npCustomUdp['bothProtocols'] === false && $npCustomUdp['tooltip'] === 'Rename this port',
+        'nameablePort offers Rename this port for custom UDP/51835'
+    );
 
     $npOtherProto = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', '51835');
-    $check($npOtherProto === ['protocol' => 'TCP', 'port' => '51835', 'label' => 'TCP/51835'], 'nameablePort still allows TCP/51835 when only UDP/51835 is custom');
+    $check(
+        is_array($npOtherProto) && $npOtherProto['protocol'] === 'TCP' && $npOtherProto['port'] === '51835'
+        && $npOtherProto['isCustom'] === false && $npOtherProto['tooltip'] === 'Name this port',
+        'nameablePort still allows creating TCP/51835 when only UDP/51835 is custom'
+    );
 
     $npBothCustom = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort(null, '8443');
-    $check($npBothCustom === null, 'nameablePort hides port with custom name on both TCP & UDP (8443)');
+    $check(
+        is_array($npBothCustom) && $npBothCustom['isCustom'] === true && $npBothCustom['protocol'] === ''
+        && $npBothCustom['port'] === '8443' && $npBothCustom['currentName'] === 'CorpPortal'
+        && $npBothCustom['bothProtocols'] === true && $npBothCustom['tooltip'] === 'Rename this port',
+        'nameablePort offers Rename this port (bothProtocols) for protocol-less 8443=CorpPortal'
+    );
 
     $npSuggestOther = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort(null, '51835');
-    $check($npSuggestOther === ['protocol' => 'TCP', 'port' => '51835', 'label' => 'TCP/51835'], 'nameablePort with unknown proto suggests unnamed protocol (TCP/51835)');
+    $check(
+        is_array($npSuggestOther) && $npSuggestOther['protocol'] === 'TCP' && $npSuggestOther['port'] === '51835'
+        && $npSuggestOther['isCustom'] === false,
+        'nameablePort with unknown proto suggests unnamed protocol (TCP/51835)'
+    );
 
     $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', '0') === null, 'nameablePort rejects port 0');
     $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', 'Other') === null, 'nameablePort rejects Other');
