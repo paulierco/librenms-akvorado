@@ -135,6 +135,128 @@ final class AkvoradoSettingsController
     }
 
     /**
+     * Admin-only endpoint for renaming an existing custom port name in place.
+     * Uses the exclusive settings lock, reads fresh settings, verifies the old name
+     * still matches (optimistic concurrency), and replaces only that line.
+     */
+    public function updatePortName(Request $request, PluginManagerInterface $plugins): JsonResponse|RedirectResponse
+    {
+        Gate::authorize('plugin.admin');
+
+        $rawEntryProto = is_scalar($request->input('protocol')) ? trim((string) $request->input('protocol')) : '';
+        $rawDisplayProto = is_scalar($request->input('display_protocol')) ? trim((string) $request->input('display_protocol')) : $rawEntryProto;
+        $rawPort = is_scalar($request->input('port')) ? trim((string) $request->input('port')) : '';
+        $rawName = is_scalar($request->input('name')) ? (string) $request->input('name') : '';
+        $rawOldName = is_scalar($request->input('old_name')) ? (string) $request->input('old_name') : '';
+
+        if (! ctype_digit($rawPort) || (int) $rawPort < 1 || (int) $rawPort > 65535) {
+            return $this->portNameResponse($request, false, 'Port must be a number between 1 and 65535.', 422);
+        }
+        $portInt = (int) $rawPort;
+        $entryProto = strtoupper($rawEntryProto);
+        $displayProto = strtoupper($rawDisplayProto);
+        if (($entryProto !== '' && $entryProto !== 'TCP' && $entryProto !== 'UDP')
+            || ($displayProto !== '' && $displayProto !== 'TCP' && $displayProto !== 'UDP')) {
+            return $this->portNameResponse($request, false, 'Protocol must be TCP, UDP, or empty (both TCP & UDP).', 422);
+        }
+        $hasExplicitEntryProto = $request->input('entry_protocol') !== null || $request->input('protocol') !== null;
+        $expectedEntryProto = $request->input('entry_protocol') !== null
+            ? strtoupper(trim((string) $request->input('entry_protocol')))
+            : ($hasExplicitEntryProto ? $entryProto : null);
+
+        try {
+            $res = PluginSettings::withSettingsLock(static function () use ($plugins, $displayProto, $portInt, $rawName, $rawOldName, $expectedEntryProto): array {
+                $existing = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $plugins);
+                $currentCustom = array_key_exists('custom_port_names', $existing)
+                    ? (string) $existing['custom_port_names']
+                    : (string) config('akvorado-flow.custom_port_names', '');
+                $renamed = PluginSettings::renameCustomPortName(
+                    $currentCustom,
+                    $displayProto !== '' ? $displayProto : null,
+                    $portInt,
+                    $rawName,
+                    $rawOldName,
+                    $expectedEntryProto
+                );
+                $existing['custom_port_names'] = $renamed['text'];
+                PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $existing, $plugins);
+                config(['akvorado-flow.custom_port_names' => $renamed['text']]);
+                PortNameResolver::resetCache();
+
+                return $renamed;
+            });
+        } catch (InvalidArgumentException $e) {
+            return $this->portNameResponse($request, false, $e->getMessage(), 422);
+        } catch (RuntimeException $e) {
+            $status = $e->getCode() === 409 ? 409 : 503;
+
+            return $this->portNameResponse($request, false, $e->getMessage(), $status);
+        }
+
+        return $this->portNameResponse($request, true, 'Updated custom port name ('.$res['entry'].').', 200);
+    }
+
+    /**
+     * Admin-only endpoint for removing a single existing custom port name line.
+     * Uses the exclusive settings lock, reads fresh settings, verifies the old name
+     * still matches (optimistic concurrency), and deletes only that line.
+     */
+    public function deletePortName(Request $request, PluginManagerInterface $plugins): JsonResponse|RedirectResponse
+    {
+        Gate::authorize('plugin.admin');
+
+        $rawEntryProto = is_scalar($request->input('protocol')) ? trim((string) $request->input('protocol')) : '';
+        $rawDisplayProto = is_scalar($request->input('display_protocol')) ? trim((string) $request->input('display_protocol')) : $rawEntryProto;
+        $rawPort = is_scalar($request->input('port')) ? trim((string) $request->input('port')) : '';
+        $rawOldName = is_scalar($request->input('old_name')) ? (string) $request->input('old_name') : '';
+
+        if (! ctype_digit($rawPort) || (int) $rawPort < 1 || (int) $rawPort > 65535) {
+            return $this->portNameResponse($request, false, 'Port must be a number between 1 and 65535.', 422);
+        }
+        $portInt = (int) $rawPort;
+        $entryProto = strtoupper($rawEntryProto);
+        $displayProto = strtoupper($rawDisplayProto);
+        if (($entryProto !== '' && $entryProto !== 'TCP' && $entryProto !== 'UDP')
+            || ($displayProto !== '' && $displayProto !== 'TCP' && $displayProto !== 'UDP')) {
+            return $this->portNameResponse($request, false, 'Protocol must be TCP, UDP, or empty (both TCP & UDP).', 422);
+        }
+        $hasExplicitEntryProto = $request->input('entry_protocol') !== null || $request->input('protocol') !== null;
+        $expectedEntryProto = $request->input('entry_protocol') !== null
+            ? strtoupper(trim((string) $request->input('entry_protocol')))
+            : ($hasExplicitEntryProto ? $entryProto : null);
+
+        try {
+            $res = PluginSettings::withSettingsLock(static function () use ($plugins, $displayProto, $portInt, $rawOldName, $expectedEntryProto): array {
+                $existing = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $plugins);
+                $currentCustom = array_key_exists('custom_port_names', $existing)
+                    ? (string) $existing['custom_port_names']
+                    : (string) config('akvorado-flow.custom_port_names', '');
+                $removed = PluginSettings::removeCustomPortName(
+                    $currentCustom,
+                    $displayProto !== '' ? $displayProto : null,
+                    $portInt,
+                    $rawOldName,
+                    $expectedEntryProto
+                );
+                $existing['custom_port_names'] = $removed['text'];
+                PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $existing, $plugins);
+                config(['akvorado-flow.custom_port_names' => $removed['text']]);
+                PortNameResolver::resetCache();
+
+                return $removed;
+            });
+        } catch (InvalidArgumentException $e) {
+            return $this->portNameResponse($request, false, $e->getMessage(), 422);
+        } catch (RuntimeException $e) {
+            $status = $e->getCode() === 409 ? 409 : 503;
+
+            return $this->portNameResponse($request, false, $e->getMessage(), $status);
+        }
+
+        return $this->portNameResponse($request, true, 'Removed custom port name ('.$res['removed'].').', 200);
+    }
+
+    /**
      * Admin-only endpoint for changing an exporter's "Traffic records to count" setting
      * (all / leaving / entering) keyed by LibreNMS device ID. Uses locked fresh reads/writes
      * so concurrent changes to different exporters never overwrite each other.

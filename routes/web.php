@@ -68,6 +68,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('akvorado.settings.test');
     Route::post('/plugin/akvorado/port-names', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'storePortName'])
         ->name('akvorado.port-names.store');
+    Route::post('/plugin/akvorado/port-names/update', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'updatePortName'])
+        ->name('akvorado.port-names.update');
+    Route::post('/plugin/akvorado/port-names/delete', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'deletePortName'])
+        ->name('akvorado.port-names.delete');
     Route::post('/plugin/akvorado/exporter-record-mode', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'storeExporterRecordMode'])
         ->name('akvorado.exporter-record-mode.store');
 });

@@ -41,17 +41,31 @@
     .dark .akv-np-msg.is-err { color:#f87171 }
     .akv-np-msg.is-ok { color:#15803d }
     .dark .akv-np-msg.is-ok { color:#4ade80 }
-    .akv-np-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px }
+    .akv-np-both-note { font-size:12px; margin:0 0 10px; padding:6px 9px; border-radius:5px; background:rgba(37,99,235,.09); border:1px solid rgba(37,99,235,.28); color:#1e40af }
+    .dark .akv-np-both-note { background:rgba(96,165,250,.14); border-color:rgba(147,197,253,.35); color:#bfdbfe }
+    .akv-np-both-note[hidden] { display:none !important }
+    .akv-np-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:12px }
+    .akv-np-remove-btn { margin-right:auto }
+    .akv-np-remove-btn[hidden] { display:none !important }
 </style>
 <div class="akv-np-backdrop" data-akv-name-port-modal hidden role="dialog" aria-modal="true" aria-labelledby="akv-np-title">
     <div class="akv-np-dialog">
         <div class="akv-np-head">
-            <h4 id="akv-np-title">Name this port</h4>
+            <h4 id="akv-np-title" data-akv-name-port-title>Name this port</h4>
             <button type="button" class="akv-np-close" data-akv-name-port-close aria-label="Close">&times;</button>
         </div>
-        <form method="post" action="{{ route('akvorado.port-names.store') }}" data-akv-name-port-form>
+        <form method="post"
+              action="{{ route('akvorado.port-names.store') }}"
+              data-store-url="{{ route('akvorado.port-names.store') }}"
+              data-update-url="{{ route('akvorado.port-names.update') }}"
+              data-delete-url="{{ route('akvorado.port-names.delete') }}"
+              data-akv-name-port-form>
             @csrf
             <input type="hidden" name="return_url" value="" data-akv-name-port-return>
+            <input type="hidden" name="old_name" value="" data-akv-name-port-old-name>
+            <input type="hidden" name="entry_protocol" value="" data-akv-name-port-entry-proto>
+            <input type="hidden" name="display_protocol" value="" data-akv-name-port-display-proto>
+            <div class="akv-np-both-note" data-akv-name-port-both-note hidden>This name is used for both TCP and UDP</div>
             <div class="akv-np-row">
                 <div>
                     <label for="akv-np-proto">Protocol</label>
@@ -73,6 +87,7 @@
             </div>
             <div class="akv-np-msg" data-akv-name-port-msg role="status" aria-live="polite"></div>
             <div class="akv-np-actions">
+                <button type="button" class="btn btn-danger btn-sm akv-np-remove-btn" data-akv-name-port-remove hidden>Remove custom name</button>
                 <button type="button" class="btn btn-default btn-sm" data-akv-name-port-close>Cancel</button>
                 <button type="submit" class="btn btn-primary btn-sm" data-akv-name-port-submit>Save name</button>
             </div>
@@ -86,6 +101,7 @@
     window.__akvNamePortWired = true;
 
     var lastTrigger = null;
+    var activeMode = 'create';
 
     function getModal() {
         return document.querySelector('[data-akv-name-port-modal]');
@@ -121,22 +137,60 @@
         lastTrigger = null;
     }
 
-    function openModal(proto, port, triggerEl) {
+    function setBusy(modal, busy) {
+        if (!modal) return;
+        var submitBtn = modal.querySelector('[data-akv-name-port-submit]');
+        var removeBtn = modal.querySelector('[data-akv-name-port-remove]');
+        if (submitBtn) submitBtn.disabled = busy;
+        if (removeBtn) removeBtn.disabled = busy;
+    }
+
+    function openModal(opts, triggerEl) {
         var modal = getModal();
         if (!modal) return;
         lastTrigger = triggerEl || null;
         var form = modal.querySelector('[data-akv-name-port-form]');
+        var titleEl = modal.querySelector('[data-akv-name-port-title]');
+        var bothNoteEl = modal.querySelector('[data-akv-name-port-both-note]');
+        var removeBtn = modal.querySelector('[data-akv-name-port-remove]');
         var protoEl = form ? form.querySelector('[name="protocol"]') : null;
         var portEl = form ? form.querySelector('[name="port"]') : null;
         var nameEl = form ? form.querySelector('[name="name"]') : null;
+        var oldNameEl = form ? form.querySelector('[data-akv-name-port-old-name]') : null;
+        var entryProtoEl = form ? form.querySelector('[data-akv-name-port-entry-proto]') : null;
+        var displayProtoEl = form ? form.querySelector('[data-akv-name-port-display-proto]') : null;
         var returnEl = form ? form.querySelector('[data-akv-name-port-return]') : null;
         var msgEl = modal.querySelector('[data-akv-name-port-msg]');
-        if (protoEl) {
-            var normProto = String(proto || '').toUpperCase();
-            protoEl.value = (normProto === 'TCP' || normProto === 'UDP') ? normProto : '';
+
+        var isEdit = opts.mode === 'edit';
+        var isBoth = isEdit && !!opts.bothProtos;
+        activeMode = isEdit ? 'edit' : 'create';
+
+        var normProto = String(opts.proto || '').toUpperCase();
+        var cleanProto = (normProto === 'TCP' || normProto === 'UDP') ? normProto : '';
+        var normDisp = String(opts.displayProto || opts.proto || '').toUpperCase();
+        var cleanDisp = (normDisp === 'TCP' || normDisp === 'UDP') ? normDisp : '';
+
+        if (titleEl) titleEl.textContent = isEdit ? 'Rename port' : 'Name this port';
+        if (bothNoteEl) bothNoteEl.hidden = !isBoth;
+        if (removeBtn) removeBtn.hidden = !isEdit;
+        if (form) {
+            form.action = isEdit
+                ? (form.getAttribute('data-update-url') || form.action)
+                : (form.getAttribute('data-store-url') || form.action);
         }
-        if (portEl) portEl.value = String(port || '');
-        if (nameEl) nameEl.value = '';
+        if (protoEl) {
+            protoEl.value = isBoth ? '' : cleanProto;
+            protoEl.disabled = isEdit;
+        }
+        if (portEl) {
+            portEl.value = String(opts.port || '');
+            portEl.readOnly = true;
+        }
+        if (nameEl) nameEl.value = isEdit ? String(opts.currentName || '') : '';
+        if (oldNameEl) oldNameEl.value = isEdit ? String(opts.currentName || '') : '';
+        if (entryProtoEl) entryProtoEl.value = isBoth ? '' : cleanProto;
+        if (displayProtoEl) displayProtoEl.value = cleanDisp;
         if (returnEl) {
             try {
                 var u = new URL(buildReturnUrl(), window.location.href);
@@ -145,55 +199,27 @@
                 returnEl.value = '';
             }
         }
+        setBusy(modal, false);
         if (msgEl) { msgEl.textContent = ''; msgEl.className = 'akv-np-msg'; }
         modal.hidden = false;
-        if (nameEl) setTimeout(function () { nameEl.focus(); }, 20);
+        if (nameEl) {
+            setTimeout(function () {
+                nameEl.focus();
+                if (isEdit && typeof nameEl.select === 'function') nameEl.select();
+            }, 20);
+        }
     }
 
-    document.addEventListener('click', function (ev) {
-        var trigger = ev.target && ev.target.closest ? ev.target.closest('[data-akv-name-port]') : null;
-        if (trigger) {
-            ev.preventDefault();
-            openModal(trigger.getAttribute('data-proto') || '', trigger.getAttribute('data-port') || '', trigger);
-            return;
-        }
-        var closeBtn = ev.target && ev.target.closest ? ev.target.closest('[data-akv-name-port-close]') : null;
-        if (closeBtn) {
-            ev.preventDefault();
-            closeModal();
-            return;
-        }
-        var modal = getModal();
-        if (modal && !modal.hidden && ev.target === modal) {
-            closeModal();
-        }
-    });
-
-    document.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Escape') {
-            var modal = getModal();
-            if (modal && !modal.hidden) closeModal();
-        }
-    });
-
-    document.addEventListener('submit', function (ev) {
-        var form = ev.target && ev.target.matches && ev.target.matches('[data-akv-name-port-form]') ? ev.target : null;
-        if (!form || typeof fetch !== 'function') return;
-        ev.preventDefault();
+    function sendPortRequest(form, url, payload, progressText) {
         var modal = getModal();
         var msgEl = modal ? modal.querySelector('[data-akv-name-port-msg]') : null;
-        var submitBtn = form.querySelector('[data-akv-name-port-submit]');
         var tokenEl = form.querySelector('input[name="_token"]');
         var metaToken = document.querySelector('meta[name="csrf-token"]');
         var csrf = (tokenEl && tokenEl.value) || (metaToken && metaToken.getAttribute('content')) || '';
-        var payload = {
-            protocol: (form.querySelector('[name="protocol"]') || {}).value || '',
-            port: (form.querySelector('[name="port"]') || {}).value || '',
-            name: (form.querySelector('[name="name"]') || {}).value || ''
-        };
-        if (submitBtn) submitBtn.disabled = true;
-        if (msgEl) { msgEl.textContent = 'Saving…'; msgEl.className = 'akv-np-msg'; }
-        fetch(form.action, {
+        setBusy(modal, true);
+        if (msgEl) { msgEl.textContent = progressText; msgEl.className = 'akv-np-msg'; }
+
+        fetch(url, {
             method: 'POST',
             headers: {
                 'Accept': 'application/json',
@@ -206,7 +232,7 @@
         }).then(function (resp) {
             return resp.json().catch(function () { return {}; }).then(function (body) {
                 if (!resp.ok || body.ok === false) {
-                    throw new Error(body.message || ('Save failed (HTTP ' + resp.status + ')'));
+                    throw new Error(body.message || ('Request failed (HTTP ' + resp.status + ')'));
                 }
                 if (msgEl) {
                     msgEl.textContent = body.message || 'Saved. Reloading…';
@@ -223,11 +249,90 @@
             });
         }).catch(function (err) {
             if (msgEl) {
-                msgEl.textContent = (err && err.message) ? err.message : 'Unable to save port name.';
+                msgEl.textContent = (err && err.message) ? err.message : 'Unable to update port name.';
                 msgEl.className = 'akv-np-msg is-err';
             }
-            if (submitBtn) submitBtn.disabled = false;
+            setBusy(modal, false);
         });
+    }
+
+    document.addEventListener('click', function (ev) {
+        var trigger = ev.target && ev.target.closest ? ev.target.closest('[data-akv-name-port]') : null;
+        if (trigger) {
+            ev.preventDefault();
+            openModal({
+                mode: trigger.getAttribute('data-mode') || 'create',
+                proto: trigger.getAttribute('data-proto') || '',
+                displayProto: trigger.getAttribute('data-display-proto') || trigger.getAttribute('data-proto') || '',
+                port: trigger.getAttribute('data-port') || '',
+                currentName: trigger.getAttribute('data-current-name') || '',
+                bothProtos: trigger.getAttribute('data-both-protos') === '1'
+            }, trigger);
+            return;
+        }
+        var removeBtn = ev.target && ev.target.closest ? ev.target.closest('[data-akv-name-port-remove]') : null;
+        if (removeBtn) {
+            ev.preventDefault();
+            var modal = getModal();
+            var form = modal ? modal.querySelector('[data-akv-name-port-form]') : null;
+            if (!form || typeof fetch !== 'function') return;
+            var delUrl = form.getAttribute('data-delete-url');
+            if (!delUrl) return;
+            var payload = {
+                protocol: (form.querySelector('[data-akv-name-port-entry-proto]') || {}).value || '',
+                entry_protocol: (form.querySelector('[data-akv-name-port-entry-proto]') || {}).value || '',
+                display_protocol: (form.querySelector('[data-akv-name-port-display-proto]') || {}).value || '',
+                port: (form.querySelector('[name="port"]') || {}).value || '',
+                old_name: (form.querySelector('[data-akv-name-port-old-name]') || {}).value || '',
+                return_url: (form.querySelector('[data-akv-name-port-return]') || {}).value || ''
+            };
+            sendPortRequest(form, delUrl, payload, 'Removing…');
+            return;
+        }
+        var closeBtn = ev.target && ev.target.closest ? ev.target.closest('[data-akv-name-port-close]') : null;
+        if (closeBtn) {
+            ev.preventDefault();
+            closeModal();
+            return;
+        }
+        var modalEl = getModal();
+        if (modalEl && !modalEl.hidden && ev.target === modalEl) {
+            closeModal();
+        }
+    });
+
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape') {
+            var modal = getModal();
+            if (modal && !modal.hidden) closeModal();
+        }
+    });
+
+    document.addEventListener('submit', function (ev) {
+        var form = ev.target && ev.target.matches && ev.target.matches('[data-akv-name-port-form]') ? ev.target : null;
+        if (!form || typeof fetch !== 'function') return;
+        ev.preventDefault();
+        var isEdit = activeMode === 'edit';
+        var url = isEdit
+            ? (form.getAttribute('data-update-url') || form.action)
+            : (form.getAttribute('data-store-url') || form.action);
+        var payload = isEdit
+            ? {
+                protocol: (form.querySelector('[data-akv-name-port-entry-proto]') || {}).value || '',
+                entry_protocol: (form.querySelector('[data-akv-name-port-entry-proto]') || {}).value || '',
+                display_protocol: (form.querySelector('[data-akv-name-port-display-proto]') || {}).value || '',
+                port: (form.querySelector('[name="port"]') || {}).value || '',
+                name: (form.querySelector('[name="name"]') || {}).value || '',
+                old_name: (form.querySelector('[data-akv-name-port-old-name]') || {}).value || '',
+                return_url: (form.querySelector('[data-akv-name-port-return]') || {}).value || ''
+            }
+            : {
+                protocol: (form.querySelector('[name="protocol"]') || {}).value || '',
+                port: (form.querySelector('[name="port"]') || {}).value || '',
+                name: (form.querySelector('[name="name"]') || {}).value || '',
+                return_url: (form.querySelector('[data-akv-name-port-return]') || {}).value || ''
+            };
+        sendPortRequest(form, url, payload, 'Saving…');
     });
 })();
 </script>

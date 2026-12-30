@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.37.1
+
+- **Rename or Remove a Custom Port Name Directly from Tables (`PortNameResolver`, `PluginSettings`, `AkvoradoSettingsController`, `port-badges.blade.php`, `panel.blade.php`, `name-port-modal.blade.php`):**
+  - Kept the admin-only inline pencil icon (`.akv-port-pencil`) visible on hover, keyboard focus, and touch for ports that already have a custom name across **Top talkers**, **"Who talks to whom"**, **Top conversations**, and **Conversation explorer** with zero layout shift; tooltip displays **"Rename this port"** for custom names and **"Name this port"** for others.
+  - Opened a **"Rename port"** modal prefilled with the current custom name, locked protocol, and locked port, plus a **"Remove custom name"** button that deletes only that entry so any built-in, community, or IANA name reappears immediately (even when flow payloads are cached).
+  - Replaced or removed only the active displayed line in `custom_port_names` in place—keeping all other entries, `#` comments, blank lines, and ordering unchanged—and displayed **"This name is used for both TCP and UDP"** when editing a protocol-less entry (such as `8443=UniFi`) without silently creating protocol-specific lines.
+  - Protected updates and removals behind `web` + `auth` CSRF `POST` routes (`/plugin/akvorado/port-names/update` and `/plugin/akvorado/port-names/delete`), `plugin.admin` authorization, `PluginSettings::withSettingsLock()` + fresh DB reads, optimistic concurrency checks against `old_name` (returning HTTP 409 without overwriting concurrent changes), and safe `return_url` preservation back to the active tab, filters, and time range.
+
 ## v0.37.0
 
 - **Per-Exporter `"Traffic records to count"` Setting (`RecordMode`, `PluginSettings`, `AkvoradoSettingsController`, `settings.blade.php`):**

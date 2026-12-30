@@ -490,6 +490,157 @@ final class PluginSettings
         return $updated;
     }
 
+    /**
+     * Rename an existing active custom port entry in place, preserving all other lines,
+     * comments, blank lines, line endings, and order verbatim.
+     *
+     * Verifies the currently displayed entry still matches $expectedOldName (and $expectedEntryProtocol
+     * if provided); if changed or removed concurrently, throws a RuntimeException with code 409.
+     *
+     * @return array{text:string,entry:string,bothProtocols:bool}
+     */
+    public static function renameCustomPortName(
+        string $currentText,
+        ?string $displayProtocol,
+        int $port,
+        string $newName,
+        string $expectedOldName,
+        ?string $expectedEntryProtocol = null
+    ): array {
+        if ($port < 1 || $port > 65535) {
+            throw new InvalidArgumentException('Port must be a number between 1 and 65535.');
+        }
+        $lookupProto = self::normalizeOptionalPortProto($displayProtocol);
+        $entryProtoCheck = $expectedEntryProtocol !== null ? self::normalizeOptionalPortProto($expectedEntryProtocol) : null;
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $newName) === 1) {
+            throw new InvalidArgumentException('Service name must not contain control characters.');
+        }
+        $nameTrim = trim($newName);
+        $len = mb_strlen($nameTrim, 'UTF-8');
+        if ($len < 1 || $len > PortNameResolver::MAX_NAME_LENGTH) {
+            throw new InvalidArgumentException('Service name must be 1–'.PortNameResolver::MAX_NAME_LENGTH.' characters.');
+        }
+
+        $oldTrim = trim($expectedOldName);
+        if ($oldTrim === '') {
+            throw new InvalidArgumentException('The current custom port name is required to confirm this change.');
+        }
+
+        $entry = PortNameResolver::findCustomEntry($lookupProto, $port, $currentText);
+        if ($entry === null) {
+            throw new RuntimeException('This custom port name was already removed by another administrator. Nothing was saved; reload the page to see the current names.', 409);
+        }
+        if ($entry['name'] !== $oldTrim) {
+            throw new RuntimeException(
+                sprintf('This custom port name was changed to "%s" by another administrator. Nothing was saved; reload the page to see the current names.', $entry['name']),
+                409
+            );
+        }
+        if ($expectedEntryProtocol !== null && $entry['protocol'] !== ($entryProtoCheck ?? '')) {
+            throw new RuntimeException('This custom port entry was changed by another administrator. Nothing was saved; reload the page to see the current names.', 409);
+        }
+
+        $replacementLine = ($entry['bothProtocols'] ? '' : $entry['protocol'].'/').$port.'='.$nameTrim;
+        $tokens = preg_split('/(\r\n|\r|\n)/', $currentText, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if (! is_array($tokens)) {
+            throw new RuntimeException('Unable to read custom port names text.');
+        }
+        $tokIdx = $entry['lineIndex'] * 2;
+        if (! array_key_exists($tokIdx, $tokens)) {
+            throw new RuntimeException('Custom port entry line could not be located. Nothing was saved.', 409);
+        }
+        $tokens[$tokIdx] = $replacementLine;
+
+        return [
+            'text' => implode('', $tokens),
+            'entry' => $replacementLine,
+            'bothProtocols' => $entry['bothProtocols'],
+        ];
+    }
+
+    /**
+     * Remove a single existing active custom port entry line, leaving all other lines,
+     * comments, blank lines, and order verbatim.
+     *
+     * Verifies the currently displayed entry still matches $expectedOldName (and $expectedEntryProtocol
+     * if provided); if changed or removed concurrently, throws a RuntimeException with code 409.
+     *
+     * @return array{text:string,removed:string,bothProtocols:bool}
+     */
+    public static function removeCustomPortName(
+        string $currentText,
+        ?string $displayProtocol,
+        int $port,
+        string $expectedOldName,
+        ?string $expectedEntryProtocol = null
+    ): array {
+        if ($port < 1 || $port > 65535) {
+            throw new InvalidArgumentException('Port must be a number between 1 and 65535.');
+        }
+        $lookupProto = self::normalizeOptionalPortProto($displayProtocol);
+        $entryProtoCheck = $expectedEntryProtocol !== null ? self::normalizeOptionalPortProto($expectedEntryProtocol) : null;
+
+        $oldTrim = trim($expectedOldName);
+        if ($oldTrim === '') {
+            throw new InvalidArgumentException('The current custom port name is required to confirm removal.');
+        }
+
+        $entry = PortNameResolver::findCustomEntry($lookupProto, $port, $currentText);
+        if ($entry === null) {
+            throw new RuntimeException('This custom port name was already removed by another administrator. Nothing was saved; reload the page to see the current names.', 409);
+        }
+        if ($entry['name'] !== $oldTrim) {
+            throw new RuntimeException(
+                sprintf('This custom port name was changed to "%s" by another administrator. Nothing was saved; reload the page to see the current names.', $entry['name']),
+                409
+            );
+        }
+        if ($expectedEntryProtocol !== null && $entry['protocol'] !== ($entryProtoCheck ?? '')) {
+            throw new RuntimeException('This custom port entry was changed by another administrator. Nothing was saved; reload the page to see the current names.', 409);
+        }
+
+        $tokens = preg_split('/(\r\n|\r|\n)/', $currentText, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if (! is_array($tokens)) {
+            throw new RuntimeException('Unable to read custom port names text.');
+        }
+        $tokIdx = $entry['lineIndex'] * 2;
+        if (! array_key_exists($tokIdx, $tokens)) {
+            throw new RuntimeException('Custom port entry line could not be located. Nothing was saved.', 409);
+        }
+
+        $removedLine = trim($tokens[$tokIdx]);
+        if (array_key_exists($tokIdx + 1, $tokens)) {
+            // Remove line and its own trailing newline delimiter.
+            array_splice($tokens, $tokIdx, 2);
+        } elseif ($tokIdx > 0) {
+            // Last line without a trailing newline: remove the preceding delimiter and the line.
+            array_splice($tokens, $tokIdx - 1, 2);
+        } else {
+            // Single-line file with no trailing newline.
+            $tokens = [];
+        }
+
+        return [
+            'text' => implode('', $tokens),
+            'removed' => $removedLine,
+            'bothProtocols' => $entry['bothProtocols'],
+        ];
+    }
+
+    private static function normalizeOptionalPortProto(?string $protocol): ?string
+    {
+        $clean = strtoupper(trim((string) ($protocol ?? '')));
+        if ($clean === '') {
+            return null;
+        }
+        if ($clean !== 'TCP' && $clean !== 'UDP') {
+            throw new InvalidArgumentException('Protocol must be TCP, UDP, or empty (both TCP & UDP).');
+        }
+
+        return $clean;
+    }
+
     /** Optional explicit lock file path override (used in tests to verify lock-failure handling). */
     public static ?string $lockFileOverride = null;
 
