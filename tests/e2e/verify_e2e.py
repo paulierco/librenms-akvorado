@@ -1164,17 +1164,27 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     if st_mtt != 200:
         record("Point 18 MCP get_top_talkers", False, f"HTTP {st_mtt}: {raw_mtt[:250]}")
     mtt_data = extract_mcp_structured(body_mtt)
-    mtt_s1 = [e for e in (mtt_data.get("exporters") or []) if e.get("ip") == "192.0.2.11" or e.get("label") == "192.0.2.11"]
+    mtt_s1 = [e for e in (mtt_data.get("exporters") or []) if e.get("exporter_ip") == "192.0.2.11"]
     if not mtt_s1:
         record("Point 18 MCP get_top_talkers", False, f"Missing S1 exporter in MCP get_top_talkers: {mtt_data}")
-    mtt_val = float(mtt_s1[0].get("avg_l3_bps") or mtt_s1[0].get("value_bps") or mtt_s1[0].get("avg_bps") or 0.0)
+    mtt_val = float(mtt_s1[0].get("avg_l3_bps") or 0.0)
     assert_within_pct(mtt_val, s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP get_top_talkers S1 vs sent")
+    mtt_src = [r for r in (mtt_data.get("rankings") or []) if r.get("label") == "198.51.100.11"]
+    if not mtt_src:
+        record("Point 18 MCP get_top_talkers ranking", False, f"Missing 198.51.100.11 ranking in MCP get_top_talkers")
+    assert_within_pct(float(mtt_src[0].get("value_bps") or 0.0), s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP get_top_talkers SrcAddr vs sent")
 
     st_mip, body_mip, raw_mip = mcp_call(args.librenms_url, admin_token, "tools/call", {"name": "investigate_ip", "arguments": {"target": "198.51.100.11", "period": 60}})
     if st_mip != 200:
         record("Point 18 MCP investigate_ip", False, f"HTTP {st_mip}: {raw_mip[:250]}")
     mip_data = extract_mcp_structured(body_mip)
     assert_within_pct(float(mip_data.get("outbound_avg_bps") or 0.0), s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP investigate_ip outbound vs sent")
+    mip_exp = [e for e in (mip_data.get("observing_exporters") or []) if e.get("exporter_ip") == "192.0.2.11"]
+    if not mip_exp:
+        record("Point 18 MCP investigate_ip exporter", False, f"Missing 192.0.2.11 in MCP investigate_ip observing_exporters")
+    assert_within_pct(float(mip_exp[0].get("avg_bps") or 0.0), s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP investigate_ip observing exporter vs sent")
+    mip_dest_sum = sum(float(d.get("avg_l3_bps") or 0.0) for d in (mip_data.get("destinations") or []))
+    assert_within_pct(mip_dest_sum, s1_expected_60m_l3_bps, TOLERANCE_PCT, "Point 18 MCP investigate_ip destinations sum vs sent")
 
     record(
         "A4 #7 REST and MCP parity",
