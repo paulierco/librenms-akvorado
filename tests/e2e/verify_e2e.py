@@ -929,9 +929,10 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         ok = abs(diff_pct) <= STEADY_TOLERANCE_PCT
         page_accuracy.append({
             "page": f"STEADY {label}",
-            "expected_bps": round(expected_bps, 1),
-            "shown_bps": round(actual_bps, 1),
+            "expected": round(expected_bps, 2),
+            "actual": round(actual_bps, 2),
             "diff_pct": round(diff_pct, 2),
+            "unit": "bps",
             "ok": ok,
         })
         status_str = "PASS" if ok else "FAIL"

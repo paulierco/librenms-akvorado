@@ -41,8 +41,8 @@ def cmd_traffic_and_header(report_path: str, librenms_tag: str, akvorado_tag: st
         print("| Page / Check | Expected | Shown | Diff | Result |")
         print("|---|---:|---:|---:|---|")
         for row in report["page_accuracy"]:
-            exp_mbps = float(row["expected"]) / 1e6
-            act_mbps = float(row["actual"]) / 1e6
+            exp_mbps = float(row.get("expected", row.get("expected_bps", 0.0))) / 1e6
+            act_mbps = float(row.get("actual", row.get("shown_bps", 0.0))) / 1e6
             diff_pct = float(row["diff_pct"])
             status = "PASS" if row.get("ok") else "FAIL"
             print(f"| {row['page']} | {exp_mbps:.2f} Mbps | {act_mbps:.2f} Mbps | {diff_pct:+.2f}% | {status} |")
