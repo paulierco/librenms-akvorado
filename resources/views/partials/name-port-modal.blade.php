@@ -11,6 +11,21 @@
     @media (hover: none) and (pointer: coarse) {
         .akv-name-port-btn { opacity:1 }
     }
+    .akv-svc-item { position:relative; display:inline-flex; align-items:center; max-width:100% }
+    .akv-svc-item:hover, .akv-svc-item:focus-within { z-index:7 }
+    .akv-port-pencil { position:absolute; left:calc(100% + 2px); top:50%; transform:translateY(-50%); z-index:6; display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; padding:0; border-radius:4px; border:1px solid rgba(37,99,235,.42); background:var(--akv-card-bg, #fff); color:var(--akv-link-ink, #2563eb); box-shadow:0 2px 6px rgba(15,23,42,.16); cursor:pointer; opacity:0; pointer-events:none; transition:opacity .1s ease, background .1s ease, border-color .1s ease }
+    .akv-port-pencil::before { content:''; position:absolute; left:-5px; top:-3px; bottom:-3px; width:6px }
+    .akv-svc-item:hover > .akv-port-pencil,
+    .akv-svc-item:focus-within > .akv-port-pencil,
+    .akv-port-pencil:focus,
+    .akv-port-pencil:focus-visible { opacity:1; pointer-events:auto }
+    .akv-port-pencil:hover, .akv-port-pencil:focus-visible { background:var(--akv-chip-bg, #ecf3ff); border-color:rgba(37,99,235,.78); outline:2px solid rgba(40,111,188,.45); outline-offset:1px }
+    .dark .akv-port-pencil { background:#2e3338; color:#93c5fd; border-color:rgba(147,197,253,.45); box-shadow:0 2px 6px rgba(0,0,0,.45) }
+    .dark .akv-port-pencil:hover, .dark .akv-port-pencil:focus-visible { background:#3b4450; border-color:rgba(147,197,253,.8) }
+    @media (hover: none) and (pointer: coarse) {
+        .akv-port-pencil { position:static; transform:none; opacity:1; pointer-events:auto; margin-left:3px; width:22px; height:22px; box-shadow:none }
+        .akv-port-pencil::before { display:none }
+    }
     .akv-np-backdrop { position:fixed; inset:0; z-index:1060; background:rgba(15,23,42,.52); display:flex; align-items:center; justify-content:center; padding:16px }
     .akv-np-backdrop[hidden] { display:none !important }
     .akv-np-dialog { width:100%; max-width:390px; background:#fff; color:#1f2937; border:1px solid #d5dde9; border-radius:8px; box-shadow:0 16px 40px rgba(15,23,42,.24); padding:16px 18px }
@@ -36,6 +51,7 @@
         </div>
         <form method="post" action="{{ route('akvorado.port-names.store') }}" data-akv-name-port-form>
             @csrf
+            <input type="hidden" name="return_url" value="" data-akv-name-port-return>
             <div class="akv-np-row">
                 <div>
                     <label for="akv-np-proto">Protocol</label>
@@ -69,23 +85,51 @@
     if (window.__akvNamePortWired) return;
     window.__akvNamePortWired = true;
 
+    var lastTrigger = null;
+
     function getModal() {
         return document.querySelector('[data-akv-name-port-modal]');
+    }
+
+    function buildReturnUrl() {
+        try {
+            var url = new URL(window.location.href);
+            var activeTab = document.querySelector('.akv-viz [data-akv-tab][aria-selected="true"]');
+            if (activeTab && activeTab.dataset && activeTab.dataset.akvTab) {
+                var sec = activeTab.dataset.akvTab;
+                if (sec === 'traffic') url.searchParams.delete('section');
+                else url.searchParams.set('section', sec);
+            }
+            var activeWho = document.querySelector('.akv-viz [data-akv-who-by][aria-selected="true"]');
+            if (activeWho && activeWho.dataset && activeWho.dataset.akvWhoBy) {
+                if (activeWho.dataset.akvWhoBy === 'destination') url.searchParams.set('who_by', 'destination');
+                else url.searchParams.delete('who_by');
+            }
+            return url.toString();
+        } catch (e) {
+            return window.location ? window.location.href : '';
+        }
     }
 
     function closeModal() {
         var modal = getModal();
         if (!modal) return;
         modal.hidden = true;
+        if (lastTrigger && typeof lastTrigger.focus === 'function' && lastTrigger.isConnected) {
+            try { lastTrigger.focus(); } catch (e) {}
+        }
+        lastTrigger = null;
     }
 
-    function openModal(proto, port) {
+    function openModal(proto, port, triggerEl) {
         var modal = getModal();
         if (!modal) return;
+        lastTrigger = triggerEl || null;
         var form = modal.querySelector('[data-akv-name-port-form]');
         var protoEl = form ? form.querySelector('[name="protocol"]') : null;
         var portEl = form ? form.querySelector('[name="port"]') : null;
         var nameEl = form ? form.querySelector('[name="name"]') : null;
+        var returnEl = form ? form.querySelector('[data-akv-name-port-return]') : null;
         var msgEl = modal.querySelector('[data-akv-name-port-msg]');
         if (protoEl) {
             var normProto = String(proto || '').toUpperCase();
@@ -93,6 +137,14 @@
         }
         if (portEl) portEl.value = String(port || '');
         if (nameEl) nameEl.value = '';
+        if (returnEl) {
+            try {
+                var u = new URL(buildReturnUrl(), window.location.href);
+                returnEl.value = u.pathname + u.search + u.hash;
+            } catch (e) {
+                returnEl.value = '';
+            }
+        }
         if (msgEl) { msgEl.textContent = ''; msgEl.className = 'akv-np-msg'; }
         modal.hidden = false;
         if (nameEl) setTimeout(function () { nameEl.focus(); }, 20);
@@ -102,7 +154,7 @@
         var trigger = ev.target && ev.target.closest ? ev.target.closest('[data-akv-name-port]') : null;
         if (trigger) {
             ev.preventDefault();
-            openModal(trigger.getAttribute('data-proto') || '', trigger.getAttribute('data-port') || '');
+            openModal(trigger.getAttribute('data-proto') || '', trigger.getAttribute('data-port') || '', trigger);
             return;
         }
         var closeBtn = ev.target && ev.target.closest ? ev.target.closest('[data-akv-name-port-close]') : null;
@@ -160,7 +212,14 @@
                     msgEl.textContent = body.message || 'Saved. Reloading…';
                     msgEl.className = 'akv-np-msg is-ok';
                 }
-                setTimeout(function () { window.location.reload(); }, 350);
+                var targetUrl = buildReturnUrl();
+                setTimeout(function () {
+                    if (targetUrl && targetUrl !== window.location.href && typeof window.location.assign === 'function') {
+                        window.location.assign(targetUrl);
+                    } else {
+                        window.location.reload();
+                    }
+                }, 350);
             });
         }).catch(function (err) {
             if (msgEl) {

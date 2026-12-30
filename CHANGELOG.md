@@ -22,8 +22,9 @@
   - Added a subtle counting badge near totals when non-default (for example **Counting traffic leaving the switch**) with a fast tooltip explaining what may be missing, plus mixed-settings notices on multi-exporter pages.
   - Stopped flagging high unknown ingress as **Degraded** in **Exporter Health** when an exporter is set to **Leaving only**; kept **Degraded** in **All records** with **"This switch may report traffic twice"** and a direct link to the Diagnostics double-counting check.
   - Made exporter bitrates on **Exporter Health**, **Exporters**, and **Site Overview** follow each exporter's setting (reusing `ExporterHealthService`'s existing `all` and `InIfName = ""` queries).
-- **Less Clutter from `"Name this port"` (`partials/name-port-modal.blade.php`):**
+- **Less Clutter from `"Name this port"` & Inline Port Naming Across Conversation/Talker Tables (`PortNameResolver::nameablePort()`, `port-badges.blade.php`, `panel.blade.php`, `name-port-modal.blade.php`, `AkvoradoSettingsController`):**
   - Revealed `.akv-name-port-btn` only on row hover and keyboard focus (always visible on touch devices), matching the exclude (`−`) button with zero layout shift.
+  - Added an admin-only inline pencil icon next to eligible port badges in **Top talkers** (*Service port*), **Who talks to whom** (*Service*), **Top conversations** (*Service port*), and **Conversation explorer** (*Destination port*) — hidden at rest, shown on hover or keyboard focus of that single badge with zero layout shift, and always visible inline on touch devices. Clicking the badge still filters; only the pencil opens the dialog with protocol and port prefilled; hidden for non-admins, already-custom ports, `"Other"`, `"Unclassified"`, port `0`, and non-TCP/UDP protocols; saving returns to the exact same tab, `who_by` mode, filters, and time range and displays the new name immediately even when flow payloads are cached.
 
 ## v0.36.1
 

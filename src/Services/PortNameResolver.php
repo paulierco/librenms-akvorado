@@ -834,4 +834,60 @@ final class PortNameResolver
 
         return self::$cachedCommunity;
     }
+
+    /**
+     * Determine whether a displayed protocol/port entry is eligible for the inline
+     * "Name this port" action. Returns null for "Other", "Unclassified", port 0,
+     * out-of-range ports, non-TCP/UDP protocols, or ports that already have a
+     * custom name for that protocol (or both TCP & UDP when protocol is unknown).
+     *
+     * @param  ?array<string,mixed>  $resolved  Optional pre-computed output from self::resolve()
+     * @return ?array{protocol:string,port:string,label:string}
+     */
+    public static function nameablePort(
+        ?string $protocol,
+        mixed $port,
+        ?array $resolved = null,
+        ?string $ianaLabel = null
+    ): ?array {
+        if (! is_scalar($port)) {
+            return null;
+        }
+        $rawPort = trim((string) $port);
+        if ($rawPort === '' || strcasecmp($rawPort, 'other') === 0 || strcasecmp($rawPort, 'unclassified') === 0) {
+            return null;
+        }
+        if (str_contains($rawPort, '/')) {
+            $rawPort = trim(explode('/', $rawPort, 2)[0]);
+        }
+        if (! preg_match('/\A[0-9]{1,5}\z/D', $rawPort)) {
+            return null;
+        }
+        $portInt = (int) $rawPort;
+        if ($portInt < 1 || $portInt > 65535) {
+            return null;
+        }
+        $portStr = (string) $portInt;
+
+        $normProto = self::normalizeProtocol($protocol);
+        if ($normProto !== null && $normProto !== 'TCP' && $normProto !== 'UDP') {
+            return null;
+        }
+
+        $res = $resolved ?? self::resolve($normProto, $portStr, $ianaLabel);
+        if (! empty($res['isCustom'])) {
+            return null;
+        }
+
+        $formProto = $normProto ?? (string) ($res['suggestedCustomProto'] ?? '');
+        if ($formProto !== '' && $formProto !== 'TCP' && $formProto !== 'UDP') {
+            $formProto = '';
+        }
+
+        return [
+            'protocol' => $formProto,
+            'port' => $portStr,
+            'label' => $formProto !== '' ? $formProto.'/'.$portStr : 'port '.$portStr,
+        ];
+    }
 }

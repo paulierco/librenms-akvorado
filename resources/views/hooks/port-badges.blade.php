@@ -111,29 +111,40 @@
     @endif
 @elseif($mode === 'services')
     @if(!empty($serviceInfo['ports']))
+        @php
+            $portNames = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::class;
+            $allowNamePort = isset($canNamePort)
+                ? (bool) $canNamePort
+                : \Illuminate\Support\Facades\Gate::allows('plugin.admin');
+        @endphp
         <span class="akv-port-cell">
             @foreach($serviceInfo['ports'] as $sp)
                 @php
-                    $spChange = ['dst_port' => $sp['port']];
+                    $spProto = (string) ($sp['proto'] ?? '');
+                    $spPort = (string) ($sp['port'] ?? '');
+                    $spIana = is_string($sp['ianaName'] ?? null) ? $sp['ianaName'] : null;
+                    $spChange = ['dst_port' => $spPort];
                     if (!empty($sp['protoNum'])) {
                         $spChange['proto'] = $sp['protoNum'];
                     }
-                    $spRes = !empty($sp['serviceTooltip'])
-                        ? ['name' => $sp['service'] ?? null, 'tooltip' => $sp['serviceTooltip']]
-                        : \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resolve(
-                            (string) ($sp['proto'] ?? ''),
-                            (string) ($sp['port'] ?? ''),
-                            is_string($sp['ianaName'] ?? null) ? $sp['ianaName'] : null
-                        );
-                    $spSvcName = $sp['service'] ?? $spRes['name'];
-                    $spTooltip = $spRes['tooltip'] ?? '';
+                    // Always resolve via per-request cached PortNameResolver so newly saved
+                    // custom names appear immediately on reload even when flow payloads are cached.
+                    $spRes = $portNames::resolve($spProto, $spPort, $spIana);
+                    $spSvcName = $spRes['name'] ?? ($sp['service'] ?? null);
+                    $spTooltip = (string) ($spRes['tooltip'] ?? ($sp['serviceTooltip'] ?? ''));
                     $spTitle = 'Filter to '.$sp['label'].($spSvcName ? ' '.$spSvcName : '').($spTooltip !== '' ? "\n".$spTooltip : '');
+                    $spNameable = $allowNamePort ? $portNames::nameablePort($spProto, $spPort, $spRes, $spIana) : null;
                 @endphp
-                @if($canDrill)
-                    <a class="akv-svc-badge" data-akv-filter-link href="{{ $drillUrl($spChange) }}" data-akv-tip="{{ $spTitle }}" aria-description="{{ str_replace("\n", '; ', $spTitle) }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</a>
-                @else
-                    <span class="akv-svc-badge" tabindex="0" data-akv-tip="{{ $spTitle }}" aria-description="{{ str_replace("\n", '; ', $spTitle) }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</span>
-                @endif
+                <span class="akv-svc-item">
+                    @if($canDrill)
+                        <a class="akv-svc-badge" data-akv-filter-link href="{{ $drillUrl($spChange) }}" data-akv-tip="{{ $spTitle }}" aria-description="{{ str_replace("\n", '; ', $spTitle) }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</a>
+                    @else
+                        <span class="akv-svc-badge" tabindex="0" data-akv-tip="{{ $spTitle }}" aria-description="{{ str_replace("\n", '; ', $spTitle) }}">{{ $sp['label'] }}@if($spSvcName) <span class="akv-svc-name">{{ $spSvcName }}</span>@endif</span>
+                    @endif
+                    @if($spNameable !== null)
+                        <button type="button" class="akv-port-pencil" data-akv-name-port data-proto="{{ $spNameable['protocol'] }}" data-port="{{ $spNameable['port'] }}" data-akv-tip="Name {{ $spNameable['label'] }}" aria-label="Name {{ $spNameable['label'] }}"><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12.146 1.854a1.2 1.2 0 0 1 1.7 0l.3.3a1.2 1.2 0 0 1 0 1.7L6.3 11.7l-2.9.8a.4.4 0 0 1-.5-.5l.8-2.9 8.446-7.246zm.85.85a.2.2 0 0 0-.28 0L4.7 10.72l-.45 1.58 1.58-.45 8.016-8.016a.2.2 0 0 0 0-.28l-.85-.85z"/></svg></button>
+                    @endif
+                </span>
             @endforeach
             @if(($serviceInfo['more'] ?? 0) > 0)
                 @php $svcMoreTip = $serviceInfo['more'].' additional destination port(s) observed in detailed flows'; @endphp

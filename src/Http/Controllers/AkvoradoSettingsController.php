@@ -185,6 +185,11 @@ final class AkvoradoSettingsController
             return response()->json(['ok' => $ok, 'message' => $message], $status);
         }
 
+        $returnUrl = is_string($request->input('return_url')) ? trim((string) $request->input('return_url')) : '';
+        if ($returnUrl !== '' && preg_match('/\A\/(?!\/)[^\r\n\x00]{0,2000}\z/', $returnUrl) === 1) {
+            return redirect($returnUrl)->with($ok ? 'akv_settings_saved' : 'akv_settings_error', $message);
+        }
+
         return redirect()->back()->with($ok ? 'akv_settings_saved' : 'akv_settings_error', $message);
     }
 

@@ -682,9 +682,9 @@ namespace {
         }
     }
     if (! function_exists('redirect')) {
-        function redirect(): \Illuminate\Http\RedirectResponse
+        function redirect(?string $to = null): \Illuminate\Http\RedirectResponse
         {
-            return new \Illuminate\Http\RedirectResponse();
+            return new \Illuminate\Http\RedirectResponse($to ?? '/back');
         }
     }
     if (! function_exists('response')) {
@@ -1718,6 +1718,64 @@ namespace {
         count($enteringProbesWithEntering) === 1 && $entRow10 !== null && abs((float) $entRow10['bitrate_bps'] - 75e6) < 1.0,
         'ExporterHealthService queries InIfName != "" only when an exporter uses Entering only and reports its 75 Mbps entering rate'
     );
+
+    // =========================================================================
+    // TEST 9: Inline per-badge "Name this port" eligibility (PortNameResolver::nameablePort)
+    //         and return_url preservation on AkvoradoSettingsController::storePortName()
+    // =========================================================================
+    config(['akvorado-flow.custom_port_names' => "UDP/51835=CorpVPN\n8443=CorpPortal"]);
+    \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::resetCache();
+
+    $np1 = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', '54976');
+    $check($np1 === ['protocol' => 'TCP', 'port' => '54976', 'label' => 'TCP/54976'], 'nameablePort accepts unnamed TCP/54976');
+
+    $np2 = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('6', '445');
+    $check($np2 === ['protocol' => 'TCP', 'port' => '445', 'label' => 'TCP/445'], 'nameablePort accepts built-in TCP/445 when no custom name exists');
+
+    $npCustomUdp = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('UDP', '51835');
+    $check($npCustomUdp === null, 'nameablePort hides port that already has a custom name (UDP/51835)');
+
+    $npOtherProto = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', '51835');
+    $check($npOtherProto === ['protocol' => 'TCP', 'port' => '51835', 'label' => 'TCP/51835'], 'nameablePort still allows TCP/51835 when only UDP/51835 is custom');
+
+    $npBothCustom = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort(null, '8443');
+    $check($npBothCustom === null, 'nameablePort hides port with custom name on both TCP & UDP (8443)');
+
+    $npSuggestOther = \LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort(null, '51835');
+    $check($npSuggestOther === ['protocol' => 'TCP', 'port' => '51835', 'label' => 'TCP/51835'], 'nameablePort with unknown proto suggests unnamed protocol (TCP/51835)');
+
+    $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', '0') === null, 'nameablePort rejects port 0');
+    $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('TCP', 'Other') === null, 'nameablePort rejects Other');
+    $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('0', 'Unclassified') === null, 'nameablePort rejects Unclassified');
+    $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('HOPOPT', '0') === null, 'nameablePort rejects HOPOPT/0');
+    $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('ICMP', '8') === null, 'nameablePort rejects non-TCP/UDP protocol ICMP');
+    $check(\LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver::nameablePort('ICMPv6', '128') === null, 'nameablePort rejects non-TCP/UDP protocol ICMPv6');
+
+    // Non-JSON storePortName redirect preserves safe relative return_url (tab, filters, time range) and blocks open redirects
+    $tmpRetStore = tempnam(sys_get_temp_dir(), 'akv37_ret_');
+    file_put_contents($tmpRetStore, json_encode(['custom_port_names' => ''], JSON_THROW_ON_ERROR));
+    \App\Models\Plugin::$storePath = $tmpRetStore;
+    $retPm = new CachedV37PluginManager($tmpRetStore);
+    $retCtrl = new AkvoradoSettingsController();
+    $safeReturn = '/device/10/tab=akvorado/?period=360&src=198.51.100.10&port=55&section=flows';
+    $respSafe = $retCtrl->storePortName(new Request([], new User(1, true), [
+        'protocol' => 'TCP',
+        'port' => '54976',
+        'name' => 'AppSync',
+        'return_url' => $safeReturn,
+    ], false), $retPm);
+    $check($respSafe instanceof \Illuminate\Http\RedirectResponse && $respSafe->target === $safeReturn,
+        'storePortName non-JSON redirect returns to exact relative tab, filters, and time range');
+
+    $respEvil = $retCtrl->storePortName(new Request([], new User(1, true), [
+        'protocol' => 'UDP',
+        'port' => '54977',
+        'name' => 'MediaStream',
+        'return_url' => '//evil.example/steal',
+    ], false), $retPm);
+    $check($respEvil instanceof \Illuminate\Http\RedirectResponse && $respEvil->target === '/back',
+        'storePortName rejects protocol-relative open redirect return_url');
+    @unlink($tmpRetStore);
 
     echo "\n{$passes} passed, ".count($failures)." failed.\n";
     if ($failures !== []) {
