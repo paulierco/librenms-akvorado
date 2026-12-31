@@ -100,7 +100,7 @@ If your server can reach Packagist, remove the old `akvorado-flow` global Compos
 
 <!-- e2e:remove-repo -->
 ~~~sh
-composer config --global --unset repositories.akvorado-flow
+./scripts/composer_wrapper.php config --global --unset repositories.akvorado-flow
 ~~~
 
 If your LibreNMS server cannot reach Packagist, keep the `git` repository entry from the collapsed section in the [README](../README.md#install) so Composer continues fetching releases from GitHub without hitting GitHub's anonymous API limit.
