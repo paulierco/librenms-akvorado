@@ -404,6 +404,222 @@ try {
             break;
         }
 
+        case 'save-move-settings': {
+            $s1Id = (int) ($argv[2] ?? 0);
+            $s2Id = (int) ($argv[3] ?? 0);
+            $s3Id = (int) ($argv[4] ?? 0);
+            $plainToken = (string) ($argv[5] ?? '');
+            if ($s1Id <= 0 || $s2Id <= 0 || $s3Id <= 0 || $plainToken === '') {
+                throw new InvalidArgumentException('Usage: save-move-settings <s1_id> <s2_id> <s3_id> <token>');
+            }
+
+            $plugin = Plugin::query()
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->first();
+            if ($plugin === null) {
+                $plugin = new Plugin();
+                $plugin->plugin_name = AkvoradoFlowServiceProvider::NAME;
+                $plugin->version = 2;
+            }
+            $plugin->plugin_active = 1;
+            $encryptedToken = PluginSettings::encryptSecret($plainToken);
+            if ($encryptedToken === '' || $encryptedToken === $plainToken) {
+                throw new RuntimeException('Expected PluginSettings::encryptSecret() to encrypt the bearer token.');
+            }
+            $settings = [
+                'url' => 'http://akvorado-console:8080',
+                'allow_http' => true,
+                'bearer_token' => $encryptedToken,
+                'timeout' => 5,
+                'cache_seconds' => 60,
+                'window_minutes' => 60,
+                'device_tab' => true,
+                'overview_panel' => false,
+                'match_management_ip' => true,
+                'exporter_map' => json_encode([
+                    's1-ingress.example.net' => '192.0.2.11',
+                    's2-double.example.net' => '192.0.2.12',
+                    's3-lag.example.net' => '192.0.2.13',
+                    's4-steady.example.net' => '192.0.2.14',
+                ], JSON_THROW_ON_ERROR),
+                // Explicit manual "all" on S1 and "leaving" on S2
+                'exporter_record_modes' => json_encode([
+                    (string) $s1Id => RecordMode::ALL,
+                    (string) $s2Id => RecordMode::LEAVING,
+                ], JSON_THROW_ON_ERROR),
+                // Active automatic result stored in settings + devices_attribs
+                'auto_detect_double_counting' => true,
+                'auto_detect_limit_per_run' => 100,
+                'auto_exporter_record_modes' => json_encode([
+                    (string) $s3Id => RecordMode::ENTERING,
+                ], JSON_THROW_ON_ERROR),
+                'custom_port_names' => 'tcp/9999=MovePreservedSvc',
+                'mcp_enabled' => true,
+            ];
+            $plugin->settings = $settings;
+            $plugin->save();
+
+            // Persist realistic devices_attribs auto-detection records & run meta
+            $store = new AutoDetectionStore();
+            $store->saveDevices([
+                $s3Id => [
+                    'auto_mode' => RecordMode::ENTERING,
+                    'source' => 'measured',
+                    'status' => 'measured',
+                    'scan_class' => 'both',
+                    'last_check_at' => 1798600000,
+                    'window_minutes' => 60,
+                    'reason' => 'E2E pre-move automatic detection record',
+                ],
+            ]);
+            $store->saveRunMeta([
+                'last_run_at' => 1798600000,
+                'last_finished_at' => 1798600005,
+                'last_status' => 'ok',
+                'next_scan_offset' => 0,
+            ]);
+            Cache::flush();
+
+            echo json_encode([
+                'ok' => true,
+                'token_encrypted' => str_starts_with($encryptedToken, PluginSettings::ENCRYPTED_PREFIX),
+                'manual_modes' => RecordMode::parseMap((string) $settings['exporter_record_modes']),
+                'auto_modes' => RecordMode::parseAutoMap((string) $settings['auto_exporter_record_modes']),
+            ], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'snapshot-move-state': {
+            $outPath = (string) ($argv[2] ?? '');
+            if ($outPath === '') {
+                throw new InvalidArgumentException('Usage: snapshot-move-state <path>');
+            }
+            $row = \Illuminate\Support\Facades\DB::table('plugins')
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->first();
+            if ($row === null) {
+                throw new RuntimeException('plugins row for akvorado-flow v2 not found.');
+            }
+            $decodedSettings = json_decode((string) ($row->settings ?? '{}'), true);
+            if (! is_array($decodedSettings)) {
+                throw new RuntimeException('plugins.settings is not valid JSON.');
+            }
+            ksort($decodedSettings);
+            $attribs = \Illuminate\Support\Facades\DB::table('devices_attribs')
+                ->whereIn('attrib_type', [AutoDetectionStore::ATTRIB_DEVICE, AutoDetectionStore::ATTRIB_RUN_META])
+                ->orderBy('device_id')
+                ->orderBy('attrib_type')
+                ->get(['device_id', 'attrib_type', 'attrib_value'])
+                ->map(static fn (object $r): array => [
+                    'device_id' => (int) $r->device_id,
+                    'attrib_type' => (string) $r->attrib_type,
+                    'attrib_value' => (string) $r->attrib_value,
+                ])
+                ->all();
+            $snap = [
+                'plugin_name' => (string) $row->plugin_name,
+                'version' => (int) $row->version,
+                'plugin_active' => (int) $row->plugin_active,
+                'settings' => $decodedSettings,
+                'decrypted_token' => PluginSettings::decryptSecret((string) ($decodedSettings['bearer_token'] ?? '')),
+                'devices_attribs' => $attribs,
+            ];
+            file_put_contents($outPath, json_encode($snap, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+            echo json_encode(['ok' => true, 'path' => $outPath, 'settings_keys' => array_keys($decodedSettings), 'attrib_rows' => count($attribs)], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'compare-move-state': {
+            $beforePath = (string) ($argv[2] ?? '');
+            $checkAttribs = ($argv[3] ?? '1') === '1';
+            if ($beforePath === '' || ! is_file($beforePath)) {
+                throw new InvalidArgumentException('Usage: compare-move-state <before_json_path> [0|1]');
+            }
+            $before = json_decode((string) file_get_contents($beforePath), true, 512, JSON_THROW_ON_ERROR);
+            $row = \Illuminate\Support\Facades\DB::table('plugins')
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->first();
+            if ($row === null) {
+                throw new RuntimeException('plugins row for akvorado-flow v2 is missing after move/restore.');
+            }
+            $decodedSettings = json_decode((string) ($row->settings ?? '{}'), true);
+            if (! is_array($decodedSettings)) {
+                throw new RuntimeException('plugins.settings is not valid JSON after move/restore.');
+            }
+            ksort($decodedSettings);
+            $after = [
+                'plugin_name' => (string) $row->plugin_name,
+                'version' => (int) $row->version,
+                'plugin_active' => (int) $row->plugin_active,
+                'settings' => $decodedSettings,
+                'decrypted_token' => PluginSettings::decryptSecret((string) ($decodedSettings['bearer_token'] ?? '')),
+            ];
+            $expected = [
+                'plugin_name' => $before['plugin_name'],
+                'version' => $before['version'],
+                'plugin_active' => $before['plugin_active'],
+                'settings' => $before['settings'],
+                'decrypted_token' => $before['decrypted_token'],
+            ];
+            if ($after !== $expected) {
+                throw new RuntimeException('plugins row mismatch after move/restore!');
+            }
+            if ((int) $after['plugin_active'] !== 1) {
+                throw new RuntimeException('Plugin akvorado-flow is not active!');
+            }
+            if ($checkAttribs) {
+                $attribs = \Illuminate\Support\Facades\DB::table('devices_attribs')
+                    ->whereIn('attrib_type', [AutoDetectionStore::ATTRIB_DEVICE, AutoDetectionStore::ATTRIB_RUN_META])
+                    ->orderBy('device_id')
+                    ->orderBy('attrib_type')
+                    ->get(['device_id', 'attrib_type', 'attrib_value'])
+                    ->map(static fn (object $r): array => [
+                        'device_id' => (int) $r->device_id,
+                        'attrib_type' => (string) $r->attrib_type,
+                        'attrib_value' => (string) $r->attrib_value,
+                    ])
+                    ->all();
+                if ($attribs !== $before['devices_attribs']) {
+                    throw new RuntimeException('devices_attribs automatic results mismatch after move!');
+                }
+            }
+            echo json_encode(['ok' => true, 'plugin_active' => 1, 'settings_identical' => true, 'attribs_checked' => $checkAttribs, 'attribs_identical' => $checkAttribs], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'delete-plugin-row': {
+            \Illuminate\Support\Facades\DB::table('plugins')
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->delete();
+            Cache::flush();
+            $left = \Illuminate\Support\Facades\DB::table('plugins')
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->count();
+            if ($left !== 0) {
+                throw new RuntimeException('Expected 0 plugins rows after delete-plugin-row, found '.$left);
+            }
+            echo json_encode(['ok' => true, 'deleted' => true], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
+        case 'reset-for-test-a': {
+            \Illuminate\Support\Facades\DB::table('plugins')
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->delete();
+            \Illuminate\Support\Facades\DB::table('devices_attribs')
+                ->whereIn('attrib_type', [AutoDetectionStore::ATTRIB_DEVICE, AutoDetectionStore::ATTRIB_RUN_META])
+                ->delete();
+            Cache::flush();
+            echo json_encode(['ok' => true, 'reset' => true], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
         case 'enable-mcp': {
             $plugin = Plugin::query()
                 ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)

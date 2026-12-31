@@ -44,10 +44,10 @@ Each change is tested against the oldest and newest of these versions, with real
 Run these commands in the LibreNMS directory as the `librenms` user, not as root:
 
 ~~~sh
-composer config --global repositories.akvorado-flow git https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add community/librenms-akvorado 0.40.0
-php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add paulierco/librenms-akvorado 0.40.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
+
+Already installed under the old `community/librenms-akvorado` name? Follow the [upgrade guide](docs/upgrade-from-community-name.md) to move without losing your settings.
 
 Then, in LibreNMS:
 
@@ -56,12 +56,19 @@ Then, in LibreNMS:
 3. Tell the plugin which device is which exporter. The simplest way is **auto-match by management IP**. If a switch sends flows from another address, add it to the exporter map.
 4. Open a device and select the **Akvorado** tab. If it shows no traffic, **Diagnostics → Flow diagnostics** helps to find out why.
 
-To upgrade, run the same commands with the new version number.
+To upgrade, run the same command with the new version number.
 
 <details>
-<summary>Composer asks for a GitHub token or says <code>it does not match the constraint</code></summary>
+<summary>Server cannot reach Packagist, or Composer asks for a GitHub token / says <code>it does not match the constraint</code></summary>
 
-Composer still uses an older repository entry. Press `Ctrl + C`, clear the cache and run the install commands above again. You don't need a token:
+If your LibreNMS server cannot reach Packagist, install directly from GitHub using the `git` repository type (do not use `vcs`, which can hit GitHub's anonymous API limit):
+
+~~~sh
+composer config --global repositories.akvorado-flow git https://github.com/paulierco/librenms-akvorado.git
+./lnms plugin:add paulierco/librenms-akvorado 0.40.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+~~~
+
+If Composer asks for a GitHub token or says `it does not match the constraint`, it is still using an older repository entry. Press `Ctrl + C`, clear the cache and run the commands above again. You don't need a token:
 
 ~~~sh
 composer clear-cache
@@ -88,6 +95,7 @@ With many switches, the plugin can check them all and choose the setting by itse
 ## Documentation
 
 - [User guide](docs/user-guide.md)
+- [Upgrade from `community/librenms-akvorado`](docs/upgrade-from-community-name.md)
 - [Configuration](docs/configuration.md)
 - [Double counting](docs/double-counting.md)
 - [All features](docs/features.md)

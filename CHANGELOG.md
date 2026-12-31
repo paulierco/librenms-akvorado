@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.40.1
+
+- **Composer Package Renamed to `paulierco/librenms-akvorado` (`composer.json`, `.github/scripts/release-info.sh`, `README.md`, `docs/upgrade-from-community-name.md`):**
+  - Renamed the Composer package from `community/librenms-akvorado` to `paulierco/librenms-akvorado` (without a `replace` entry) so new users can install directly from Packagist with `./lnms plugin:add paulierco/librenms-akvorado 0.40.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear`.
+  - Updated `composer.json` description, added `homepage`, `support` (`issues` / `source`), and keywords `librenms-plugin`, `sflow`, `netflow`, and `ipfix`.
+  - Kept the LibreNMS plugin name (`akvorado-flow`), PHP namespace, settings, environment variables, routes, permissions, database keys, and Artisan commands unchanged.
+  - Kept the `git` repository install command inside a collapsed fallback section in `README.md` for servers that cannot reach Packagist.
+  - Added [docs/upgrade-from-community-name.md](docs/upgrade-from-community-name.md) explaining why existing installs must move, how to back up and restore the `plugins` table (noting the backup can contain the encrypted Akvorado token), the `plugin:remove` / `plugin:add` commands, the warning not to open Plugin Admin between them (`PluginManager::cleanupPlugins()`), verification steps, and removing the old `akvorado-flow` Composer repository entry.
+- **PHP 8.5 Compatibility (`src/Services/PluginSettings.php`, `.github/workflows/tests.yml`):**
+  - Removed the deprecated `ReflectionProperty::setAccessible(true)` call in `PluginSettings::refreshPluginManagerCache()` (a no-op since PHP 8.1 that emits deprecation warnings on PHP 8.5, including in the hourly command).
+  - Added PHP `8.5` to the `php` CI test matrix.
+- **Real-System Package Move Tests (`tests/e2e/`):**
+  - Updated E2E tests to use the `git` repository type (matching documentation) with `v0.40.0` (`community/librenms-akvorado`) initially on the default branch before switching the default branch to `v0.40.1` (`paulierco/librenms-akvorado`).
+  - Verified Tests A–E on both LibreNMS + Akvorado version pairs: clean new installation (`0.40.1`), move from `v0.40.0` preserving all settings (including encrypted token, explicit manual `"all"`, automatic results, `devices_attribs`, custom port names, and MCP token), `composer.plugins.json` + LibreNMS `daily.sh` plugin step passing after the move, reproducing the expected `daily.sh` failure before the move, and restoring the `plugins` table from the backup file produced by the upgrade guide.
+
 ## v0.40.0
 
 - **Automatic Double-Counting Detection for Thousands of Switches (`AutoDoubleCountingService`, `AutoDetectionStore`, `AutoDetectionLock`, `DetectDoubleCountingCommand`, `DoubleCountingOverviewService`, `DoubleCountingOverviewController`):**
