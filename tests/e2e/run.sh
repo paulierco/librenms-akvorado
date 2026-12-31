@@ -302,8 +302,8 @@ dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh assert-repo-un
 
 # Test A: clean new installation of paulierco/librenms-akvorado 0.40.1 (all existing checks must pass)
 echo "=== Test A: Clean new installation of paulierco/librenms-akvorado 0.40.1 ==="
-dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh remove paulierco/librenms-akvorado
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php reset-for-test-a
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh remove paulierco/librenms-akvorado
 dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh register-git
 dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install paulierco/librenms-akvorado 0.40.1
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-v0370-settings "$S2_ID"

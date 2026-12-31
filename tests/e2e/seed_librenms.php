@@ -609,11 +609,11 @@ try {
 
         case 'reset-for-test-a': {
             \Illuminate\Support\Facades\DB::table('plugins')
-                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('plugin_name', 'akvorado-flow')
                 ->where('version', 2)
                 ->delete();
             \Illuminate\Support\Facades\DB::table('devices_attribs')
-                ->whereIn('attrib_type', [AutoDetectionStore::ATTRIB_DEVICE, AutoDetectionStore::ATTRIB_RUN_META])
+                ->whereIn('attrib_type', ['akvorado_auto_dcc', 'akvorado_auto_dcc_run'])
                 ->delete();
             Cache::flush();
             echo json_encode(['ok' => true, 'reset' => true], JSON_THROW_ON_ERROR)."\n";

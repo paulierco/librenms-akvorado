@@ -8,10 +8,21 @@ Nothing else changed: the LibreNMS plugin name (`akvorado-flow`), PHP namespace,
 
 Composer reads `composer.json` from the repository's default branch (`main`) and uses that package name for every tag. Once the default branch uses `paulierco/librenms-akvorado`, Composer finds all versions only under the new name. The old `community/librenms-akvorado` name stops resolving — including during LibreNMS's nightly `daily.sh` update.
 
-When LibreNMS runs `daily.sh` while `community/librenms-akvorado` is still listed in `composer.plugins.json`, the plugin update step fails with:
+When LibreNMS runs `daily.sh` while `community/librenms-akvorado` is still listed in `composer.plugins.json`, the plugin update step fails with (exit code `2`):
 
 ```text
-__TEST_D_EXACT_ERROR_PLACEHOLDER__
+Running composer update community/librenms-akvorado
+> LibreNMS\ComposerHelper::preUpdate
+Loading composer repositories with package information
+Updating dependencies
+Your requirements could not be resolved to an installable set of packages.
+
+  Problem 1
+    - Root composer.json requires community/librenms-akvorado 0.40.0 (exact version match: 0.40.0 or 0.40.0.0), found community/librenms-akvorado[v0.40.0] in the lock file but not in remote repositories, make sure you avoid updating this package to keep the one from the lock file.
+
+Running update with --no-dev does not mean require-dev is ignored, it just means the packages will not be installed. If dev requirements are blocking the update you have to resolve those problems.
+
+Installation failed, reverting ./composer.json and ./composer.lock to their original content.
 ```
 
 ## 1. Back up your plugin settings first
@@ -37,7 +48,7 @@ rm -f ~/librenms-my.cnf
 chmod 600 ~/librenms-plugins-backup.sql
 ~~~
 
-If your `DB_PASSWORD` contains spaces, quotes, or `#`, wrap it in double quotes in `~/librenms-my.cnf`.
+If your `DB_PASSWORD` contains spaces, quotes, or `#`, wrap it in double quotes in `~/librenms-my.cnf`. On MariaDB systems, a stderr notice saying `mysqldump: Deprecated program name` is harmless and does not affect the backup file.
 
 ## 2. Switch to the new package name
 
