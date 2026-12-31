@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Real HTTP end-to-end verification suite for LibreNMS Akvorado (v0.40.0).
+Real HTTP end-to-end verification suite for LibreNMS Akvorado (v0.40.1).
 
 Executes A2 pre-check, A4 checks #1-#10, steady-traffic ±2% verification,
 and 120-exporter automatic double-counting E2E checks strictly through real
@@ -63,7 +63,7 @@ class LibreNmsHttpSession:
             url,
             headers={
                 "Accept": "text/html,application/xhtml+xml,application/json",
-                "User-Agent": "librenms-akvorado-e2e/0.40.0",
+                "User-Agent": "librenms-akvorado-e2e/0.40.1",
             },
         )
         t0 = time.monotonic()
@@ -708,12 +708,12 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     admin_sess.login("e2e-admin", args.admin_password)
 
     # -------------------------------------------------------------------------
-    # A4 #10: Confirm settings saved in v0.39.1 survived upgrade to v0.40.0
+    # A4 #10: Confirm settings saved before clean Test A install remain active
     # -------------------------------------------------------------------------
     st_set, body_set, _ = admin_sess.get("/plugin/settings/akvorado-flow")
     if st_set != 200 or "UpgradePreservedSvc" not in body_set or "http://akvorado-console:8080" not in body_set:
-        record("A4 #10 Upgrade settings preserved", False, f"HTTP {st_set}; settings missing expected v0.39.1 values")
-    record("A4 #10 Upgrade settings preserved", True, "Settings saved under v0.39.1 (URL, exporter map, manual record modes, UpgradePreservedSvc) remain active after upgrade to v0.40.0")
+        record("A4 #10 Settings active on new install", False, f"HTTP {st_set}; settings missing expected values")
+    record("A4 #10 Settings active on new install", True, "Clean paulierco/librenms-akvorado 0.40.1 install renders saved settings (URL, exporter map, UpgradePreservedSvc)")
 
     # -------------------------------------------------------------------------
     # A4 #1: All 8 pages open HTTP 200 with zero PHP errors/warnings in logs
@@ -1151,7 +1151,7 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         {
             "protocolVersion": "2025-11-25",
             "capabilities": {},
-            "clientInfo": {"name": "e2e-test", "version": "0.40.0"},
+            "clientInfo": {"name": "e2e-test", "version": "0.40.1"},
         },
         protocol_version="2025-11-25",
     )
@@ -1727,9 +1727,76 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "fleet_checked": 120, "auto_count": insp["auto_count"], "eventlog_count": insp["eventlog_count"]}
 
 
+def run_verify_move_phase(args: argparse.Namespace) -> dict[str, Any]:
+    """
+    Test B HTTP/MCP verification right after moving from community/librenms-akvorado 0.40.0
+    to paulierco/librenms-akvorado 0.40.1 using the exact commands in docs/upgrade-from-community-name.md.
+    """
+    with open(args.manifest, encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    with open(args.seed_json, encoding="utf-8") as fh:
+        seed = json.load(fh)
+
+    s1 = seed["devices"]["S1"]
+    admin_token = seed["users"]["admin"]["token"]
+    fixed_start = int(manifest["fixed_start_ts"])
+    fixed_end = int(manifest["fixed_end_ts"])
+
+    log_path = verify_librenms_log_active(args.compose_file, args.project)
+    log_offset = read_librenms_log_size(args.compose_file, args.project, log_path)
+
+    admin_sess = LibreNmsHttpSession(args.librenms_url)
+    admin_sess.login("e2e-admin", args.admin_password)
+
+    # 1. Settings page shows preserved values
+    st_set, body_set, _ = admin_sess.get("/plugin/settings/akvorado-flow")
+    if st_set != 200 or "MovePreservedSvc" not in body_set or "http://akvorado-console:8080" not in body_set:
+        raise CheckFailure(f"Test B settings page missing preserved values (HTTP {st_set})")
+
+    # 2. Plugin Admin page (/plugin/settings) shows akvorado-flow still enabled (safe now that new pkg is installed)
+    st_adm, body_adm, _ = admin_sess.get("/plugin/settings")
+    if st_adm != 200 or "akvorado-flow" not in visible_html_text(body_adm):
+        raise CheckFailure(f"Test B Plugin Admin page (/plugin/settings) missing akvorado-flow (HTTP {st_adm})")
+
+    # 3. Device Akvorado tab works with real flow data
+    st_dev, body_dev, _ = admin_sess.get(f"/device/{s1['device_id']}/akvorado?start={fixed_start}&end={fixed_end}")
+    if st_dev != 200 or "s1-ingress.example.net" not in visible_html_text(body_dev):
+        raise CheckFailure(f"Test B device Akvorado tab failed (HTTP {st_dev})")
+
+    # 4. MCP server still accepts its token
+    st_ml, body_ml, raw_ml = mcp_call(args.librenms_url, admin_token, "tools/list", {})
+    if st_ml != 200 or not isinstance(body_ml, dict) or "result" not in body_ml:
+        raise CheckFailure(f"Test B MCP tools/list rejected token or failed (HTTP {st_ml}): {raw_ml[:250]}")
+    st_mt, body_mt, raw_mt = mcp_call(
+        args.librenms_url,
+        admin_token,
+        "tools/call",
+        {
+            "name": "get_traffic",
+            "arguments": {
+                "device_id": s1["device_id"],
+                "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(fixed_start)),
+                "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(fixed_end)),
+                "metric": "l3bps",
+            },
+        },
+    )
+    if st_mt != 200:
+        raise CheckFailure(f"Test B MCP get_traffic failed (HTTP {st_mt}): {raw_mt[:250]}")
+    extract_mcp_structured(body_mt)
+
+    log_chunk = read_librenms_log_since(args.compose_file, args.project, log_path, log_offset)
+    if "setAccessible" in log_chunk:
+        raise CheckFailure(f"PHP 8.5 deprecation warning for setAccessible found in logs:\n{log_chunk[:500]}")
+    assert_no_php_errors(log_chunk, "Test B verify-move")
+
+    print("PASS Test B HTTP/MCP: Plugin Admin enabled, Settings preserved, Device tab HTTP 200, MCP server accepted token, zero PHP errors", flush=True)
+    return {"ok": True}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run real HTTP E2E assertions against LibreNMS + Akvorado")
-    parser.add_argument("--phase", choices=["main", "auto-fleet", "akvorado-stopped"], required=True)
+    parser.add_argument("--phase", choices=["main", "auto-fleet", "akvorado-stopped", "verify-move"], required=True)
     parser.add_argument("--librenms-url", required=True)
     parser.add_argument("--akvorado-url", required=True)
     parser.add_argument("--manifest", required=True)
@@ -1747,6 +1814,8 @@ def main() -> int:
             out = run_main_phase(args)
         elif args.phase == "auto-fleet":
             out = run_auto_fleet_phase(args)
+        elif args.phase == "verify-move":
+            out = run_verify_move_phase(args)
         else:
             out = run_stopped_phase(args)
         if args.report_out:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single-command real Akvorado + real LibreNMS end-to-end test runner (v0.40.0).
+# Single-command real Akvorado + real LibreNMS end-to-end test runner (v0.40.1).
 #
 # Usable both on a developer laptop (with Docker + Python 3) and in GitHub Actions.
 # Starts the real stack, sends deterministic sFlow v5 packets, tests installation &
@@ -74,6 +74,7 @@ secrets = [v for v in (
     os.environ.get("S_USER_PW", ""),
     os.environ.get("S_ADMIN_TOK", ""),
     os.environ.get("S_USER_TOK", ""),
+    os.environ.get("S_AKV_TOK", ""),
 ) if v]
 text = sys.stdin.read()
 for s in secrets:
@@ -91,6 +92,7 @@ save_sanitized_logs() {
   export S_USER_PW="$RESTRICTED_PASSWORD"
   export S_ADMIN_TOK="${ADMIN_TOKEN:-}"
   export S_USER_TOK="${RESTRICTED_TOKEN:-}"
+  export S_AKV_TOK="${TEST_AKV_TOKEN:-}"
   dc ps -a > "${LOG_DIR}/compose-ps.txt" 2>&1 || true
   echo "=== Container status (docker compose ps -a) ==="
   cat "${LOG_DIR}/compose-ps.txt"
@@ -218,10 +220,10 @@ python3 "${SCRIPT_DIR}/seed_clickhouse_steady.py" seed-s4 \
 wait_for_url "LibreNMS (/up)" "${LIBRENMS_URL}/up" 240
 wait_for_url "LibreNMS (/login)" "${LIBRENMS_URL}/login" 180
 
-# 5. Prepare local Composer VCS repo inside LibreNMS container and run A4 #10 upgrade flow:
-#    install v0.39.1 -> seed LibreNMS + save v0.39.1 settings -> upgrade to PR (0.40.0) -> verify settings
+# 5. Prepare local Composer `git` repo (matching README.md):
+#    Default branch `main` starts at v0.40.0 (community/librenms-akvorado), tag v0.40.1 holds PR code.
 dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh prepare-repo
-dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.39.1
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install community/librenms-akvorado 0.40.0
 
 SEED_JSON="${WORK_DIR}/seed_info.json"
 dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php seed "$ADMIN_PASSWORD" "$RESTRICTED_PASSWORD" > "$SEED_JSON"
@@ -231,19 +233,9 @@ S2_ID="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" devices.S2.de
 S3_ID="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" devices.S3.device_id)"
 ADMIN_TOKEN="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" users.admin.token)"
 RESTRICTED_TOKEN="$(python3 "${SCRIPT_DIR}/report.py" json-field "$SEED_JSON" users.restricted.token)"
+TEST_AKV_TOKEN="akv-e2e-$(gen_secret)"
 
-dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-v0370-settings "$S2_ID"
-
-# Upgrade from v0.39.1 to the PR version (0.40.0) via LibreNMS's normal plugin procedure
-dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install 0.40.0
-dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php verify-upgraded-settings "$S2_ID"
-
-# Restart PHP-FPM cleanly under s6-overlay so web workers reload opcache with the PR code
-dc exec -T librenms sh -c 's6-svc -r /run/service/php-fpm 2>/dev/null || killall -TERM php-fpm84 2>/dev/null || killall -TERM php-fpm 2>/dev/null || true'
-wait_for_url "LibreNMS (/up after reload)" "${LIBRENMS_URL}/up" 30
-
-# 6. Wait until fixed_end_ts + 125s so every bucket in [fixed_start_ts, fixed_end_ts] is completed
-#    and FlowFormatter treats the fixed window as historical (and ClickHouse has flushed all rows).
+# Wait until fixed_end_ts + 125s so fixed window is finalized before Test B device/MCP checks
 FIXED_START="$(python3 "${SCRIPT_DIR}/report.py" json-field "$MANIFEST_JSON" fixed_start_ts)"
 FIXED_END="$(python3 "${SCRIPT_DIR}/report.py" json-field "$MANIFEST_JSON" fixed_end_ts)"
 READY_AT=$(( FIXED_END + 125 ))
@@ -253,6 +245,73 @@ if [ "$NOW_TS" -lt "$READY_AT" ]; then
   echo "Waiting ${WAIT_SEC}s for fixed window [${FIXED_START}, ${FIXED_END}] to finalize in Akvorado/ClickHouse ..."
   sleep "$WAIT_SEC"
 fi
+
+# Test B (before move): save ALL settings on v0.40.0 (URL, encrypted token, exporter map,
+# manual record modes incl. "all", automatic results + devices_attribs, custom port names, MCP on).
+echo "=== Test B / D / C / E: Package rename move verification ==="
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-move-settings "$S1_ID" "$S2_ID" "$S3_ID" "$TEST_AKV_TOKEN"
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php snapshot-move-state /tmp/e2e-before-move.json
+
+# Switch default branch `main` of the git repo to v0.40.1 (paulierco/librenms-akvorado)
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh switch-default-to-new
+
+# Test D: show on purpose that daily.sh's plugin step fails when old name is still installed
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh daily-plugins-step expect-fail
+echo "PASS Test D: daily.sh plugin step failed as expected with old package name."
+
+# Test B (move): run exact backup + move + verify-cli blocks from docs/upgrade-from-community-name.md
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh run-doc-block backup
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh assert-backup-perms
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh run-doc-block move
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh run-doc-block verify-cli
+
+# Restart PHP-FPM cleanly under s6-overlay so web workers reload opcache with v0.40.1 code
+dc exec -T librenms sh -c 's6-svc -r /run/service/php-fpm 2>/dev/null || killall -TERM php-fpm84 2>/dev/null || killall -TERM php-fpm 2>/dev/null || true'
+wait_for_url "LibreNMS (/up after move reload)" "${LIBRENMS_URL}/up" 30
+
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php compare-move-state /tmp/e2e-before-move.json 1
+if ! python3 "${SCRIPT_DIR}/verify_e2e.py" \
+  --phase verify-move \
+  --librenms-url "$LIBRENMS_URL" \
+  --akvorado-url "$AKVORADO_URL" \
+  --manifest "$MANIFEST_JSON" \
+  --seed-json "$SEED_JSON" \
+  --admin-password "$ADMIN_PASSWORD" \
+  --restricted-password "$RESTRICTED_PASSWORD" \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME"; then
+  TEST_FAILED=1
+  exit 1
+fi
+echo "PASS Test B: move from community/librenms-akvorado 0.40.0 to paulierco/librenms-akvorado 0.40.1 preserved all settings and devices_attribs."
+
+# Test C: composer.plugins.json contains ONLY new name, and daily.sh plugin step succeeds
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh assert-plugins-json paulierco/librenms-akvorado 0.40.1
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh daily-plugins-step expect-pass
+
+# Test E: delete plugins row (simulating PluginAdminController cleanupPlugins), restore from backup verbatim
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php delete-plugin-row
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh run-doc-block restore
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php compare-move-state /tmp/e2e-before-move.json 0
+dc exec -T --user librenms librenms sh -c 'rm -f ~/librenms-plugins-backup.sql /tmp/e2e-before-move.json'
+echo "PASS Test E: restored plugins table from ~/librenms-plugins-backup.sql (exact match with pre-move snapshot)."
+
+# Also test the doc command removing the old akvorado-flow global Composer repository entry
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh run-doc-block remove-repo
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh assert-repo-unset
+
+# Test A: clean new installation of paulierco/librenms-akvorado 0.40.1 (all existing checks must pass)
+echo "=== Test A: Clean new installation of paulierco/librenms-akvorado 0.40.1 ==="
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php reset-for-test-a
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh remove paulierco/librenms-akvorado
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh register-git
+dc exec -T --user librenms librenms sh /src/e2e/install_plugin.sh install paulierco/librenms-akvorado 0.40.1
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php save-v0370-settings "$S2_ID"
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php verify-upgraded-settings "$S2_ID"
+
+# Restart PHP-FPM cleanly under s6-overlay so web workers reload opcache with clean Test A install
+dc exec -T librenms sh -c 's6-svc -r /run/service/php-fpm 2>/dev/null || killall -TERM php-fpm84 2>/dev/null || killall -TERM php-fpm 2>/dev/null || true'
+wait_for_url "LibreNMS (/up after Test A reload)" "${LIBRENMS_URL}/up" 30
 
 # Keep S4 steady traffic continuous right up to current UTC second (aligned inside live 5m bucket
 # so the extra boundary bucket holds >= 60% of a real 5-minute row, zero future timestamps).

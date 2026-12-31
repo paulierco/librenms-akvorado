@@ -1,12 +1,21 @@
 {
-  "name": "community/librenms-akvorado",
-  "description": "Read-only Akvorado analytics via dedicated LibreNMS device tab and port Plugins tab",
+  "name": "paulierco/librenms-akvorado",
+  "description": "See who is behind the traffic on your LibreNMS ports: Akvorado flow data (sFlow, NetFlow, IPFIX) on every device and port",
   "type": "library",
   "license": "MIT",
+  "homepage": "https://github.com/paulierco/librenms-akvorado",
+  "support": {
+    "issues": "https://github.com/paulierco/librenms-akvorado/issues",
+    "source": "https://github.com/paulierco/librenms-akvorado"
+  },
   "keywords": [
     "librenms",
+    "librenms-plugin",
     "akvorado",
     "flow",
+    "sflow",
+    "netflow",
+    "ipfix",
     "plugin"
   ],
   "require": {

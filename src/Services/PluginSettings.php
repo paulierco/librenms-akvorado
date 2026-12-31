@@ -968,7 +968,6 @@ final class PluginSettings
         if (class_exists(\App\Plugins\PluginManager::class, false) && $plugins instanceof \App\Plugins\PluginManager) {
             try {
                 $prop = new \ReflectionProperty(\App\Plugins\PluginManager::class, 'plugins');
-                $prop->setAccessible(true);
                 $map = $prop->getValue($plugins);
                 if ($map instanceof \Illuminate\Support\Collection) {
                     $map->put($pluginName, $freshModel);

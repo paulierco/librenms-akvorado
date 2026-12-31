@@ -27,7 +27,7 @@ fi
 
 # The README install commands must name the version that is about to exist.
 version="${tag#v}"
-documented="$(grep -oE 'community/librenms-akvorado [0-9]+\.[0-9]+\.[0-9]+' README.md | awk '{print $2}' | sort -u)"
+documented="$(grep -oE 'paulierco/librenms-akvorado [0-9]+\.[0-9]+\.[0-9]+' README.md | awk '{print $2}' | sort -u)"
 if [ "$documented" != "$version" ]; then
   echo "README.md installs '$(echo $documented)', but CHANGELOG.md is at $version" >&2
   exit 1
