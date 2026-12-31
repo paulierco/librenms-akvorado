@@ -36,6 +36,6 @@ Change settings in the web interface under **Overview → Plugins → Akvorado �
 | AKVORADO_FLOW_OT_ZONES | `{}` | Zones for the experimental OT Security page: `{"OT":["198.51.100.0/24"],"IT":["203.0.113.0/24"]}` |
 | AKVORADO_FLOW_OT_APPROVED_MATRIX | `{}` | Which zones may talk to each other (JSON) |
 | AKVORADO_FLOW_SITE_SCHEDULES | `{}` | Working hours, holidays and maintenance windows per LibreNMS location, used by the anomaly baselines (JSON) |
-| AKVORADO_FLOW_ALLOW_HTTP | false | Permit plain HTTP for a trusted lab Console |
+| AKVORADO_FLOW_ALLOW_HTTP | false | Allow a console address that starts with `http://`. Without it, such an address can't be saved. Only for test systems |
 
 If LibreNMS uses a cached configuration, clear it after editing `.env`: `php artisan config:clear`.

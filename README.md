@@ -34,7 +34,7 @@ The screenshots use an invented network with documentation addresses.
 
 | | Tested versions | Notes |
 | --- | --- | --- |
-| **LibreNMS** | 26.12.0 to 26.12.2 | PHP 8.2 or later |
+| **LibreNMS** | 26.12.0 to 26.12.2 | PHP 8.4 or later, as LibreNMS itself requires |
 | **Akvorado** | 2.0.0 to 2026.12.0 | The LibreNMS web server must reach the Akvorado console |
 
 Each change is tested against the oldest and newest of these versions, with real LibreNMS, real Akvorado and sFlow packets with known traffic. → [How it is tested](docs/development.md)
@@ -52,8 +52,8 @@ Already installed under the old `community/librenms-akvorado` name? Follow the [
 Then, in LibreNMS:
 
 1. Open **Overview → Plugins → Plugin Admin** and enable **akvorado-flow**.
-2. Open **Overview → Plugins → Akvorado — Settings**, enter the address of your Akvorado console, save, and select **Test saved connection**.
-3. Tell the plugin which device is which exporter. The simplest way is **auto-match by management IP**. If a switch sends flows from another address, add it to the exporter map.
+2. Open **Overview → Plugins → Akvorado — Settings**, enter the address of your Akvorado console, save, and select **Test saved connection**. If the address starts with `http://`, as in Akvorado's quick start (`http://<server>:8081`), also select **Allow plain HTTP (lab only)** before you save. Use HTTPS for anything other than a test system.
+3. Tell the plugin which device is which exporter. The simplest way is **Auto-match LibreNMS management IP** in the same settings. If a switch sends flows from another address, add it to the exporter map.
 4. Open a device and select the **Akvorado** tab. If it shows no traffic, **Diagnostics → Flow diagnostics** helps to find out why.
 
 To upgrade, run the same command with the new version number.
@@ -64,17 +64,19 @@ To upgrade, run the same command with the new version number.
 If your LibreNMS server cannot reach Packagist, install directly from GitHub using the `git` repository type (do not use `vcs`, which can hit GitHub's anonymous API limit):
 
 ~~~sh
-composer config --global repositories.akvorado-flow git https://github.com/paulierco/librenms-akvorado.git
+./scripts/composer_wrapper.php config --global repositories.akvorado-flow git https://github.com/paulierco/librenms-akvorado.git
 ./lnms plugin:add paulierco/librenms-akvorado 0.40.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 If Composer asks for a GitHub token or says `it does not match the constraint`, it is still using an older repository entry. Press `Ctrl + C`, clear the cache and run the commands above again. You don't need a token:
 
 ~~~sh
-composer clear-cache
+./scripts/composer_wrapper.php clear-cache
 ~~~
 
 If it still does not work, check the `akvorado-flow` entry in `~/.config/composer/config.json`. Its type must be `git`.
+
+These commands use the Composer that comes with LibreNMS, so you don't need to install Composer yourself.
 
 </details>
 
