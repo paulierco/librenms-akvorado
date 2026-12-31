@@ -483,7 +483,7 @@ try {
 
             echo json_encode([
                 'ok' => true,
-                'token_encrypted' => str_starts_with($encryptedToken, PluginSettings::ENCRYPTED_PREFIX),
+                'token_encrypted' => str_starts_with($encryptedToken, 'enc:'),
                 'manual_modes' => RecordMode::parseMap((string) $settings['exporter_record_modes']),
                 'auto_modes' => RecordMode::parseAutoMap((string) $settings['auto_exporter_record_modes']),
             ], JSON_THROW_ON_ERROR)."\n";
