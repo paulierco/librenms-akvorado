@@ -25,6 +25,10 @@ if (! class_exists(OptionalDbLookup::class, false) && is_file(__DIR__.'/Optional
     require_once __DIR__.'/OptionalDbLookup.php';
 }
 
+if (! class_exists(LanPortInvestigationService::class, false) && is_file(__DIR__.'/LanPortInvestigationService.php')) {
+    require_once __DIR__.'/LanPortInvestigationService.php';
+}
+
 final class IncidentTimelineService
 {
     /**
@@ -270,7 +274,8 @@ final class IncidentTimelineService
                 ->where('device_id', (int) $device->device_id)
                 ->whereBetween('datetime', [$startSql, $endSql])
                 ->orderBy('datetime')
-                ->limit(30);
+                ->limit(300);
+            $ifNeedle = null;
             if ($port !== null && is_string($port->ifName) && trim($port->ifName) !== '') {
                 $ifNeedle = trim($port->ifName);
                 $evQuery->where(static function ($q) use ($ifNeedle): void {
@@ -280,7 +285,14 @@ final class IncidentTimelineService
                 });
             }
 
-            return $evQuery->get(['datetime', 'type', 'message'])->all();
+            $rows = $evQuery->get(['datetime', 'type', 'message'])->all();
+            if ($ifNeedle !== null) {
+                // LIKE '%1/1/1%' also finds 1/1/12; keep only messages that name exactly this port.
+                $rows = array_values(array_filter($rows, static fn (object $ev): bool => preg_match('/config|oxidized/i', (string) ($ev->type ?? '')) === 1
+                    || LanPortInvestigationService::matchesExactPortName((string) ($ev->message ?? ''), $ifNeedle)));
+            }
+
+            return array_slice($rows, 0, 30);
         });
         $eventsAvailable = $eventsRes['ok'];
         if ($eventsAvailable) {

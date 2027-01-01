@@ -32,6 +32,11 @@
         </div>
     </div>
     <div class="panel-body">
+        @if(!empty($timeline['warnings']))
+            <div class="alert alert-info" role="status" style="margin-bottom:12px">
+                @foreach($timeline['warnings'] as $warning)<div>{{ $warning }}</div>@endforeach
+            </div>
+        @endif
         @if(count($events) > 0)
             <div class="akv-tl-chain">
                 @foreach($events as $idx => $ev)

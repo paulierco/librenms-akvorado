@@ -187,6 +187,21 @@ namespace {
     $check($tied['status'] === EndpointLocator::STATUS_AMBIGUOUS && $tied['ambiguous'] === true && count($tied['candidates']) === 2, 'A4: EndpointLocator returns both tied equally-likely ports');
     $check(EndpointLocator::isInfraNeighbor('network', '') && EndpointLocator::isInfraNeighbor('', 'Cisco IOS-XE') && ! EndpointLocator::isInfraNeighbor('server', 'Ubuntu Linux'), 'A4: EndpointLocator::isInfraNeighbor distinguishes switches/routers from servers');
 
+    $loc = static fn (array $c): array => $c + [
+        'device_id' => 1, 'device_name' => 'sw.example.net', 'hostname' => 'sw.example.net', 'port_id' => 1, 'ifName' => '1/1/1', 'vlan' => 10,
+        'mac_count' => 1, 'last_seen' => '2026-12-30 10:00:00', 'last_seen_ts' => 1_000_000, 'is_lag' => false, 'is_lag_member' => false,
+        'is_infra_neighbor' => false, 'is_direct_neighbor' => false, 'source' => 'fdb', 'mac' => '02:00:5e:00:00:11', 'allowed' => true,
+    ];
+    $onLag = EndpointLocator::rankCandidates([$loc(['port_id' => 5, 'ifName' => '0/5', 'is_lag' => true]), $loc(['port_id' => 6, 'ifName' => '1/1/48', 'is_infra_neighbor' => true])]);
+    $check($onLag['status'] === EndpointLocator::STATUS_FOUND && $onLag['primary']['ifName'] === '0/5', 'A4: a server connected with LACP is found on its LAG');
+    $self = EndpointLocator::rankCandidates([$loc(['port_id' => 7, 'ifName' => '1/1/7', 'mac_count' => 40, 'is_infra_neighbor' => true, 'is_direct_neighbor' => true]), $loc(['port_id' => 8, 'ifName' => '1/1/8', 'mac_count' => 3])]);
+    $check(($self['primary']['ifName'] ?? '') === '1/1/7', 'A4: a firewall or switch is found on the port where LLDP sees it');
+    $moved = EndpointLocator::rankCandidates([$loc(['port_id' => 2, 'ifName' => '1/1/2', 'last_seen_ts' => 1_000_000 - 3 * 86400]), $loc(['port_id' => 9, 'ifName' => '1/1/9', 'mac_count' => 6])]);
+    $check(($moved['primary']['ifName'] ?? '') === '1/1/9', 'A4: a moved device is not reported at its old port');
+    $oldOnly = EndpointLocator::rankCandidates([$loc(['port_id' => 2, 'ifName' => '1/1/2', 'last_seen_ts' => 1_000_000 - 3 * 86400]), $loc(['port_id' => 9, 'ifName' => '1/1/9', 'is_infra_neighbor' => true])]);
+    $check(($oldOnly['primary']['ifName'] ?? '') === '1/1/2', 'A4: an old access port is still shown when newer sightings are only on uplinks');
+    $check(! EndpointLocator::isInfraNeighbor('wireless', 'ArubaOS (MODEL: 515)') && ! EndpointLocator::isInfraNeighbor('', 'Aruba AP-515') && EndpointLocator::isInfraNeighbor('', 'Aruba CX switch'), 'A4: the port of an access point is a valid location for its clients');
+
     // --- A5: Broadcast storm detection on port 380 of 384 ---
     $stackPorts = [];
     for ($i = 1; $i <= 384; $i++) {
@@ -207,9 +222,14 @@ namespace {
         public int $ifOutDiscards_rate = 0;
         public function statistics(): object
         {
+            // Like real Eloquent relations: first() exists only through __call().
             return new class {
-                public function first(): object
+                public function __call(string $method, array $args): object
                 {
+                    if ($method !== 'first') {
+                        throw new \BadMethodCallException($method);
+                    }
+
                     return (object) [
                         'ifInDiscards_rate' => 55.0,
                         'ifOutDiscards_rate' => 12.0,

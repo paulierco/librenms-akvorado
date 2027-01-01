@@ -16,8 +16,12 @@ use Illuminate\Support\Facades\Schema;
  * Rules:
  * - Reads `ports_fdb.vlan` directly (LibreNMS 26.12.0+ removed `vlan_id` and the `vlan` relation).
  * - Collects ALL candidate FDB ports across all devices before checking user permissions.
- * - Excludes LAG ports, LAG members (via `ports_stack`), and ports whose active LLDP/CDP
- *   neighbour is a switch, router, firewall, or other network infrastructure device.
+ * - Excludes ports (and LAGs, via their members) whose active LLDP/CDP neighbour is a switch, router,
+ *   firewall, or other infrastructure device. A LAG without such a neighbour stays a candidate,
+ *   because servers, hypervisors, and storage are often connected with LACP.
+ * - Keeps the port when that neighbour IS the endpoint (locating a firewall or a switch itself).
+ * - Ignores sightings more than STALE_AFTER_SECONDS older than the newest one, so a moved device is
+ *   not reported at its old port (LibreNMS keeps old `ports_fdb` rows for several days).
  * - Ranks remaining candidates by fewest learned MACs on the port, then newest `updated_at`.
  * - If the best candidate (or any tied best candidate) is forbidden for the viewer, returns
  *   "Connected to a port you cannot see" and NEVER falls back to another port.
@@ -36,8 +40,22 @@ final class EndpointLocator
     public const STATUS_NOT_FOUND = 'not_found';
     public const STATUS_UNAVAILABLE = 'unavailable';
 
-    /** @var list<string> Device types treated as network infrastructure uplinks */
-    private const INFRA_DEVICE_TYPES = ['network', 'switch', 'router', 'firewall', 'wireless', 'loadbalancer'];
+    /**
+     * LibreNMS refreshes `ports_fdb.updated_at` at every discovery (every 6 hours by default). Sightings
+     * that are a full day older than the newest one belong to a port the device has left.
+     */
+    public const STALE_AFTER_SECONDS = 86400;
+
+    /** Devices are not discovered at the same moment; sightings this close count as equally recent. */
+    public const TIE_WINDOW_SECONDS = 900;
+
+    /**
+     * Device types treated as network infrastructure uplinks. Access points (`wireless`) are not: the
+     * port of the access point is the right answer for the clients behind it.
+     *
+     * @var list<string>
+     */
+    private const INFRA_DEVICE_TYPES = ['network', 'switch', 'router', 'firewall', 'loadbalancer'];
 
     /** Normalize a MAC string to lowercase 12-hex format (or null if invalid). */
     public static function normalizeMacHex(?string $raw): ?string
@@ -91,7 +109,8 @@ final class EndpointLocator
         $eligible = [];
         $excluded = 0;
         foreach ($candidates as $c) {
-            if (! empty($c['is_lag']) || ! empty($c['is_lag_member']) || ! empty($c['is_infra_neighbor'])) {
+            $isEndpointItself = ! empty($c['is_direct_neighbor']);
+            if (! empty($c['is_lag_member']) || (! empty($c['is_infra_neighbor']) && ! $isEndpointItself)) {
                 $excluded++;
                 continue;
             }
@@ -102,7 +121,7 @@ final class EndpointLocator
         if ($eligible === []) {
             return [
                 'status' => self::STATUS_NOT_FOUND,
-                'message' => 'Only seen on uplinks or link-aggregation ports (no access port found).',
+                'message' => 'Only seen on connections between network devices (no access port found).',
                 'ambiguous' => false,
                 'primary' => null,
                 'candidates' => [],
@@ -110,11 +129,31 @@ final class EndpointLocator
             ];
         }
 
+        // Ignore ports the endpoint has left. The newest sighting is taken from all ports, uplinks
+        // included; if only old access-port sightings exist, they are still the best answer.
+        $tsOf = static fn (array $c): int => isset($c['last_seen_ts']) && is_numeric($c['last_seen_ts']) ? (int) $c['last_seen_ts'] : 0;
+        $newestTs = max(array_map($tsOf, $candidates));
+        $recent = array_values(array_filter($eligible, static fn (array $c): bool => $tsOf($c) >= $newestTs - self::STALE_AFTER_SECONDS));
+        if ($recent !== []) {
+            $eligible = $recent;
+        }
+
         usort($eligible, static function (array $a, array $b): int {
+            $directA = ! empty($a['is_direct_neighbor']);
+            $directB = ! empty($b['is_direct_neighbor']);
+            if ($directA !== $directB) {
+                return $directB <=> $directA;
+            }
             $macA = isset($a['mac_count']) && is_numeric($a['mac_count']) ? (int) $a['mac_count'] : PHP_INT_MAX;
             $macB = isset($b['mac_count']) && is_numeric($b['mac_count']) ? (int) $b['mac_count'] : PHP_INT_MAX;
             if ($macA !== $macB) {
                 return $macA <=> $macB;
+            }
+            // With the same MAC count, a single port is more likely an access port than a LAG.
+            $lagA = ! empty($a['is_lag']);
+            $lagB = ! empty($b['is_lag']);
+            if ($lagA !== $lagB) {
+                return $lagA <=> $lagB;
             }
             $tsA = isset($a['last_seen_ts']) && is_numeric($a['last_seen_ts']) ? (int) $a['last_seen_ts'] : 0;
             $tsB = isset($b['last_seen_ts']) && is_numeric($b['last_seen_ts']) ? (int) $b['last_seen_ts'] : 0;
@@ -127,13 +166,13 @@ final class EndpointLocator
 
         $best = $eligible[0];
         $bestMacCnt = isset($best['mac_count']) && is_numeric($best['mac_count']) ? (int) $best['mac_count'] : PHP_INT_MAX;
-        $bestTs = isset($best['last_seen_ts']) && is_numeric($best['last_seen_ts']) ? (int) $best['last_seen_ts'] : 0;
+        $bestTs = $tsOf($best);
+        $bestDirect = ! empty($best['is_direct_neighbor']);
 
         $tied = [];
         foreach ($eligible as $c) {
             $mc = isset($c['mac_count']) && is_numeric($c['mac_count']) ? (int) $c['mac_count'] : PHP_INT_MAX;
-            $ts = isset($c['last_seen_ts']) && is_numeric($c['last_seen_ts']) ? (int) $c['last_seen_ts'] : 0;
-            if ($mc === $bestMacCnt && $ts === $bestTs) {
+            if ($mc === $bestMacCnt && $bestTs - $tsOf($c) <= self::TIE_WINDOW_SECONDS && ! empty($c['is_direct_neighbor']) === $bestDirect && ! empty($c['is_lag']) === ! empty($best['is_lag'])) {
                 $tied[] = $c;
             }
         }
@@ -157,7 +196,9 @@ final class EndpointLocator
         foreach ($tied as $t) {
             $macCnt = isset($t['mac_count']) && is_numeric($t['mac_count']) ? (int) $t['mac_count'] : null;
             $reasonParts = [];
-            if ($macCnt !== null) {
+            if (! empty($t['is_direct_neighbor'])) {
+                $reasonParts[] = 'Confirmed by LLDP/CDP';
+            } elseif ($macCnt !== null) {
                 $reasonParts[] = $macCnt === 1
                     ? 'Only MAC address on this port'
                     : sprintf('Fewest MAC addresses (%d on port)', $macCnt);
@@ -306,7 +347,8 @@ final class EndpointLocator
             return $this->emptyResult(self::STATUS_NOT_FOUND, 'No matching switch port found in the MAC table.', array_map([self::class, 'formatMac'], array_keys($macHexes)), $warnings);
         }
 
-        $candidates = $this->buildCandidates($fdbRows, $viewer, $source, $warnings);
+        $owners = $this->endpointDeviceIds($directMac === null ? $target : null, $lookupValues, $warnings);
+        $candidates = $this->buildCandidates($fdbRows, $viewer, $source, $warnings, $owners);
         $ranked = self::rankCandidates($candidates);
         $ranked['macs'] = array_map([self::class, 'formatMac'], array_keys($macHexes));
         $ranked['warnings'] = $warnings;
@@ -398,9 +440,10 @@ final class EndpointLocator
      *
      * @param list<object> $fdbRows
      * @param list<string> $warnings
+     * @param array<int,true> $endpointDeviceIds LibreNMS devices that ARE the endpoint being located
      * @return list<array<string,mixed>>
      */
-    private function buildCandidates(array $fdbRows, User $viewer, string $source, array &$warnings): array
+    private function buildCandidates(array $fdbRows, User $viewer, string $source, array &$warnings, array $endpointDeviceIds = []): array
     {
         $portIds = [];
         $deviceIds = [];
@@ -459,48 +502,69 @@ final class EndpointLocator
             $warnings[] = 'Devices table: '.(string) $devRes['error'];
         }
 
-        // LAGs and LAG members via `ports_stack` (high_port_id = member, low_port_id = LAG)
-        $lagPortIds = [];
+        // LAG members via `ports_stack` (high_port_id = member, low_port_id = LAG). `ports_stack` also
+        // lists VLAN interfaces and logical units, so only ports of type ieee8023adLag count as LAGs.
+        $lagOfPort = [];
         $lagMemberPortIds = [];
         $stackRes = OptionalDbLookup::run('endpoint_locator.ports_stack', static function () use ($portIdList): array {
             return DB::table('ports_stack')
-                ->where('ifStackStatus', 'active')
+                ->join('ports as lag', 'ports_stack.low_port_id', '=', 'lag.port_id')
+                ->where('lag.ifType', 'ieee8023adLag')
+                ->where('ports_stack.ifStackStatus', 'active')
                 ->where(static function ($q) use ($portIdList): void {
-                    $q->whereIn('low_port_id', $portIdList)->orWhereIn('high_port_id', $portIdList);
+                    $q->whereIn('ports_stack.low_port_id', $portIdList)->orWhereIn('ports_stack.high_port_id', $portIdList);
                 })
-                ->get(['low_port_id', 'high_port_id'])
+                ->get(['ports_stack.low_port_id', 'ports_stack.high_port_id'])
                 ->all();
         });
         if ($stackRes['ok']) {
             foreach (($stackRes['data'] ?? []) as $st) {
                 $low = (int) ($st->low_port_id ?? 0);
                 $high = (int) ($st->high_port_id ?? 0);
-                if ($low > 0 && $low !== $high) {
-                    $lagPortIds[$low] = true;
-                    $lagMemberPortIds[$high] = true;
+                if ($low > 0 && $high > 0 && $low !== $high) {
+                    $lagOfPort[$high] = $low;
+                    if (isset($portIds[$low], $portIds[$high])) {
+                        $lagMemberPortIds[$high] = true;
+                    }
                 }
             }
         } else {
             $warnings[] = 'LAG table: '.(string) $stackRes['error'];
         }
 
-        // Active LLDP/CDP neighbours (`links`) to exclude switch/router uplinks
+        // Active LLDP/CDP neighbours (`links`), which are reported on the LAG members, not on the LAG.
         $infraNeighborPortIds = [];
-        $linksRes = OptionalDbLookup::run('endpoint_locator.links', static function () use ($portIdList): array {
+        $directNeighborPortIds = [];
+        $linkPortIds = array_values(array_unique([...$portIdList, ...array_keys($lagOfPort)]));
+        $linksRes = OptionalDbLookup::run('endpoint_locator.links', static function () use ($linkPortIds): array {
             return DB::table('links')
                 ->leftJoin('devices as rd', 'links.remote_device_id', '=', 'rd.device_id')
-                ->whereIn('links.local_port_id', $portIdList)
+                ->whereIn('links.local_port_id', $linkPortIds)
                 ->where('links.active', 1)
-                ->get(['links.local_port_id', 'links.remote_device_id', 'links.remote_platform', 'rd.type as remote_type'])
+                ->get(['links.local_port_id', 'links.local_device_id', 'links.remote_device_id', 'links.remote_platform', 'rd.type as remote_type'])
                 ->all();
         });
         if ($linksRes['ok']) {
             foreach (($linksRes['data'] ?? []) as $lnk) {
                 $pid = (int) ($lnk->local_port_id ?? 0);
-                $remoteType = strtolower(trim((string) ($lnk->remote_type ?? '')));
-                $remotePlatform = strtolower(trim((string) ($lnk->remote_platform ?? '')));
-                if ($pid > 0 && self::isInfraNeighbor($remoteType, $remotePlatform)) {
-                    $infraNeighborPortIds[$pid] = true;
+                if ($pid <= 0) {
+                    continue;
+                }
+                $affected = isset($lagOfPort[$pid]) ? [$pid, $lagOfPort[$pid]] : [$pid];
+                $remoteId = (int) ($lnk->remote_device_id ?? 0);
+                $isEndpoint = $remoteId > 0 && isset($endpointDeviceIds[$remoteId])
+                    && ! isset($endpointDeviceIds[(int) ($lnk->local_device_id ?? 0)]);
+                $isInfra = self::isInfraNeighbor(
+                    strtolower(trim((string) ($lnk->remote_type ?? ''))),
+                    strtolower(trim((string) ($lnk->remote_platform ?? '')))
+                );
+                foreach ($affected as $affectedId) {
+                    if ($isEndpoint) {
+                        $directNeighborPortIds[$affectedId] = true;
+                    }
+                    if ($isInfra) {
+                        $infraNeighborPortIds[$affectedId] = true;
+                    }
                 }
             }
         } else {
@@ -541,7 +605,7 @@ final class EndpointLocator
             }
 
             $ifType = strtolower(trim((string) ($port->ifType ?? '')));
-            $isLag = $ifType === 'ieee8023adlag' || isset($lagPortIds[$pid]);
+            $isLag = $ifType === 'ieee8023adlag';
             $isLagMember = isset($lagMemberPortIds[$pid]);
             $isInfra = isset($infraNeighborPortIds[$pid]);
 
@@ -570,6 +634,7 @@ final class EndpointLocator
                 'is_lag' => $isLag,
                 'is_lag_member' => $isLagMember,
                 'is_infra_neighbor' => $isInfra,
+                'is_direct_neighbor' => isset($directNeighborPortIds[$pid]),
                 'source' => $source,
                 'mac' => self::formatMac((string) ($r->mac_address ?? '')),
                 'allowed' => $allowed,
@@ -579,13 +644,42 @@ final class EndpointLocator
         return $candidates;
     }
 
+    /**
+     * LibreNMS devices that own the located address. Used to recognise "the neighbour on this port is
+     * the endpoint itself"; never returned to the caller.
+     *
+     * @param list<string> $macs
+     * @param list<string> $warnings
+     * @return array<int,true>
+     */
+    private function endpointDeviceIds(?string $ip, array $macs, array &$warnings): array
+    {
+        $res = OptionalDbLookup::run('endpoint_locator.endpoint_devices', static function () use ($ip, $macs): array {
+            $ids = DB::table('ports')->whereIn('ifPhysAddress', $macs)->where('deleted', 0)->distinct()->pluck('device_id')->all();
+            $packed = $ip !== null ? @inet_pton($ip) : false;
+            if ($packed !== false) {
+                $ids = array_merge($ids, DB::table('devices')->where('ip', $packed)->pluck('device_id')->all());
+            }
+
+            return $ids;
+        });
+        if (! $res['ok']) {
+            $warnings[] = 'Endpoint device lookup: '.(string) $res['error'];
+
+            return [];
+        }
+
+        return array_fill_keys(array_map('intval', $res['data'] ?? []), true);
+    }
+
     /** Check whether an LLDP/CDP neighbour represents a switch, router, firewall, or other uplink device. */
     public static function isInfraNeighbor(string $remoteType, string $remotePlatform): bool
     {
-        if ($remoteType !== '' && in_array(strtolower($remoteType), self::INFRA_DEVICE_TYPES, true)) {
-            return true;
+        // The type LibreNMS knows for the neighbour is reliable; platform text is only a fallback.
+        if ($remoteType !== '') {
+            return in_array(strtolower($remoteType), self::INFRA_DEVICE_TYPES, true);
         }
-        if ($remotePlatform === '') {
+        if ($remotePlatform === '' || preg_match('/\b(access[ -]?point|ap[ -]?\d{2,}|air-|phone|telephone|camera|printer)/i', $remotePlatform) === 1) {
             return false;
         }
 

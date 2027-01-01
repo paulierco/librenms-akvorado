@@ -160,7 +160,7 @@
                                     <td style="text-align:right">{{ $fmt::bitrate((float) $dep['typicalBps']) }}</td>
                                     <td style="text-align:right">{{ $dep['recentBps'] > 0 ? $fmt::bitrate((float) $dep['recentBps']) : '—' }}</td>
                                     <td class="text-muted">{{ $dep['lastSeen'] }}</td>
-                                    <td><span class="label {{ $badgeClass }}">{{ $dep['classificationLabel'] }}</span></td>
+                                    <td><span class="label {{ $badgeClass }}">{{ $dep['classificationLabel'] }}</span>@if(($dep['verified'] ?? true) === false) <small class="text-muted">Not verified</small>@endif</td>
                                 </tr>
                             @endforeach
                         </tbody>

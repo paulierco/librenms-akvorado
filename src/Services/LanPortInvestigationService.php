@@ -49,7 +49,7 @@ final class LanPortInvestigationService
         if ($descr === '' || $name === '') {
             return false;
         }
-        $pattern = '/(?<![a-z0-9\/._-])'.preg_quote($name, '/').'(?![a-z0-9\/._-])/i';
+        $pattern = '/(?<![a-z0-9\/._-])'.preg_quote($name, '/').'(?![a-z0-9\/_-]|\.[a-z0-9])/i';
 
         return preg_match($pattern, $descr) === 1;
     }
@@ -132,7 +132,9 @@ final class LanPortInvestigationService
         return [
             'level' => 'ok',
             'title' => 'No active congestion or L1 faults detected',
-            'summary' => 'SNMP counters show normal utilization with zero active errors and discards in the latest polling interval.',
+            'summary' => ($metrics['discardsAvailable'] ?? true)
+                ? 'SNMP counters show normal utilization with zero active errors and discards in the latest polling interval.'
+                : 'SNMP counters show normal utilization and zero active errors in the latest polling interval. Dropped-packet counters are not available for this port, so congestion cannot be ruled out.',
             'events' => $events,
         ];
     }
@@ -375,13 +377,16 @@ final class LanPortInvestigationService
         }
 
         $inAttributionPct = ($snmpInWindowBps > 0.0 && $inFlowBps !== null)
-            ? min(100.0, round(100.0 * $inFlowBps / $snmpInWindowBps, 1))
+            ? round(100.0 * $inFlowBps / $snmpInWindowBps, 1)
             : null;
         $outAttributionPct = ($snmpOutWindowBps > 0.0 && $outFlowBps !== null)
-            ? min(100.0, round(100.0 * $outFlowBps / $snmpOutWindowBps, 1))
+            ? round(100.0 * $outFlowBps / $snmpOutWindowBps, 1)
             : null;
-        $attrCandidates = array_filter([$inAttributionPct, $outAttributionPct], static fn (?float $v): bool => $v !== null);
-        $flowAttributionPct = $attrCandidates !== [] ? max($attrCandidates) : null;
+        // Overall share = explained traffic / counted traffic over the comparable directions, so one
+        // fully explained direction can never hide that the other direction is missing.
+        $countedBps = ($inAttributionPct !== null ? $snmpInWindowBps : 0.0) + ($outAttributionPct !== null ? $snmpOutWindowBps : 0.0);
+        $explainedBps = ($inAttributionPct !== null ? (float) $inFlowBps : 0.0) + ($outAttributionPct !== null ? (float) $outFlowBps : 0.0);
+        $flowAttributionPct = $countedBps > 0.0 ? round(100.0 * $explainedBps / $countedBps, 1) : null;
 
         // Track lowest optical limit pair matching the lowest sensor reading for B4.
         $lowestLowLimit = null;
@@ -415,6 +420,7 @@ final class LanPortInvestigationService
             'outErrors' => $outErrors,
             'inDiscards' => $inDiscards,
             'outDiscards' => $outDiscards,
+            'discardsAvailable' => $discardsAvailable,
             'duplex' => $duplex,
             'opticalDbm' => $lowestOpticalDbm,
             'opticalLowLimit' => $lowestLowLimit,

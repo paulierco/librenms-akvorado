@@ -1080,6 +1080,40 @@ namespace {
         'Item 2 (Firewall): failed post_mig query marks postMigrationAvailable=false with warning and zero false drops'
     );
 
+    // v0.41.0 B8: dropped/new rows are verified with one query per row (own source, destination, protocol, port).
+    Cache::$store = [];
+    $sankeyCall = 0;
+    $fwVerify = [];
+    $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p) use (&$sankeyCall, &$fwVerify): ?Response {
+        if ($m === 'POST' && str_ends_with($url, '/graph/sankey')) {
+            $sankeyCall++;
+
+            return new Response(200, $sankeyCall === 4
+                ? ['rows' => [['10.65.20.45', '10.10.1.99', 'UDP', '514']], 'xps' => [1_000_000], 'axis' => [1]]
+                : ['rows' => [['10.65.20.45', '10.10.1.10', 'TCP', '3200'], ['10.66.1.5', '10.10.1.11', 'TCP', '443'], ['10.66.1.5', '10.10.1.12', 'TCP', '8443']], 'xps' => [3_000_000, 2_000_000, 1_500_000], 'axis' => [1, 1, 1]]);
+        }
+        if ($m === 'POST' && str_ends_with($url, '/graph/line') && str_contains((string) ($p['filter'] ?? ''), 'DstPort = ')) {
+            $fwVerify[] = (string) $p['filter'];
+            if (str_contains((string) $p['filter'], 'DstPort = 8443')) {
+                return new Response(500, ['error' => 'timeout']);
+            }
+            $v = str_contains((string) $p['filter'], 'DstPort = 443') ? 5_000 : 0;
+
+            return new Response(200, ['t' => [$p['start'], $p['end']], 'rows' => [[]], 'points' => [[$v, $v]], 'axis' => [1], 'average' => [$v]]);
+        }
+        return null;
+    });
+    $fwVer = (new FirewallMigrationService($client, $resolver, $enricher))->generate($viewer, "OT=10.65.0.0/16\nOffice=10.66.0.0/16", '', 4, false, null, null, true);
+    $fwDelta = array_column($fwVer['rows'] ?? [], 'migrationDelta', 'port');
+    $check(
+        ($fwDelta['3200'] ?? '') === 'dropped_after' && ($fwDelta['443'] ?? '') === 'preserved'
+        && ($fwDelta['8443'] ?? '') === 'dropped_after' && ($fwDelta['514'] ?? '') === 'new_after'
+        && ($fwVer['droppedAfterCount'] ?? -1) === 2 && ($fwVer['newAfterCount'] ?? -1) === 1 && ($fwVer['unverifiedCount'] ?? -1) === 1,
+        'v0.41.0 B8 (Firewall): verified drops stay, still-seen flow becomes preserved, failed check is marked not verified, totals match the rows (got '.json_encode([$fwDelta, $fwVer['droppedAfterCount'] ?? null, $fwVer['newAfterCount'] ?? null, $fwVer['unverifiedCount'] ?? null]).')'
+    );
+    $ot = implode('', array_filter($fwVerify, static fn (string $f): bool => str_contains($f, 'DstPort = 3200')));
+    $check(str_contains($ot, '(SrcAddr << 10.65.0.0/16) AND DstAddr = 10.10.1.10 AND Proto = 6 AND DstPort = 3200'), 'v0.41.0 B8 (Firewall): verification uses only the source network of its own row');
+
     Cache::$store = [];
     $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p): ?Response {
         if ($m === 'POST' && str_ends_with($url, '/graph/sankey')) {

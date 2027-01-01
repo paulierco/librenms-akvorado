@@ -1078,8 +1078,10 @@ try {
                 [
                     'ifInDiscards' => 5500,
                     'ifInDiscards_rate' => 55,
+                    'ifInDiscards_delta' => 16500,
                     'ifOutDiscards' => 1200,
                     'ifOutDiscards_rate' => 12,
+                    'ifOutDiscards_delta' => 3600,
                     'ifInBroadcastPkts' => 950000,
                     'ifInBroadcastPkts_rate' => 9500,
                     'ifOutBroadcastPkts' => 10000,

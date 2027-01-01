@@ -125,7 +125,7 @@
                     {{ $report['includedExporters'] }}/{{ $report['totalExporters'] }} authorized exporters queried over {{ $report['observationDays'] }} days ({{ $successfulSlices }}@if($failedSlices > 0)/{{ $requestedSlices }}@endif slices, top {{ (int) ($report['sliceLimit'] ?? 50) }} flows/slice) ·
                     {{ count($rows) }} unique flows · {{ (int) $report['infrequentCount'] }} infrequent ·
                     @if($showMigrationCol)
-                        {{ (int) $report['droppedAfterCount'] }} dropped post-migration · {{ (int) $report['newAfterCount'] }} new post-migration ·
+                        {{ (int) $report['droppedAfterCount'] }} dropped post-migration · {{ (int) $report['newAfterCount'] }} new post-migration @if(!empty($report['unverifiedCount']))({{ (int) $report['unverifiedCount'] }} not verified) @endif·
                     @endif
                     @if(!empty($report['truncated']))
                         <strong>Truncated: {{ (int) $report['truncatedSlices'] }} slice(s) reached the top-{{ (int) ($report['sliceLimit'] ?? 50) }} cap</strong> (lower-volume flows may be omitted).
@@ -177,6 +177,7 @@
                                             <span class="label {{ $md === 'dropped_after' ? 'label-danger' : ($md === 'new_after' ? 'label-warning' : 'label-success') }}">
                                                 {{ $md === 'dropped_after' ? 'Dropped after' : ($md === 'new_after' ? 'New after' : 'Preserved') }}
                                             </span>
+                                            @if(($r['verified'] ?? true) === false) <small class="text-muted">Not verified</small>@endif
                                         </td>
                                     @endif
                                     <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $r['avgBps']) }}</td>

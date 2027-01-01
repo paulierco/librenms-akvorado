@@ -321,6 +321,8 @@ final class SpikeInvestigationService
                 $errRate,
                 $discRate
             );
+        } elseif (($dossier['portHealth']['discardsAvailable'] ?? true) === false) {
+            $parts[] = 'No corresponding increase in SNMP interface errors was observed. Dropped-packet counters are not available for this port.';
         } else {
             $parts[] = 'No corresponding increase in SNMP interface errors or discards was observed.';
         }

@@ -56,13 +56,21 @@
             </div>
             <div class="akv-lan-kpi">
                 <div class="akv-lan-kpi-lbl">Input / Output Discards</div>
+                @if(($lan['discardsAvailable'] ?? true) === false)
+                <div class="akv-lan-kpi-val" style="font-size:18px">Not available</div>
+                <div class="text-muted" style="font-size:11px">LibreNMS has no drop counters for this port</div>
+                @else
                 <div class="akv-lan-kpi-val {{ $totDisc > 0 ? 'crit' : 'ok' }}">{{ number_format($totDisc) }}</div>
                 <div class="text-muted" style="font-size:11px">In: {{ (int) ($lan['inDiscards'] ?? 0) }} · Out: {{ (int) ($lan['outDiscards'] ?? 0) }}</div>
+                @endif
             </div>
             <div class="akv-lan-kpi">
                 <div class="akv-lan-kpi-lbl">Flow Attribution</div>
                 <div class="akv-lan-kpi-val">{{ $lan['flowAttributionPct'] !== null ? number_format((float) $lan['flowAttributionPct'], 0).'%' : '—' }}</div>
-                <div class="text-muted" style="font-size:11px">Akvorado avg: {{ $fmt::bitrate((float) ($lan['flowAvgBps'] ?? 0)) }}</div>
+                <div class="text-muted" style="font-size:11px">In: {{ ($lan['inAttributionPct'] ?? null) !== null ? number_format((float) $lan['inAttributionPct'], 0).'%' : 'not available' }} · Out: {{ ($lan['outAttributionPct'] ?? null) !== null ? number_format((float) $lan['outAttributionPct'], 0).'%' : 'not available' }}</div>
+                @if(max((float) ($lan['inAttributionPct'] ?? 0), (float) ($lan['outAttributionPct'] ?? 0)) >= 150)
+                    <div style="font-size:11px">Much more than 100%: this switch may report traffic twice.</div>
+                @endif
             </div>
         </div>
 

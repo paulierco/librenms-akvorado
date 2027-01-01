@@ -25,8 +25,8 @@
         @endif
     </div>
     <div class="panel-body">
-        <div class="alert {{ $snmp['stormLevel'] === 'crit' ? 'alert-danger' : ($snmp['stormLevel'] === 'warn' ? 'alert-warning' : 'alert-success') }}" style="margin-bottom:10px">
-            <strong>{{ $snmp['stormLevel'] === 'crit' ? 'Possible broadcast storm' : ($snmp['stormLevel'] === 'warn' ? 'Elevated broadcast rate' : 'Broadcast levels normal') }}:</strong>
+        <div class="alert {{ $snmp['stormLevel'] === 'crit' ? 'alert-danger' : ($snmp['stormLevel'] === 'warn' ? 'alert-warning' : ($snmp['stormLevel'] === 'unavailable' ? 'alert-info' : 'alert-success')) }}" style="margin-bottom:10px">
+            <strong>{{ $snmp['stormLevel'] === 'crit' ? 'Possible broadcast storm' : ($snmp['stormLevel'] === 'warn' ? 'Elevated broadcast rate' : ($snmp['stormLevel'] === 'unavailable' ? 'Broadcast check' : 'Broadcast levels normal')) }}:</strong>
             {{ $snmp['summary'] }}
         </div>
         @if(!empty($bum['mayDoubleCount']))

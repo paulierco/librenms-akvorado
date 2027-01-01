@@ -364,6 +364,51 @@ final class FirewallMigrationService
         ];
     }
 
+    /**
+     * Akvorado filter that matches exactly one report row: its own source network, its destination
+     * (or whole subnet when grouped), its protocol, and its port. Null when it cannot be expressed.
+     *
+     * @param array<string,mixed> $row
+     * @param list<array{label:string,cidr:string}> $sourceSpecs
+     * @param callable(string,string):string $addressClause
+     */
+    private static function rowVerificationClause(array $row, array $sourceSpecs, callable $addressClause): ?string
+    {
+        $label = (string) ($row['sourceLabel'] ?? '');
+        $sources = [];
+        foreach ($sourceSpecs as $spec) {
+            if ($spec['label'] === $label) {
+                $sources[] = $addressClause('SrcAddr', $spec['cidr']);
+            }
+        }
+        if ($sources === [] && filter_var($label, FILTER_VALIDATE_IP) !== false) {
+            $sources[] = $addressClause('SrcAddr', $label);
+        }
+        $dst = (string) ($row['destination'] ?? '');
+        if ($sources === [] || filter_var(explode('/', $dst, 2)[0], FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+
+        $proto = (string) ($row['protocol'] ?? '');
+        $number = [
+            'TCP' => '6', 'UDP' => '17', 'SCTP' => '132', 'ICMP' => '1', 'ICMPv6' => '58',
+            'ESP' => '50', 'GRE' => '47', 'OSPF' => '89', 'VRRP' => '112',
+        ][$proto] ?? (ctype_digit($proto) && (int) $proto <= 255 ? $proto : null);
+        if ($number === null) {
+            return null;
+        }
+        $clause = '('.implode(' OR ', $sources).') AND '.$addressClause('DstAddr', $dst).' AND Proto = '.$number;
+        if (in_array($proto, ['TCP', 'UDP', 'SCTP'], true)) {
+            $port = (string) ($row['port'] ?? '');
+            if (! ctype_digit($port) || (int) $port > 65535) {
+                return null;
+            }
+            $clause .= ' AND DstPort = '.(int) $port;
+        }
+
+        return $clause;
+    }
+
     /** Export the readiness report as RFC-4180 CSV with spreadsheet formula-injection protection. */
     public static function toCsv(array $report): string
     {
@@ -422,7 +467,7 @@ final class FirewallMigrationService
             $resolvedName = is_array($dev) && ! empty($dev['name']) ? (string) $dev['name'] : '';
             $migrationStatus = $postComparisonFailed
                 ? 'unavailable'
-                : (string) ($r['migrationDelta'] ?? 'baseline');
+                : (string) ($r['migrationDelta'] ?? 'baseline').(($r['verified'] ?? true) === false ? ' (not verified)' : '');
             $lines[] = implode(',', [
                 $safe((string) $r['sourceLabel']),
                 $safe((string) $r['destination']),
@@ -635,21 +680,14 @@ final class FirewallMigrationService
                 if (count($verifyReqs) >= 16) {
                     break;
                 }
-                $mStatus = (string) ($row['migrationStatus'] ?? '');
+                $mStatus = (string) ($row['migrationDelta'] ?? '');
                 if (! in_array($mStatus, ['dropped_after', 'new_after'], true)) {
                     continue;
                 }
-                $dstIp = (string) ($row['sampleDstIp'] ?? '');
-                $pNum = (string) ($row['port'] ?? '');
-                $pr = strtoupper((string) ($row['protocol'] ?? ''));
-                if (filter_var($dstIp, FILTER_VALIDATE_IP) === false || ! ctype_digit($pNum)) {
+                $rowClause = self::rowVerificationClause($row, $sourceSpecs, $ipOrCidrClause);
+                if ($rowClause === null) {
                     continue;
                 }
-                $prClause = match ($pr) {
-                    'TCP' => ' AND Proto = 6',
-                    'UDP' => ' AND Proto = 17',
-                    default => '',
-                };
                 $rk = 'fw::'.$idx;
                 $verifyMeta[$rk] = ['idx' => $idx, 'status' => $mStatus];
                 $verifyReqs[$rk] = [
@@ -657,7 +695,7 @@ final class FirewallMigrationService
                     'payload' => [
                         'start' => $mStatus === 'dropped_after' ? $postStartIso : $baseStartIso,
                         'end' => $mStatus === 'dropped_after' ? $postEndIso : $baseEndIso,
-                        'filter' => '('.$filter.') AND DstAddr = '.$dstIp.$prClause.' AND DstPort = '.(int) $pNum,
+                        'filter' => '('.$filter.') AND '.$rowClause,
                         'dimensions' => [],
                         'limit' => 1,
                         'limitType' => 'avg',
@@ -686,7 +724,7 @@ final class FirewallMigrationService
                         }
                         $matrix['rows'][$idx]['verified'] = true;
                         if ($seen) {
-                            $matrix['rows'][$idx]['migrationStatus'] = 'retained';
+                            $matrix['rows'][$idx]['migrationDelta'] = 'preserved';
                         }
                     }
                 } catch (\Throwable) {
@@ -696,13 +734,17 @@ final class FirewallMigrationService
                     }
                 }
             }
+            $unverifiedCnt = 0;
             $droppedCnt = 0;
             $newCnt = 0;
             foreach ($matrix['rows'] as $idx => $row) {
-                $ms = (string) ($row['migrationStatus'] ?? '');
+                $ms = (string) ($row['migrationDelta'] ?? '');
                 if (in_array($ms, ['dropped_after', 'new_after'], true) && ! isset($row['verified'])) {
                     $matrix['rows'][$idx]['verified'] = false;
                     $matrix['rows'][$idx]['verification_note'] = 'Not verified';
+                }
+                if (in_array($ms, ['dropped_after', 'new_after'], true) && empty($matrix['rows'][$idx]['verified'])) {
+                    $unverifiedCnt++;
                 }
                 if ($ms === 'dropped_after') {
                     $droppedCnt++;
@@ -712,6 +754,7 @@ final class FirewallMigrationService
             }
             $matrix['droppedAfterCount'] = $droppedCnt;
             $matrix['newAfterCount'] = $newCnt;
+            $matrix['unverifiedCount'] = $unverifiedCnt;
         }
 
         $ips = array_values(array_unique(array_column($matrix['rows'], 'sampleDstIp')));
@@ -743,6 +786,7 @@ final class FirewallMigrationService
             'infrequentCount' => $matrix['infrequentCount'],
             'droppedAfterCount' => $matrix['droppedAfterCount'],
             'newAfterCount' => $matrix['newAfterCount'],
+            'unverifiedCount' => (int) ($matrix['unverifiedCount'] ?? 0),
             'ipDevices' => $ipDevices,
             'hasNautobot' => $hasNautobot,
             'mayDoubleCount' => $mayDoubleCount,

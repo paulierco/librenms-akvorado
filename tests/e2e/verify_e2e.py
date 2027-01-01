@@ -1881,6 +1881,26 @@ def run_c3_all_pages_phase(args: argparse.Namespace) -> dict[str, Any]:
     else:
         passed += 1
 
+    # Real content, not only HTTP 200: seeded drops, broadcast storm, device location, LAG members, and events
+    content_checks = [
+        ("A6 LAN port drops", f"/device/{s2_id}/akvorado?section=lan-port&port={s2_normal_port}&start={fixed_start}&end={fixed_end}", ["20,100", "Queue discards detected", "02:00:5e:00:00:11"], ["Not available LibreNMS has no drop counters"]),
+        ("A6 Spike report drops", f"/device/{s2_id}/akvorado?section=spike-report&port={s2_normal_port}&start={fixed_start}&end={fixed_end}", ["67.00 disc/s"], ["None detected"]),
+        ("A5 broadcast storm", f"/device/{s2_id}/akvorado?section=bum&port={s2_normal_port}&start={fixed_start}&end={fixed_end}", ["Possible broadcast storm"], ["Broadcast levels normal"]),
+        ("A4 device location", "/plugin/akvorado/ip-investigator?target=198.51.100.11&period=60", ["port 1/1/1."], ["Only seen on connections between network devices"]),
+        ("B3 timeline events", f"/device/{s2_id}/akvorado?section=timeline&port={s2_normal_port}", ["E2E C3 Port Utilization"], ["Alert log: Not available"]),
+    ]
+    for label, path, wanted, unwanted in content_checks:
+        st_c, body_c, _ = admin_sess.get(path)
+        vis_c = visible_html_text(body_c)
+        missing = [w for w in wanted if w not in vis_c]
+        present = [u for u in unwanted if u in vis_c]
+        if st_c != 200 or missing or present:
+            msg = f"FAIL {label} content: HTTP {st_c}, missing={missing}, unexpected={present}, snippet={vis_c[:600]}"
+            print(msg, flush=True)
+            failures.append(msg)
+        else:
+            passed += 1
+
     # 2. Every plugin web page + CSV export
     plugin_pages = [
         ("page:exporters", "/plugin/akvorado/exporters"),

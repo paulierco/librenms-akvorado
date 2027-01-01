@@ -37,6 +37,9 @@
                     <i class="fa fa-exclamation-triangle"></i> {{ $w['message'] }}
                 </div>
             @endforeach
+            @if(!empty($qos['ifName']) && ($qos['discardsAvailable'] ?? true) === false)
+                <p class="text-muted" style="font-size:12px">Dropped packets: not available for this port.</p>
+            @endif
 
             @if(count($classes) > 0)
                 @foreach($classes as $c)

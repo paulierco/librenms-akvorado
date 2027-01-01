@@ -176,6 +176,7 @@
                     Baseline completeness: <strong>{{ number_format((float) ($anomalies['baselineCompletenessPct'] ?? 100), 1) }}%</strong> ({{ ucfirst((string) ($anomalies['baselineQuality'] ?? 'high')) }} quality).
                     @if(!empty($anomalies['portCapacityBps']))
                         Port capacity: <strong>{{ $fmt::bitrate((float) $anomalies['portCapacityBps']) }}</strong>.
+                        @if(!empty($anomalies['utilizationNote'])){{ $anomalies['utilizationNote'] }}@endif
                     @endif
                     Red dots mark buckets exceeding Z ≥ {{ number_format($zThreshold, 1) }}, 1.25× P95, and the {{ $minMbps }} Mbps floor.
                 </div>
@@ -320,6 +321,7 @@
                                             @else
                                                 <code>{{ $p['label'] }}</code>
                                             @endif
+                                            @if(($p['verified'] ?? true) === false) <small class="text-muted">Not verified</small>@endif
                                         </td>
                                         @php
                                             $canNamePort = \Illuminate\Support\Facades\Gate::allows('plugin.admin');

@@ -101,7 +101,7 @@
                         $discs = (float) ($spike['portHealth']['inDiscards'] ?? 0) + (float) ($spike['portHealth']['outDiscards'] ?? 0);
                     @endphp
                     <div class="akv-spk-kpi-val {{ ($errs > 0 || $discs > 0) ? 'high' : '' }}" style="font-size:18px;margin-top:6px">
-                        {{ ($errs > 0 || $discs > 0) ? sprintf('%.2f err/s · %.2f disc/s', $errs, $discs) : 'None detected' }}
+                        {{ ($errs > 0 || $discs > 0) ? sprintf('%.2f err/s · %.2f disc/s', $errs, $discs) : (($spike['portHealth']['discardsAvailable'] ?? true) === false ? 'No errors · discards not available' : 'None detected') }}
                     </div>
                     <div class="akv-spk-kpi-sub">LibreNMS SNMP port status: {{ $spike['portHealth']['ifOperStatus'] ?? 'unknown' }}</div>
                 </div>

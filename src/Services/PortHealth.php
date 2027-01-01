@@ -60,12 +60,11 @@ final class PortHealth
                 return is_object($rel) ? $rel : null;
             }
             if (method_exists($port, 'statistics')) {
-                $rel = $port->statistics();
-                if (is_object($rel) && method_exists($rel, 'first')) {
-                    $first = $rel->first();
+                // Eloquent relations forward first() to the query builder through __call(), so
+                // method_exists($relation, 'first') is false for real HasOne/HasMany relations.
+                $first = $port->statistics()->first();
 
-                    return is_object($first) ? $first : null;
-                }
+                return is_object($first) ? $first : null;
             }
 
             return null;

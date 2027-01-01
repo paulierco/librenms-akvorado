@@ -978,6 +978,9 @@ final class IpInvestigatorService
             'pluginLinks' => $pluginLinks,
             'arp' => array_slice($arp, 0, 10),
             'fdb' => array_slice($fdb, 0, 10),
+            'location' => $locatorResult !== null
+                ? ['status' => $locatorResult['status'], 'message' => $locatorResult['message']]
+                : null,
             'arpIps' => $arpIps,
             'macCountOnPort' => $macCountOnPort,
             'portHasLldpNeighbor' => $portHasLldpNeighbor,
