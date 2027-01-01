@@ -1061,6 +1061,160 @@ try {
             break;
         }
 
+        case 'seed-c3': {
+            $s1 = Device::query()->where('hostname', 's1-ingress.example.net')->firstOrFail();
+            $s2 = Device::query()->where('hostname', 's2-double.example.net')->firstOrFail();
+            $s1Uplink = Port::query()->where('device_id', $s1->device_id)->where('ifName', '1/1/4')->firstOrFail();
+            $s2Normal = Port::query()->where('device_id', $s2->device_id)->where('ifName', '1/1/1')->firstOrFail();
+            $s2Uplink = Port::query()->where('device_id', $s2->device_id)->where('ifName', '1/1/5')->firstOrFail();
+            $s2Lag = Port::query()->where('device_id', $s2->device_id)->where('ifName', '0/4')->firstOrFail();
+
+            $db = \Illuminate\Support\Facades\DB::connection();
+            $schema = \Illuminate\Support\Facades\Schema::class;
+
+            // ports_statistics: real discard, broadcast, multicast rates
+            $db->table('ports_statistics')->updateOrInsert(
+                ['port_id' => $s2Normal->port_id],
+                [
+                    'ifInDiscards' => 5500,
+                    'ifInDiscards_rate' => 55,
+                    'ifOutDiscards' => 1200,
+                    'ifOutDiscards_rate' => 12,
+                    'ifInBroadcastPkts' => 950000,
+                    'ifInBroadcastPkts_rate' => 9500,
+                    'ifOutBroadcastPkts' => 10000,
+                    'ifOutBroadcastPkts_rate' => 100,
+                    'ifInMulticastPkts' => 5000,
+                    'ifInMulticastPkts_rate' => 50,
+                    'ifOutMulticastPkts' => 5000,
+                    'ifOutMulticastPkts_rate' => 50,
+                ]
+            );
+            $db->table('ports_statistics')->updateOrInsert(
+                ['port_id' => $s2Lag->port_id],
+                [
+                    'ifInDiscards_rate' => 0,
+                    'ifOutDiscards_rate' => 0,
+                    'ifInBroadcastPkts_rate' => 200,
+                    'ifOutBroadcastPkts_rate' => 100,
+                ]
+            );
+
+            // ports_fdb: detect vlan vs vlan_id column for compatibility across seed checks
+            $fdbCols = $schema::getColumnListing('ports_fdb');
+            $fdbVlanCol = in_array('vlan', $fdbCols, true) ? 'vlan' : 'vlan_id';
+            $nowStr = date('Y-m-d H:i:s');
+            $db->table('ports_fdb')->where('device_id', $s2->device_id)->where('mac_address', '02005e000011')->delete();
+            $db->table('ports_fdb')->insert([
+                [
+                    'port_id' => $s2Normal->port_id,
+                    'mac_address' => '02005e000011',
+                    $fdbVlanCol => 10,
+                    'device_id' => $s2->device_id,
+                    'created_at' => $nowStr,
+                    'updated_at' => $nowStr,
+                ],
+                [
+                    'port_id' => $s2Uplink->port_id,
+                    'mac_address' => '02005e000011',
+                    $fdbVlanCol => 10,
+                    'device_id' => $s2->device_id,
+                    'created_at' => $nowStr,
+                    'updated_at' => $nowStr,
+                ],
+            ]);
+
+            // ipv4_mac
+            $db->table('ipv4_mac')->where('device_id', $s2->device_id)->where('ipv4_address', '198.51.100.11')->delete();
+            $db->table('ipv4_mac')->insert([
+                'port_id' => $s2Normal->port_id,
+                'device_id' => $s2->device_id,
+                'mac_address' => '02005e000011',
+                'ipv4_address' => '198.51.100.11',
+                'context_name' => '',
+            ]);
+
+            // links (LLDP neighbour on S2 uplink -> S1)
+            $db->table('links')->where('local_device_id', $s2->device_id)->where('local_port_id', $s2Uplink->port_id)->delete();
+            $db->table('links')->insert([
+                'local_port_id' => $s2Uplink->port_id,
+                'local_device_id' => $s2->device_id,
+                'remote_port_id' => $s1Uplink->port_id,
+                'active' => 1,
+                'protocol' => 'lldp',
+                'remote_hostname' => $s1->hostname,
+                'remote_device_id' => $s1->device_id,
+                'remote_port' => $s1Uplink->ifName,
+                'remote_platform' => 'Generic Switch',
+                'remote_version' => '1.0',
+            ]);
+
+            // sensors (optical dBm on S2 normal port 1/1/1)
+            $db->table('sensors')->where('device_id', $s2->device_id)->where('sensor_index', 'c3-dbm-1')->delete();
+            $db->table('sensors')->insert([
+                'sensor_deleted' => 0,
+                'sensor_class' => 'dbm',
+                'device_id' => $s2->device_id,
+                'poller_type' => 'snmp',
+                'sensor_oid' => '.1.3.6.1.4.1.9999.1.1',
+                'sensor_index' => 'c3-dbm-1',
+                'sensor_type' => 'e2e-dom',
+                'sensor_descr' => '1/1/1 Rx Power',
+                'sensor_divisor' => 1,
+                'sensor_multiplier' => 1,
+                'sensor_current' => -4.5,
+                'sensor_limit_low' => -18.0,
+                'sensor_limit_low_warn' => -15.0,
+                'sensor_alert' => 1,
+                'sensor_custom' => 'No',
+                'entPhysicalIndex' => (string) $s2Normal->ifIndex,
+                'entPhysicalIndex_measured' => 'ports',
+            ]);
+
+            // alert_rules + alert_log
+            $ruleId = (int) ($db->table('alert_rules')->where('name', 'E2E C3 Port Utilization')->value('id') ?? 0);
+            if ($ruleId === 0) {
+                $ruleId = (int) $db->table('alert_rules')->insertGetId([
+                    'rule' => 'ports.ifOperStatus = "up"',
+                    'severity' => 'warning',
+                    'extra' => '{}',
+                    'disabled' => 0,
+                    'name' => 'E2E C3 Port Utilization',
+                    'query' => '',
+                    'builder' => '{}',
+                ]);
+            }
+            $tenMinAgo = date('Y-m-d H:i:s', time() - 600);
+            $db->table('alert_log')->where('device_id', $s2->device_id)->where('rule_id', $ruleId)->delete();
+            $db->table('alert_log')->insert([
+                'rule_id' => $ruleId,
+                'device_id' => $s2->device_id,
+                'state' => 1,
+                'details' => json_encode(['rule' => [['port_id' => $s2Normal->port_id]]]),
+                'time_logged' => $tenMinAgo,
+            ]);
+
+            // eventlog
+            $db->table('eventlog')->where('device_id', $s2->device_id)->where('reference', 'e2e-c3')->delete();
+            $db->table('eventlog')->insert([
+                'device_id' => $s2->device_id,
+                'datetime' => $tenMinAgo,
+                'message' => 'E2E C3 sample interface event on 1/1/1',
+                'type' => 'interface',
+                'reference' => 'e2e-c3',
+                'username' => 'system',
+                'severity' => 3,
+            ]);
+
+            echo json_encode([
+                'ok' => true,
+                'fdb_vlan_column' => $fdbVlanCol,
+                's2_normal_port_id' => (int) $s2Normal->port_id,
+                's2_lag_port_id' => (int) $s2Lag->port_id,
+            ], JSON_THROW_ON_ERROR)."\n";
+            break;
+        }
+
         default:
             throw new InvalidArgumentException('Unknown action: '.$action);
     }

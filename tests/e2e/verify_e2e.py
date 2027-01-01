@@ -1794,9 +1794,166 @@ def run_verify_move_phase(args: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True}
 
 
+def run_c3_all_pages_phase(args: argparse.Namespace) -> dict[str, Any]:
+    with open(args.manifest, encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    with open(args.seed_json, encoding="utf-8") as fh:
+        seed = json.load(fh)
+
+    s1 = seed["devices"]["S1"]
+    s2 = seed["devices"]["S2"]
+    s2_id = int(s2["device_id"])
+    s2_normal_port = int(s2["ports"]["1/1/1"])
+    s2_lag_port = int(s2["ports"]["0/4"])
+    admin_token = seed["users"]["admin"]["token"]
+    fixed_start = int(manifest["fixed_start_ts"])
+    fixed_end = int(manifest["fixed_end_ts"])
+
+    log_path = verify_librenms_log_active(args.compose_file, args.project)
+    admin_sess = LibreNmsHttpSession(args.librenms_url)
+    admin_sess.login("e2e-admin", args.admin_password)
+
+    sections = [
+        "traffic", "talkers", "flows", "health", "sankey", "diagnostics",
+        "port-visibility", "historical-overlay", "port-comparison",
+        "traffic-heatmap", "anomalies", "spike-report", "lan-port",
+        "capacity", "timeline", "bum", "qos", "lag-analysis",
+    ]
+    targets = [
+        ("switch", ""),
+        ("port", f"&port={s2_normal_port}"),
+        ("lag", f"&port={s2_lag_port}"),
+    ]
+
+    failures: list[str] = []
+    passed = 0
+
+    def check_log(label: str, before_off: int) -> list[str]:
+        chunk = read_librenms_log_since(args.compose_file, args.project, log_path, before_off)
+        bad = []
+        for line in chunk.splitlines():
+            if any(tok in line for tok in (
+                "CRITICAL", "ERROR", "PHP Warning", "PHP Notice", "PHP Deprecated",
+                "Undefined ", "TypeError", "ErrorException", "SQLSTATE",
+                "Akvorado plugin:", "Unknown column", "Call to undefined",
+            )):
+                bad.append(line[:280])
+        if bad:
+            return [f"{label}: log error: {' | '.join(bad[:3])}"]
+        return []
+
+    def check_web(label: str, path: str, expect_ok_status: tuple[int, ...] = (200,)) -> None:
+        nonlocal passed
+        off = read_librenms_log_size(args.compose_file, args.project, log_path)
+        st, body, _ = admin_sess.get(path)
+        errs = []
+        if st not in expect_ok_status:
+            errs.append(f"HTTP {st} (expected {expect_ok_status})")
+        if st >= 500 or "Server Error" in body[:500] and "<title>Server Error" in body:
+            errs.append("HTTP 500 Server Error page")
+        errs.extend(check_log(label, off))
+        if errs:
+            msg = f"FAIL {label} ({path}): " + "; ".join(errs)
+            print(msg, flush=True)
+            failures.append(msg)
+        else:
+            passed += 1
+
+    # 1. All 18 Akvorado tab sections x (switch, normal port, LAG) on S2
+    for sec in sections:
+        for tname, tq in targets:
+            path = f"/device/{s2_id}/akvorado?section={sec}{tq}&start={fixed_start}&end={fixed_end}"
+            check_web(f"tab:{sec}:{tname}", path)
+
+    # 2. Every plugin web page + CSV export
+    plugin_pages = [
+        ("page:exporters", "/plugin/akvorado/exporters"),
+        ("page:top-talkers", "/plugin/akvorado/top-talkers"),
+        ("page:ip-investigator-ip", "/plugin/akvorado/ip-investigator?target=198.51.100.11&period=60"),
+        ("page:ip-investigator-mac", "/plugin/akvorado/ip-investigator?target=02:00:5e:00:00:11&period=60"),
+        ("page:overview", "/plugin/akvorado/overview"),
+        ("page:health", "/plugin/akvorado/health"),
+        ("page:ot-security", "/plugin/akvorado/ot-security"),
+        ("page:path-investigator", "/plugin/akvorado/path-investigator?src=198.51.100.11&dst=198.51.100.12"),
+        ("page:dependencies", "/plugin/akvorado/dependencies?target=198.51.100.11"),
+        ("page:firewall-readiness", "/plugin/akvorado/firewall-readiness"),
+        ("page:firewall-readiness-csv", "/plugin/akvorado/firewall-readiness/csv"),
+        ("page:double-counting", "/plugin/akvorado/double-counting"),
+        ("page:device-csv-conversations", f"/device/{s2_id}/akvorado/csv/conversations?start={fixed_start}&end={fixed_end}"),
+    ]
+    for label, path in plugin_pages:
+        check_web(label, path)
+
+    # 3. Every REST endpoint (legacy + v1)
+    rest_endpoints = [
+        ("rest:metadata-exporters", "/plugin/akvorado/metadata/exporters"),
+        ("rest:api-health", "/plugin/akvorado/api/health"),
+        ("rest:api-spike-report", f"/plugin/akvorado/api/device/{s2_id}/port/{s2_normal_port}/spike-report?start={fixed_start}&end={fixed_end}"),
+        ("rest:v1-exporters", "/api/v1/akvorado/exporters"),
+        ("rest:v1-traffic", f"/api/v1/akvorado/traffic?device_id={s2_id}&start={fixed_start}&end={fixed_end}"),
+        ("rest:v1-top-talkers", f"/api/v1/akvorado/top-talkers?device_id={s2_id}&start={fixed_start}&end={fixed_end}"),
+        ("rest:v1-conversations", f"/api/v1/akvorado/conversations?device_id={s2_id}&start={fixed_start}&end={fixed_end}"),
+        ("rest:v1-ip-investigation", "/api/v1/akvorado/ip-investigation?target=198.51.100.11&period=60"),
+        ("rest:v1-anomalies", f"/api/v1/akvorado/anomalies?device_id={s2_id}&port_id={s2_normal_port}"),
+        ("rest:v1-port-coverage", f"/api/v1/akvorado/port-coverage?device_id={s2_id}"),
+        ("rest:v1-lag-analysis", f"/api/v1/akvorado/lag-analysis?device_id={s2_id}&port_id={s2_lag_port}"),
+        ("rest:v1-capacity-forecast", f"/api/v1/akvorado/capacity-forecast?device_id={s2_id}&port_id={s2_normal_port}"),
+        ("rest:v1-incident", f"/api/v1/akvorado/incident?device_id={s2_id}&port_id={s2_normal_port}&start={fixed_start}&end={fixed_end}"),
+        ("rest:v1-ot-security", "/api/v1/akvorado/ot-security"),
+        ("rest:v1-path", "/api/v1/akvorado/path?src=198.51.100.11&dst=198.51.100.12"),
+    ]
+    for label, path in rest_endpoints:
+        off = read_librenms_log_size(args.compose_file, args.project, log_path)
+        st, body, raw = http_json(args.librenms_url + path, headers={"Authorization": f"Bearer {admin_token}"})
+        errs = []
+        if st != 200:
+            errs.append(f"HTTP {st}: {raw[:220]}")
+        errs.extend(check_log(label, off))
+        if errs:
+            msg = f"FAIL {label} ({path}): " + "; ".join(errs)
+            print(msg, flush=True)
+            failures.append(msg)
+        else:
+            passed += 1
+
+    # 4. Every MCP tool
+    mcp_calls = [
+        ("mcp:find_devices_and_ports", "find_devices_and_ports", {"limit": 25}),
+        ("mcp:get_traffic", "get_traffic", {"device_id": s2_id, "start": fixed_start, "end": fixed_end}),
+        ("mcp:get_top_talkers", "get_top_talkers", {"device_id": s2_id, "start": fixed_start, "end": fixed_end}),
+        ("mcp:get_conversations", "get_conversations", {"device_id": s2_id, "start": fixed_start, "end": fixed_end}),
+        ("mcp:get_exporter_health", "get_exporter_health", {}),
+        ("mcp:get_traffic_anomalies", "get_traffic_anomalies", {"device_id": s2_id, "port_id": s2_normal_port}),
+        ("mcp:investigate_ip", "investigate_ip", {"target": "198.51.100.11", "period": 60}),
+        ("mcp:analyze_traffic_spike", "analyze_traffic_spike", {"device_id": s2_id, "port_id": s2_normal_port, "start": fixed_start, "end": fixed_end}),
+    ]
+    for label, tname, targs in mcp_calls:
+        off = read_librenms_log_size(args.compose_file, args.project, log_path)
+        st, body, raw = mcp_call(args.librenms_url, admin_token, "tools/call", {"name": tname, "arguments": targs})
+        errs = []
+        if st != 200:
+            errs.append(f"HTTP {st}: {raw[:220]}")
+        elif isinstance(body, dict) and (body.get("error") or body.get("result", {}).get("isError")):
+            errs.append(f"MCP error: {json.dumps(body)[:240]}")
+        errs.extend(check_log(label, off))
+        if errs:
+            msg = f"FAIL {label}: " + "; ".join(errs)
+            print(msg, flush=True)
+            failures.append(msg)
+        else:
+            passed += 1
+
+    print(f"=== C3 ALL-PAGES SUMMARY: {passed} passed, {len(failures)} failed ===", flush=True)
+    for f in failures:
+        print("  " + f, flush=True)
+    if failures:
+        raise CheckFailure(f"C3 all-pages found {len(failures)} failure(s) (see list above)")
+    return {"ok": True, "passed": passed, "failed": 0}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run real HTTP E2E assertions against LibreNMS + Akvorado")
-    parser.add_argument("--phase", choices=["main", "auto-fleet", "akvorado-stopped", "verify-move"], required=True)
+    parser.add_argument("--phase", choices=["main", "c3-all-pages", "auto-fleet", "akvorado-stopped", "verify-move"], required=True)
     parser.add_argument("--librenms-url", required=True)
     parser.add_argument("--akvorado-url", required=True)
     parser.add_argument("--manifest", required=True)
@@ -1812,6 +1969,8 @@ def main() -> int:
     try:
         if args.phase == "main":
             out = run_main_phase(args)
+        elif args.phase == "c3-all-pages":
+            out = run_c3_all_pages_phase(args)
         elif args.phase == "auto-fleet":
             out = run_auto_fleet_phase(args)
         elif args.phase == "verify-move":

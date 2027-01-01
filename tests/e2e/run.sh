@@ -337,6 +337,26 @@ if ! python3 "${SCRIPT_DIR}/verify_e2e.py" \
   exit 1
 fi
 
+# 7a. C3: seed realistic rows in ports_statistics, ports_fdb, ipv4_mac, links, sensors,
+#     alert_log, eventlog, and visit EVERY Akvorado tab section, plugin page, REST endpoint,
+#     and MCP tool on both version pairs.
+echo "=== Running C3 all-pages, REST, and MCP check ==="
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php seed-c3
+dc exec -T --user librenms librenms php /src/e2e/seed_librenms.php enable-mcp
+if ! python3 "${SCRIPT_DIR}/verify_e2e.py" \
+  --phase c3-all-pages \
+  --librenms-url "$LIBRENMS_URL" \
+  --akvorado-url "$AKVORADO_URL" \
+  --manifest "$MANIFEST_JSON" \
+  --seed-json "$SEED_JSON" \
+  --admin-password "$ADMIN_PASSWORD" \
+  --restricted-password "$RESTRICTED_PASSWORD" \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME"; then
+  TEST_FAILED=1
+  exit 1
+fi
+
 # 7b. v0.40.0 120-exporter (> 2 groups of 50) real-system automatic double-counting E2E phase
 echo "=== Running v0.40.0 120-exporter automatic double-counting E2E phase ==="
 python3 "${SCRIPT_DIR}/sflow_sender.py" \
