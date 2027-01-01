@@ -318,31 +318,46 @@ final class IncidentTimelineService
             $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
             $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
 
-            $requests = [
-                'in' => [
-                    'endpoint' => 'graph/line',
-                    'payload' => [
-                        'start' => $startIso,
-                        'end' => $endIso,
-                        'filter' => FlowQuery::filter($exporterIp, $inScope, 'in', [], $recordMode),
-                        'dimensions' => [],
-                        'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
-                    ],
-                ],
-            ];
-            if ($ifName === null || $portScope['outAvailable']) {
-                $requests['out'] = [
-                    'endpoint' => 'graph/line',
-                    'payload' => [
-                        'start' => $startIso,
-                        'end' => $endIso,
-                        'filter' => FlowQuery::filter($exporterIp, $outScope, 'out', [], $recordMode),
-                        'dimensions' => [],
-                        'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+            if ($ifName === null) {
+                $requests = [
+                    'in' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso,
+                            'end' => $endIso,
+                            'filter' => FlowQuery::filter($exporterIp, null, 'both', [], $recordMode),
+                            'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                        ],
                     ],
                 ];
             } else {
-                $onlyIncomingUsed = true;
+                $requests = [
+                    'in' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso,
+                            'end' => $endIso,
+                            'filter' => FlowQuery::filter($exporterIp, $inScope, 'in', [], $recordMode),
+                            'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                        ],
+                    ],
+                ];
+                if ($portScope['outAvailable']) {
+                    $requests['out'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso,
+                            'end' => $endIso,
+                            'filter' => FlowQuery::filter($exporterIp, $outScope, 'out', [], $recordMode),
+                            'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                        ],
+                    ];
+                } else {
+                    $onlyIncomingUsed = true;
+                }
             }
             try {
                 $res = $this->client->postPool($requests);
@@ -352,10 +367,10 @@ final class IncidentTimelineService
                 $outPts = (! empty($res['out']['ok']) && is_array($res['out']['data'] ?? null))
                     ? AnomalyDetectionService::extractLinePoints($res['out']['data'], $endTs, $startTs)
                     : [];
-                if (! isset($res['out']) || empty($res['out']['ok'])) {
+                if ($ifName !== null && (! isset($res['out']) || empty($res['out']['ok']))) {
                     $onlyIncomingUsed = true;
                 }
-                $flowPoints = self::maxDirectionalPoints($inPts, $outPts);
+                $flowPoints = IncidentTimelineService::maxDirectionalPoints($inPts, $outPts);
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: timeline flow query failed', ['exception_type' => get_class($e)]);
             }

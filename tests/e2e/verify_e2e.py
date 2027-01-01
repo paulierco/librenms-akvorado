@@ -1893,7 +1893,7 @@ def run_c3_all_pages_phase(args: argparse.Namespace) -> dict[str, Any]:
         ("page:path-investigator", "/plugin/akvorado/path-investigator?src=198.51.100.11&dst=198.51.100.12"),
         ("page:dependencies", "/plugin/akvorado/dependencies?target=198.51.100.11"),
         ("page:firewall-readiness", "/plugin/akvorado/firewall-readiness"),
-        ("page:firewall-readiness-csv", "/plugin/akvorado/firewall-readiness/csv"),
+        ("page:firewall-readiness-csv", "/plugin/akvorado/firewall-readiness/csv?sources=198.51.100.0/24"),
         ("page:double-counting", "/plugin/akvorado/double-counting"),
         ("page:plugin-check", "/plugin/akvorado/plugin-check"),
         ("page:device-csv-conversations", f"/device/{s2_id}/akvorado/csv/conversations?start={fixed_start}&end={fixed_end}"),
