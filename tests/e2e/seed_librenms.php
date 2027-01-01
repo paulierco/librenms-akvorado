@@ -615,6 +615,13 @@ try {
             \Illuminate\Support\Facades\DB::table('devices_attribs')
                 ->whereIn('attrib_type', ['akvorado_auto_dcc', 'akvorado_auto_dcc_run'])
                 ->delete();
+            \Illuminate\Support\Facades\DB::table('devices_attribs')
+                ->where('device_id', 0)
+                ->where(static function ($q): void {
+                    $q->where('attrib_type', 'akvorado_fleet_snap_meta')
+                        ->orWhere('attrib_type', 'like', 'akvorado_fleet_snap_c%');
+                })
+                ->delete();
             Cache::flush();
             echo json_encode(['ok' => true, 'reset' => true], JSON_THROW_ON_ERROR)."\n";
             break;
@@ -723,6 +730,13 @@ try {
         }
 
         case 'flush-cache': {
+            \Illuminate\Support\Facades\DB::table('devices_attribs')
+                ->where('device_id', 0)
+                ->where(static function ($q): void {
+                    $q->where('attrib_type', 'akvorado_fleet_snap_meta')
+                        ->orWhere('attrib_type', 'like', 'akvorado_fleet_snap_c%');
+                })
+                ->delete();
             Cache::flush();
             Artisan::call('cache:clear');
             echo json_encode(['ok' => true, 'store' => config('cache.default')], JSON_THROW_ON_ERROR)."\n";

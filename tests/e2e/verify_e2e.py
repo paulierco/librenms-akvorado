@@ -1720,16 +1720,21 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
     vis_inv = visible_html_text(body_inv)
     if st_inv != 200 or "Checked " not in vis_inv or "50 authorized devices per page" not in vis_inv:
         raise CheckFailure(f"v0.42.0 Exporters list missing Checked/50-per-page on 120+ switches (HTTP {st_inv})")
-    st_gl, body_gl, _ = admin_sess.get("/plugin/akvorado/global?period=60")
+    st_gl, body_gl, _ = admin_sess.get("/plugin/akvorado/top-talkers?period=60")
     vis_gl = visible_html_text(body_gl)
     if st_gl != 200 or "Showing the top 50 observed exporters" in vis_gl:
         raise CheckFailure(f"v0.42.0 Global Top Talkers failed or still capped at 50 (HTTP {st_gl})")
-    st_meta, body_meta, _ = admin_sess.get("/plugin/akvorado/metadata/exporters")
-    if st_meta == 200:
-        meta_json = json.loads(body_meta)
-        for mk in ("total", "last_page", "has_more"):
-            if mk not in meta_json:
-                raise CheckFailure(f"v0.42.0 metadata feed missing {mk}")
+    with open(args.seed_json, encoding="utf-8") as fh:
+        admin_token_fleet = json.load(fh)["users"]["admin"]["token"]
+    st_meta, meta_json, raw_meta = http_json(
+        f"{args.librenms_url}/plugin/akvorado/metadata/exporters",
+        headers={"Authorization": f"Bearer {admin_token_fleet}"},
+    )
+    if st_meta != 200 or not isinstance(meta_json, dict):
+        raise CheckFailure(f"v0.42.0 metadata feed failed (HTTP {st_meta}): {raw_meta[:250]}")
+    for mk in ("total", "last_page", "has_more"):
+        if mk not in meta_json:
+            raise CheckFailure(f"v0.42.0 metadata feed missing {mk}")
     print(f"PASS v0.42.0 120+ switch real-system check: {fleet_out.strip()}", flush=True)
 
     # 8. Akvorado stopped during a run -> ZERO mode changes!
