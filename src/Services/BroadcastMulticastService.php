@@ -256,7 +256,7 @@ final class BroadcastMulticastService
                         'endpoint' => 'graph/sankey',
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
-                            'filter' => '('.$baseFilter.') AND (DstAddr = 224.0.0.0/4 OR DstAddr = ff00::/8)',
+                            'filter' => '('.$baseFilter.') AND (DstAddr << 224.0.0.0/4 OR DstAddr << ff00::/8)',
                             'dimensions' => ['SrcAddr', 'DstAddr'],
                             'limit' => $mcastLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],

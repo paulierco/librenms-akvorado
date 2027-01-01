@@ -230,6 +230,10 @@ namespace {
     $otSrc = (string) file_get_contents(__DIR__.'/../src/Services/OtSecurityService.php');
     $check(! str_contains($qosSrc, 'DstPort IN (') && str_contains($qosSrc, '(DstPort = 5060 OR DstPort = 5061)'), 'A8: QosAnalysisService uses (DstPort = 5060 OR DstPort = 5061)');
     $check(! str_contains($otSrc, 'DstPort IN (') && str_contains($otSrc, "'DstPort = '"), 'A8: OtSecurityService uses OR equality list instead of DstPort IN');
+    $bumSrc = (string) file_get_contents(__DIR__.'/../src/Services/BroadcastMulticastService.php');
+    $fwSrc = (string) file_get_contents(__DIR__.'/../src/Services/FirewallMigrationService.php');
+    $check(str_contains($bumSrc, 'DstAddr << 224.0.0.0/4') && str_contains($bumSrc, 'DstAddr << ff00::/8'), 'A8: BroadcastMulticastService uses << for CIDR subnets (Akvorado 2.0.0 compatible)');
+    $check(str_contains($fwSrc, "str_contains(\$addr, '/') ? ' << ' : ' = '"), 'A8: FirewallMigrationService uses << for CIDR subnets (Akvorado 2.0.0 compatible)');
 
     // --- B1: Directional max utilization (450 Mbps in + 450 Mbps out on 1G = 45%, not 90%) ---
     $merged = IncidentTimelineService::maxDirectionalPoints(

@@ -490,10 +490,11 @@ final class FirewallMigrationService
         $selectedEntries = array_slice(array_values($exporterEntries), 0, 50);
         $mayDoubleCount = RecordMode::modesByExporterIp($selectedEntries) !== [];
         $scopeFilter = FlowQuery::multiExporterFilter($selectedExporters, []);
-        $srcClauses = array_map(static fn (array $s): string => 'SrcAddr = '.$s['cidr'], $sourceSpecs);
+        $ipOrCidrClause = static fn (string $field, string $addr): string => $field.(str_contains($addr, '/') ? ' << ' : ' = ').$addr;
+        $srcClauses = array_map(static fn (array $s): string => $ipOrCidrClause('SrcAddr', $s['cidr']), $sourceSpecs);
         $filter = '('.$scopeFilter.') AND ('.implode(' OR ', $srcClauses).')';
         if ($destSpecs !== []) {
-            $dstClauses = array_map(static fn (array $d): string => 'DstAddr = '.$d['cidr'], $destSpecs);
+            $dstClauses = array_map(static fn (array $d): string => $ipOrCidrClause('DstAddr', $d['cidr']), $destSpecs);
             $filter .= ' AND ('.implode(' OR ', $dstClauses).')';
         }
 
