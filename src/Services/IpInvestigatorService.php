@@ -500,6 +500,7 @@ final class IpInvestigatorService
             return $this->emptyResult($target, $context, $totalMapped, count($selected), 'Could not reach Akvorado for this investigation.', false);
         }
 
+        $expProbeFailed = ($expProbeRaw === null);
         $rawExporters = $expProbeRaw !== null ? FlowFormatter::rankings($expProbeRaw, $metric, $expLimit, 'ExporterAddress', $expProbeEnd, $expProbeStart) : [];
         $observingExporters = [];
         foreach ($rawExporters as $row) {
@@ -571,6 +572,22 @@ final class IpInvestigatorService
                             $chosen = $oe;
                             $chosenReason = 'the device is connected here';
                             break;
+                        }
+                    }
+                    // When the switch-list probe failed, still prefer the authorized connected
+                    // switch instead of falling back to summing every switch.
+                    if ($chosen === null && $expProbeFailed) {
+                        foreach ($selected as $se) {
+                            if ((int) $se['device_id'] === $locDevId) {
+                                $chosen = [
+                                    'ip' => $se['ip'],
+                                    'device_id' => (int) $se['device_id'],
+                                    'hostname' => $se['hostname'],
+                                    'record_mode' => $modesByIp[$se['ip']] ?? RecordMode::ALL,
+                                ];
+                                $chosenReason = 'the device is connected here; switch list query failed';
+                                break;
+                            }
                         }
                     }
                 }
@@ -706,6 +723,8 @@ final class IpInvestigatorService
         $multiSwitchNote = null;
         if ($measurementMode === 'cidr_sum') {
             $multiSwitchNote = 'The same traffic can appear on several switches. Totals for a subnet sum all switches and may count traffic more than once.';
+        } elseif ($expProbeFailed && $measurementMode === 'all_switches') {
+            $multiSwitchNote = 'Could not determine which switch sees this device (switch list query failed). Showing all switches together, so the same traffic can be counted several times.';
         } elseif ($measurementMode === 'all_switches' && count($observingExporters) > 1) {
             $multiSwitchNote = 'The same traffic can appear on several switches. Showing all switches together can count the same traffic several times.';
         } elseif (count($observingExporters) > 1) {
@@ -813,10 +832,21 @@ final class IpInvestigatorService
             ? self::estimatedBytes($outAvg + $inAvg, $minutes)
             : null;
 
+        $partialNotice = ExporterBatchQuery::noticeFor($raw);
+        if ($expProbeFailed) {
+            $probeNote = $measurementMode === 'single_switch'
+                ? 'Could not list all switches seeing this device; measuring only at '.$measuredAt['hostname'].'.'
+                : 'Could not list which switches see this device; totals may count the same traffic several times.';
+            $partialNotice = $partialNotice !== null && $partialNotice !== ''
+                ? $probeNote.' '.$partialNotice
+                : $probeNote;
+        }
+
         return [
             'ok' => true,
             'empty' => false,
-            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
+            'exporterProbeFailed' => $expProbeFailed,
+            'partialNotice' => $partialNotice,
             'message' => '',
             'target' => $target,
             'queryTarget' => $queryTarget,
@@ -928,9 +958,10 @@ final class IpInvestigatorService
         }
 
         // FDB switch-port sightings (`ports_fdb`) via shared EndpointLocator (A3 + A4).
+        // Run for every IP target (including IPv6 where ipv4_mac has no rows); keep MAC requirement for MAC targets.
         $locatorResult = null;
         $macList = array_map('strval', array_keys($macHexes));
-        if ($macList !== [] && class_exists(\Illuminate\Support\Facades\DB::class)) {
+        if (($target['type'] === 'ip' || $macList !== []) && class_exists(\Illuminate\Support\Facades\DB::class)) {
             $locator = new EndpointLocator();
             $locTarget = $target['type'] === 'ip' ? $target['value'] : EndpointLocator::formatMac($macList[0]);
             $locatorResult = $locator->locate($locTarget, $viewer);
@@ -1059,11 +1090,45 @@ final class IpInvestigatorService
             });
             $macCountOnPort = $cntRes['ok'] ? $cntRes['data'] : null;
             $lnkRes = OptionalDbLookup::run('ip_investigator.links_exists', static function () use ($primaryPortId): bool {
+                if (class_exists(\Illuminate\Support\Facades\DB::class)) {
+                    $links = \Illuminate\Support\Facades\DB::table('links')
+                        ->leftJoin('devices as rd', 'links.remote_device_id', '=', 'rd.device_id')
+                        ->where('links.local_port_id', $primaryPortId)
+                        ->where('links.active', 1)
+                        ->get(['links.remote_platform', 'rd.type as remote_type']);
+                    foreach ($links as $lnk) {
+                        if (EndpointLocator::isInfraNeighbor(
+                            strtolower(trim((string) ($lnk->remote_type ?? ''))),
+                            strtolower(trim((string) ($lnk->remote_platform ?? '')))
+                        )) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
                 if (! class_exists(\App\Models\Link::class)) {
                     return false;
                 }
+                $links = \App\Models\Link::query()
+                    ->where('local_port_id', $primaryPortId)
+                    ->where('active', 1)
+                    ->get(['remote_platform', 'remote_device_id']);
+                foreach ($links as $lnk) {
+                    $remoteType = '';
+                    $remoteId = (int) ($lnk->remote_device_id ?? 0);
+                    if ($remoteId > 0 && class_exists(Device::class)) {
+                        $rDev = Device::query()->select(['device_id', 'type'])->find($remoteId);
+                        if ($rDev !== null) {
+                            $remoteType = strtolower(trim((string) ($rDev->type ?? '')));
+                        }
+                    }
+                    if (EndpointLocator::isInfraNeighbor($remoteType, strtolower(trim((string) ($lnk->remote_platform ?? ''))))) {
+                        return true;
+                    }
+                }
 
-                return \App\Models\Link::query()->where('local_port_id', $primaryPortId)->exists();
+                return false;
             });
             $portHasLldpNeighbor = $lnkRes['ok'] ? (bool) $lnkRes['data'] : false;
         }
@@ -1161,6 +1226,7 @@ final class IpInvestigatorService
         return [
             'ok' => $ok,
             'empty' => $ok,
+            'exporterProbeFailed' => false,
             'message' => $message,
             'target' => $target,
             'queryTarget' => $target,

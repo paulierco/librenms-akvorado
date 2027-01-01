@@ -269,6 +269,8 @@ final class AutoDoubleCountingService
         $appliedSafetyChanges = [];
         $changes = [];
         $dryRunFindings = [];
+        /** @var array<int,array{device_id:int,hostname:string,outcome:string,current_mode:string,recommended_mode:?string,reason:string}> $dryRunDetails */
+        $dryRunDetails = [];
         $safetyReverts = 0;
         $newAutoModes = $autoModes;
         $stoppedEarly = $scanResult['stoppedEarly'];
@@ -529,6 +531,17 @@ final class AutoDoubleCountingService
                 // single failing switch from an Akvorado-wide outage.
                 $totalAkvoradoQueries++;
                 if (! $this->probeAkvoradoHealth($nowTs)) {
+                    if ($dryRun) {
+                        $failDetail = trim((string) ($dc['reason'] ?? ($dc['message'] ?? 'Akvorado query failed.')));
+                        $dryRunDetails[$did] = [
+                            'device_id' => $did,
+                            'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                            'outcome' => 'check_failed',
+                            'current_mode' => $currentAuto,
+                            'recommended_mode' => null,
+                            'reason' => ($failDetail !== '' ? rtrim($failDetail, '.').'. ' : 'Akvorado query failed. ').'Health probe also failed; stopped early.',
+                        ];
+                    }
                     $stoppedEarly = true;
                     $abortedByError = true;
                     $stopReason = 'Akvorado did not answer the health probe after a failed detailed check; stopped cleanly without applying new modes.';
@@ -551,6 +564,16 @@ final class AutoDoubleCountingService
                     $failDetail !== '' ? rtrim($failDetail, '.').'.' : 'Akvorado query failed.',
                     gmdate('Y-m-d H:i', $nextRetry).' UTC'
                 );
+                if ($dryRun) {
+                    $dryRunDetails[$did] = [
+                        'device_id' => $did,
+                        'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                        'outcome' => 'check_failed',
+                        'current_mode' => $currentAuto,
+                        'recommended_mode' => null,
+                        'reason' => $failDetail !== '' ? rtrim($failDetail, '.').'.' : 'Akvorado query failed.',
+                    ];
+                }
                 $savedRecords[$did] = $rec;
                 $dirtyRecords[$did] = $rec;
 
@@ -595,6 +618,7 @@ final class AutoDoubleCountingService
 
             if ($recommended !== null) {
                 $preChangeSnapshots[$did] ??= $savedRecords[$did] ?? $this->emptyRecord();
+                $findingsBefore = count($dryRunFindings);
                 $this->applyConfirmedOrPending(
                     $did,
                     $dev,
@@ -612,6 +636,16 @@ final class AutoDoubleCountingService
                     $devVer,
                     $dryRun
                 );
+                if ($dryRun) {
+                    $dryRunDetails[$did] = [
+                        'device_id' => $did,
+                        'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                        'outcome' => count($dryRunFindings) > $findingsBefore ? 'would_change' : 'no_change',
+                        'current_mode' => $currentAuto,
+                        'recommended_mode' => $recommended,
+                        'reason' => (string) ($rec['reason'] !== '' ? $rec['reason'] : ($dcReason !== '' ? $dcReason : 'Already on the recommended mode.')),
+                    ];
+                }
             } elseif ($isClean) {
                 if ($currentAuto === RecordMode::ALL) {
                     $rec['auto_mode'] = RecordMode::ALL;
@@ -624,8 +658,19 @@ final class AutoDoubleCountingService
                     $rec['measured_os'] = $devOs;
                     $rec['measured_hardware'] = $devHw;
                     $rec['measured_version'] = $devVer;
+                    if ($dryRun) {
+                        $dryRunDetails[$did] = [
+                            'device_id' => $did,
+                            'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                            'outcome' => 'no_change',
+                            'current_mode' => $currentAuto,
+                            'recommended_mode' => RecordMode::ALL,
+                            'reason' => (string) $rec['reason'],
+                        ];
+                    }
                 } else {
                     $preChangeSnapshots[$did] ??= $savedRecords[$did] ?? $this->emptyRecord();
+                    $findingsBefore = count($dryRunFindings);
                     $this->applyConfirmedOrPending(
                         $did,
                         $dev,
@@ -643,11 +688,31 @@ final class AutoDoubleCountingService
                         $devVer,
                         $dryRun
                     );
+                    if ($dryRun) {
+                        $dryRunDetails[$did] = [
+                            'device_id' => $did,
+                            'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                            'outcome' => count($dryRunFindings) > $findingsBefore ? 'would_change' : 'no_change',
+                            'current_mode' => $currentAuto,
+                            'recommended_mode' => RecordMode::ALL,
+                            'reason' => (string) $rec['reason'],
+                        ];
+                    }
                 }
             } elseif ($isTooQuiet) {
                 $rec['status'] = self::STATUS_UNCLEAR;
                 $rec['reason'] = $dcReason !== '' ? $dcReason : 'Switch is too quiet to measure directly (< 3 qualifying ports over 24h).';
                 $quietCandidates[$did] = $dev;
+                if ($dryRun) {
+                    $dryRunDetails[$did] = [
+                        'device_id' => $did,
+                        'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                        'outcome' => 'no_change',
+                        'current_mode' => $currentAuto,
+                        'recommended_mode' => null,
+                        'reason' => (string) $rec['reason'],
+                    ];
+                }
             } else {
                 // Unclear result changes NOTHING.
                 $rec['status'] = self::STATUS_UNCLEAR;
@@ -655,6 +720,16 @@ final class AutoDoubleCountingService
                 $rec['pending_mode'] = null;
                 $rec['pending_at'] = null;
                 $rec['pending_reason'] = null;
+                if ($dryRun) {
+                    $dryRunDetails[$did] = [
+                        'device_id' => $did,
+                        'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                        'outcome' => 'no_change',
+                        'current_mode' => $currentAuto,
+                        'recommended_mode' => null,
+                        'reason' => (string) $rec['reason'],
+                    ];
+                }
             }
 
             $savedRecords[$did] = $rec;
@@ -713,8 +788,19 @@ final class AutoDoubleCountingService
                     $rec['pending_mode'] = null;
                     $rec['pending_at'] = null;
                     $rec['pending_reason'] = null;
+                    if ($dryRun) {
+                        $dryRunDetails[$did] = [
+                            'device_id' => $did,
+                            'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                            'outcome' => 'no_change',
+                            'current_mode' => $currentAuto,
+                            'recommended_mode' => $modelMode,
+                            'reason' => $modelReason,
+                        ];
+                    }
                 } else {
                     $preChangeSnapshots[$did] ??= $savedRecords[$did] ?? $this->emptyRecord();
+                    $findingsBefore = count($dryRunFindings);
                     $this->applyConfirmedOrPending(
                         $did,
                         $dev,
@@ -732,6 +818,16 @@ final class AutoDoubleCountingService
                         self::normAttr($dev->version ?? null),
                         $dryRun
                     );
+                    if ($dryRun) {
+                        $dryRunDetails[$did] = [
+                            'device_id' => $did,
+                            'hostname' => (string) ($dev->hostname ?? 'Device #'.$did),
+                            'outcome' => count($dryRunFindings) > $findingsBefore ? 'would_change' : 'no_change',
+                            'current_mode' => $currentAuto,
+                            'recommended_mode' => $modelMode,
+                            'reason' => (string) $rec['reason'],
+                        ];
+                    }
                 }
 
                 $savedRecords[$did] = $rec;
@@ -825,6 +921,7 @@ final class AutoDoubleCountingService
             'safetyReverts' => $safetyReverts,
             'changes' => $allChanges,
             'dryRunFindings' => $dryRunFindings,
+            'dryRunDetails' => array_values($dryRunDetails),
             'akvoradoQueries' => $totalAkvoradoQueries,
             'rrdReads' => $totalRrdReads,
             'dbQueries' => $this->store->dbQueryCount,

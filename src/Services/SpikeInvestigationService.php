@@ -317,7 +317,7 @@ final class SpikeInvestigationService
         } elseif ($deltaPct !== null && $deltaPct < -20.0) {
             $parts[] = sprintf(
                 'No spike in this period: traffic decreased by %.1f%% compared to the previous period (%s vs %s).',
-                $deltaPct,
+                abs($deltaPct),
                 FlowFormatter::bitrate($curAvg),
                 FlowFormatter::bitrate($prevAvg)
             );

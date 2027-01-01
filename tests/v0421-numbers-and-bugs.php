@@ -408,7 +408,7 @@ namespace Illuminate\Support\Facades {
             }
             return true;
         }
-        public function pluck(string $val, string $key): FakeCollection
+        public function pluck(string $val, ?string $key = null): FakeCollection
         {
             $out = [];
             if ($this->table === 'ports' && str_contains($val, 'total_bps')) {
@@ -429,7 +429,11 @@ namespace Illuminate\Support\Facades {
                 }
             } else {
                 foreach ($this->rows as $r) {
-                    $out[$r->{$key}] = $r->{$val} ?? null;
+                    if ($key !== null) {
+                        $out[$r->{$key}] = $r->{$val} ?? null;
+                    } else {
+                        $out[] = $r->{$val} ?? null;
+                    }
                 }
             }
             return new FakeCollection($out);
@@ -564,9 +568,11 @@ namespace {
     use Illuminate\Support\Facades\DB;
     use Illuminate\Support\Facades\Gate;
     use Illuminate\Support\Facades\Http;
+    use Illuminate\Support\Facades\Schema;
     use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
     use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
     use LibreNMS\Plugins\AkvoradoFlow\Services\AutoDetectionStore;
+    use LibreNMS\Plugins\AkvoradoFlow\Services\DependencyMapService;
     use LibreNMS\Plugins\AkvoradoFlow\Services\DeviceMaintenance;
     use LibreNMS\Plugins\AkvoradoFlow\Services\DoubleCountingOverviewService;
     use LibreNMS\Plugins\AkvoradoFlow\Services\EndpointLocator;
@@ -1018,6 +1024,344 @@ namespace {
     $check('A5 double-counting Blade has exactly one no-flow section',
         substr_count($dcBlade, 'data-akv-dc-no-flow-section') === 1,
         'count='.substr_count($dcBlade, 'data-akv-dc-no-flow-section')
+    );
+
+    // =========================================================================
+    // Follow-up review fixes (PR #35): behavioral tests
+    // =========================================================================
+    $spikeDecText = SpikeInvestigationService::buildExplanation([
+        'currentAvgBps' => 66_700_000.0,
+        'previousAvgBps' => 100_000_000.0,
+        'contributors' => [],
+        'portHealth' => [],
+    ]);
+    $check('Spike report decrease text has no double negative',
+        str_contains($spikeDecText, 'decreased by 33.3%') && ! str_contains($spikeDecText, 'decreased by -'),
+        $spikeDecText
+    );
+
+    // Helper for DependencyMapService / IpInvestigatorService behavioral checks
+    $makeDepAndIpFixtures = static function () use ($makeDevice): array {
+        $s1 = $makeDevice(1, 'sw-access-01.example.net', '192.0.2.1', 'aos7');
+        $s2 = $makeDevice(2, 'sw-dist-01.example.net', '192.0.2.2', 'aos7');
+        $s3 = $makeDevice(3, 'sw-core-01.example.net', '192.0.2.3', 'aos7');
+        DB::$tables['devices'] = [$s1, $s2, $s3];
+        DB::$tables['ports'] = [
+            (object) ['port_id' => 11, 'device_id' => 1, 'ifName' => '1/1/10', 'ifDescr' => 'Host port', 'ifAlias' => '', 'ifType' => 'ethernetCsmacd', 'deleted' => 0],
+            (object) ['port_id' => 31, 'device_id' => 3, 'ifName' => 'Vlan10', 'ifDescr' => 'SVI Vlan10', 'ifAlias' => '', 'ifType' => 'l3ipvlan', 'deleted' => 0],
+        ];
+        DB::$tables['ipv4_mac'] = [
+            (object) ['device_id' => 3, 'port_id' => 31, 'ipv4_address' => '198.51.100.50', 'mac_address' => '525400000050'],
+        ];
+        DB::$tables['ports_fdb'] = [
+            (object) ['device_id' => 1, 'port_id' => 11, 'mac_address' => '525400000050', 'vlan' => 10, 'updated_at' => gmdate('Y-m-d H:i:s')],
+        ];
+        DB::$tables['ports_stack'] = [];
+        DB::$tables['links'] = [];
+        return [$s1, $s2, $s3];
+    };
+
+    $makeExpLinePayload = static function (array $byIp): array {
+        $now = time();
+        $t = [];
+        for ($i = 5; $i >= 0; $i--) {
+            $t[] = gmdate('Y-m-d\TH:i:s\Z', $now - ($i * 600));
+        }
+        $rows = [];
+        $pts = [];
+        $tot = [];
+        $avg = [];
+        foreach ($byIp as $ip => $bps) {
+            $rows[] = [$ip];
+            $pts[] = array_fill(0, 6, $bps);
+            $tot[] = $bps * 3600;
+            $avg[] = $bps;
+        }
+        return ['t' => $t, 'rows' => $rows, 'axis' => array_fill(0, count($rows), 1), 'points' => $pts, 'total' => $tot, 'average' => $avg];
+    };
+
+    $depSvc = new DependencyMapService($client, $resolver, $enricher);
+
+    // 1. DependencyMap: connected switch (SW1, 17M) beats busiest switch (SW2, 34M)
+    $makeDepAndIpFixtures();
+    Cache::reset();
+    Http::$handler = static function (string $m, string $url, array $p) use ($makeExpLinePayload): Response {
+        if ($m === 'GET' && str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions-limit' => 50]);
+        }
+        if (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
+            return new Response(200, $makeExpLinePayload([
+                '192.0.2.1' => 16_860_000.0,
+                '192.0.2.2' => 33_720_000.0,
+                '192.0.2.3' => 33_720_000.0,
+            ]));
+        }
+        if (str_contains($url, 'graph/sankey')) {
+            return new Response(200, ['rows' => [['203.0.113.99', 'TCP', '443']], 'axis' => [1], 'xps' => [16_860_000.0]]);
+        }
+        return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+    };
+    $depConn = $depSvc->profile($admin, '198.51.100.50', 60, 7);
+    $check('DependencyMap prefers connected switch (SW1) over busiest (SW2)',
+        ! empty($depConn['ok'])
+        && ($depConn['measurementMode'] ?? '') === 'single_switch'
+        && (int) ($depConn['measuredAt']['device_id'] ?? 0) === 1
+        && str_contains((string) ($depConn['measuredAtLabel'] ?? ''), 'the device is connected here'),
+        json_encode(['measuredAt' => $depConn['measuredAt'] ?? null, 'label' => $depConn['measuredAtLabel'] ?? null])
+    );
+
+    // 2. DependencyMap: restricted user cannot see SW1 -> never picks or names SW1
+    Cache::reset();
+    $depRestr = $depSvc->profile($restricted, '198.51.100.50', 60, 7);
+    $check('DependencyMap restricted user never selects or names SW1 (tie-break picks sw-core-01)',
+        ! empty($depRestr['ok'])
+        && (int) ($depRestr['measuredAt']['device_id'] ?? 0) === 3
+        && ! str_contains((string) ($depRestr['measuredAtLabel'] ?? ''), 'sw-access-01'),
+        json_encode(['measuredAt' => $depRestr['measuredAt'] ?? null, 'label' => $depRestr['measuredAtLabel'] ?? null])
+    );
+
+    // 3. DependencyMap: probe failure WITH known connected switch (SW1) uses SW1 and warns
+    $makeDepAndIpFixtures();
+    Cache::reset();
+    Http::$handler = static function (string $m, string $url, array $p): Response {
+        if ($m === 'GET' && str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions-limit' => 50]);
+        }
+        if (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
+            return new Response(500, ['error' => 'probe down']);
+        }
+        if (str_contains($url, 'graph/sankey')) {
+            return new Response(200, ['rows' => [['203.0.113.99', 'TCP', '443']], 'axis' => [1], 'xps' => [16_860_000.0]]);
+        }
+        return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+    };
+    $depFailConn = $depSvc->profile($admin, '198.51.100.50', 60, 7);
+    $check('DependencyMap probe failure with connected switch measures at SW1 with notice',
+        ! empty($depFailConn['ok'])
+        && ($depFailConn['measurementMode'] ?? '') === 'single_switch'
+        && (int) ($depFailConn['measuredAt']['device_id'] ?? 0) === 1
+        && str_contains(strtolower((string) ($depFailConn['partialNotice'] ?? '')), 'connected switch'),
+        json_encode(['mode' => $depFailConn['measurementMode'] ?? null, 'measuredAt' => $depFailConn['measuredAt'] ?? null, 'notice' => $depFailConn['partialNotice'] ?? null])
+    );
+
+    // 4. DependencyMap: probe failure WITHOUT known connected switch warns and sets all_switches
+    DB::$tables['ipv4_mac'] = [];
+    DB::$tables['ports_fdb'] = [];
+    Cache::reset();
+    $depFailNoConn = $depSvc->profile($admin, '198.51.100.50', 60, 7);
+    $check('DependencyMap probe failure without connected switch warns and uses all_switches',
+        ! empty($depFailNoConn['ok'])
+        && ($depFailNoConn['measurementMode'] ?? '') === 'all_switches'
+        && ! empty($depFailNoConn['mayDoubleCount'])
+        && str_contains(strtolower((string) ($depFailNoConn['partialNotice'] ?? '')), 'several times'),
+        json_encode(['mode' => $depFailNoConn['measurementMode'] ?? null, 'dc' => $depFailNoConn['mayDoubleCount'] ?? null, 'notice' => $depFailNoConn['partialNotice'] ?? null])
+    );
+
+    // 5. DependencyMap (M2): empty recent probe with connected switch uses SW1 if it sends no baseline either
+    $makeDepAndIpFixtures();
+    Cache::reset();
+    Http::$handler = static function (string $m, string $url, array $p): Response {
+        if ($m === 'GET' && str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions-limit' => 50]);
+        }
+        if (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
+            return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+        }
+        if (str_contains($url, 'graph/sankey')) {
+            return new Response(200, ['rows' => [['203.0.113.99', 'TCP', '443']], 'axis' => [1], 'xps' => [16_860_000.0]]);
+        }
+        return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+    };
+    $depEmptyConn = $depSvc->profile($admin, '198.51.100.50', 60, 7);
+    $check('DependencyMap empty recent & baseline probe with connected switch uses SW1',
+        ! empty($depEmptyConn['ok'])
+        && ($depEmptyConn['measurementMode'] ?? '') === 'single_switch'
+        && (int) ($depEmptyConn['measuredAt']['device_id'] ?? 0) === 1
+        && str_contains((string) ($depEmptyConn['measuredAtLabel'] ?? ''), 'no recent or baseline traffic'),
+        json_encode(['measuredAt' => $depEmptyConn['measuredAt'] ?? null, 'label' => $depEmptyConn['measuredAtLabel'] ?? null])
+    );
+
+    // 5b. DependencyMap (M2): quiet host whose connected switch sends NO baseline flows,
+    // while SW3 saw baseline traffic -> MUST pick SW3 (not silent SW1) so missing dependencies appear!
+    $makeDepAndIpFixtures();
+    Cache::reset();
+    $quietProbeCalls = 0;
+    Http::$handler = static function (string $m, string $url, array $p) use (&$quietProbeCalls, $makeExpLinePayload): Response {
+        if ($m === 'GET' && str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions-limit' => 50]);
+        }
+        if (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
+            $quietProbeCalls++;
+            if ($quietProbeCalls === 1) {
+                return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+            }
+            return new Response(200, $makeExpLinePayload(['192.0.2.3' => 12_000_000.0]));
+        }
+        if (str_contains($url, 'graph/sankey')) {
+            $filter = (string) ($p['filter'] ?? '');
+            if (str_contains($filter, '192.0.2.3')) {
+                return new Response(200, ['rows' => [['203.0.113.99', 'TCP', '443']], 'axis' => [1], 'xps' => [12_000_000.0]]);
+            }
+            return new Response(200, ['rows' => [], 'axis' => [], 'xps' => []]);
+        }
+        return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+    };
+    $depQuietOtherSw = $depSvc->profile($admin, '198.51.100.50', 60, 7);
+    $check('DependencyMap quiet host skips silent connected SW1 and picks baseline SW3',
+        ! empty($depQuietOtherSw['ok'])
+        && $quietProbeCalls === 2
+        && ($depQuietOtherSw['measurementMode'] ?? '') === 'single_switch'
+        && (int) ($depQuietOtherSw['measuredAt']['device_id'] ?? 0) === 3,
+        json_encode(['calls' => $quietProbeCalls, 'measuredAt' => $depQuietOtherSw['measuredAt'] ?? null])
+    );
+
+    // 6. DependencyMap (M2): empty recent probe without connected switch falls back to baseline probe
+    DB::$tables['ipv4_mac'] = [];
+    DB::$tables['ports_fdb'] = [];
+    Cache::reset();
+    $expProbeCalls = 0;
+    Http::$handler = static function (string $m, string $url, array $p) use (&$expProbeCalls, $makeExpLinePayload): Response {
+        if ($m === 'GET' && str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions-limit' => 50]);
+        }
+        if (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
+            $expProbeCalls++;
+            if ($expProbeCalls === 1) {
+                return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+            }
+            return new Response(200, $makeExpLinePayload(['192.0.2.3' => 12_000_000.0]));
+        }
+        if (str_contains($url, 'graph/sankey')) {
+            return new Response(200, ['rows' => [['203.0.113.99', 'TCP', '443']], 'axis' => [1], 'xps' => [12_000_000.0]]);
+        }
+        return new Response(200, ['t' => [], 'rows' => [], 'axis' => [], 'points' => []]);
+    };
+    $depEmptyBase = $depSvc->profile($admin, '198.51.100.50', 60, 7);
+    $check('DependencyMap empty recent probe without connected switch falls back to baseline probe',
+        ! empty($depEmptyBase['ok'])
+        && $expProbeCalls === 2
+        && ($depEmptyBase['measurementMode'] ?? '') === 'single_switch'
+        && (int) ($depEmptyBase['measuredAt']['device_id'] ?? 0) === 3,
+        json_encode(['calls' => $expProbeCalls, 'measuredAt' => $depEmptyBase['measuredAt'] ?? null])
+    );
+
+    // 7. IpInvestigator: probe failure with connected switch, without connected switch, and manual switch=3
+    $makeDepAndIpFixtures();
+    Cache::reset();
+    Http::$handler = static function (string $m, string $url, array $p) use ($makeLinePayload): Response {
+        if ($m === 'GET' && str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions-limit' => 50]);
+        }
+        if (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
+            return new Response(500, ['error' => 'probe down']);
+        }
+        if (str_contains($url, 'graph/line')) {
+            return new Response(200, $makeLinePayload(16_860_000.0));
+        }
+        if (str_contains($url, 'graph/sankey')) {
+            return new Response(200, ['rows' => [['198.51.100.50', '203.0.113.99']], 'xps' => [16_860_000.0]]);
+        }
+        return new Response(200, []);
+    };
+    $ipFailConn = $ipSvc->investigate($admin, IpInvestigatorService::parseTarget('198.51.100.50'), 60);
+    $check('IpInvestigator probe failure with connected switch measures at SW1 and flags exporterProbeFailed',
+        ! empty($ipFailConn['ok'])
+        && ! empty($ipFailConn['exporterProbeFailed'])
+        && ($ipFailConn['measurementMode'] ?? '') === 'single_switch'
+        && (int) ($ipFailConn['measuredAt']['device_id'] ?? 0) === 1
+        && str_contains((string) ($ipFailConn['partialNotice'] ?? ''), 'sw-access-01.example.net'),
+        json_encode(['probeFailed' => $ipFailConn['exporterProbeFailed'] ?? null, 'measuredAt' => $ipFailConn['measuredAt'] ?? null, 'notice' => $ipFailConn['partialNotice'] ?? null])
+    );
+
+    Cache::reset();
+    $ipFailManual = $ipSvc->investigate($admin, IpInvestigatorService::parseTarget('198.51.100.50'), 60, switch: '3');
+    $check('IpInvestigator probe failure with manual switch=3 uses neutral notice naming SW3',
+        ! empty($ipFailManual['ok'])
+        && ! empty($ipFailManual['exporterProbeFailed'])
+        && (int) ($ipFailManual['measuredAt']['device_id'] ?? 0) === 3
+        && str_contains((string) ($ipFailManual['partialNotice'] ?? ''), 'sw-core-01.example.net')
+        && ! str_contains(strtolower((string) ($ipFailManual['partialNotice'] ?? '')), 'connected switch'),
+        json_encode(['notice' => $ipFailManual['partialNotice'] ?? null])
+    );
+
+    DB::$tables['ipv4_mac'] = [];
+    DB::$tables['ports_fdb'] = [];
+    Cache::reset();
+    $ipFailNoConn = $ipSvc->investigate($admin, IpInvestigatorService::parseTarget('198.51.100.50'), 60);
+    $check('IpInvestigator probe failure without connected switch uses all_switches with warning',
+        ! empty($ipFailNoConn['ok'])
+        && ! empty($ipFailNoConn['exporterProbeFailed'])
+        && ($ipFailNoConn['measurementMode'] ?? '') === 'all_switches'
+        && str_contains(strtolower((string) ($ipFailNoConn['multiSwitchNote'] ?? '')), 'several times'),
+        json_encode(['mode' => $ipFailNoConn['measurementMode'] ?? null, 'note' => $ipFailNoConn['multiSwitchNote'] ?? null])
+    );
+
+    // 8. IpInvestigator: IPv6 target runs EndpointLocator via ipv6_nd and picks connected switch
+    $makeDepAndIpFixtures();
+    Schema::$tables['ipv6_nd'] = true;
+    DB::$tables['ipv4_mac'] = [];
+    DB::$tables['ipv6_nd'] = [
+        (object) ['ipv6_address' => '2001:db8::50', 'mac_address' => '525400000050'],
+    ];
+    Cache::reset();
+    Http::$handler = static function (string $m, string $url, array $p) use ($makeExpLinePayload, $makeLinePayload): Response {
+        if ($m === 'GET' && str_contains($url, 'configuration')) {
+            return new Response(200, ['dimensions-limit' => 50]);
+        }
+        if (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
+            return new Response(200, $makeExpLinePayload([
+                '192.0.2.1' => 10_000_000.0,
+                '192.0.2.2' => 40_000_000.0,
+            ]));
+        }
+        if (str_contains($url, 'graph/line')) {
+            return new Response(200, $makeLinePayload(10_000_000.0));
+        }
+        if (str_contains($url, 'graph/sankey')) {
+            return new Response(200, ['rows' => [['2001:db8::50', '2001:db8::99']], 'xps' => [10_000_000.0]]);
+        }
+        return new Response(200, []);
+    };
+    $ipV6 = $ipSvc->investigate($admin, IpInvestigatorService::parseTarget('2001:db8::50'), 60);
+    $check('IpInvestigator IPv6 target uses EndpointLocator (ipv6_nd) and prefers connected switch SW1',
+        ! empty($ipV6['ok'])
+        && (int) ($ipV6['measuredAt']['device_id'] ?? 0) === 1
+        && ($ipV6['context']['location']['status'] ?? '') === EndpointLocator::STATUS_FOUND,
+        json_encode(['measuredAt' => $ipV6['measuredAt'] ?? null, 'loc' => $ipV6['context']['location'] ?? null])
+    );
+
+    // 9. Uplink check: server LLDP neighbor is NOT an uplink; infra neighbor IS
+    $makeDepAndIpFixtures();
+    $srvNeighbor = $makeDevice(5, 'nas-01.example.net', '198.51.100.78', 'linux');
+    $srvNeighbor->type = 'server';
+    $swNeighbor = $makeDevice(4, 'sw-leaf-01.example.net', '198.51.100.77', 'ios');
+    $swNeighbor->type = 'switch';
+    DB::$tables['devices'][] = $srvNeighbor;
+    DB::$tables['devices'][] = $swNeighbor;
+    DB::$tables['ports'][] = (object) ['port_id' => 41, 'device_id' => 4, 'ifName' => 'Gi1/0/1', 'ifDescr' => 'Leaf uplink', 'ifAlias' => '', 'ifType' => 'ethernetCsmacd', 'ifPhysAddress' => '525400000077', 'deleted' => 0];
+    DB::$tables['links'] = [
+        (object) ['local_port_id' => 11, 'local_device_id' => 1, 'remote_device_id' => 5, 'remote_platform' => 'Unraid Linux', 'active' => 1],
+    ];
+    Cache::reset();
+    $ipSrvLldp = $ipSvc->investigate($admin, IpInvestigatorService::parseTarget('198.51.100.50'), 60);
+    $check('Uplink check: server LLDP neighbor gives portHasLldpNeighbor=false',
+        ($ipSrvLldp['context']['portHasLldpNeighbor'] ?? null) === false,
+        json_encode($ipSrvLldp['context']['portHasLldpNeighbor'] ?? null)
+    );
+    DB::$tables['ipv4_mac'] = [
+        (object) ['device_id' => 3, 'port_id' => 31, 'ipv4_address' => '198.51.100.77', 'mac_address' => '525400000077'],
+    ];
+    DB::$tables['ports_fdb'] = [
+        (object) ['device_id' => 1, 'port_id' => 11, 'mac_address' => '525400000077', 'vlan' => 10, 'updated_at' => gmdate('Y-m-d H:i:s')],
+    ];
+    DB::$tables['links'] = [
+        (object) ['local_port_id' => 11, 'local_device_id' => 1, 'remote_device_id' => 4, 'remote_platform' => 'Cisco IOS', 'active' => 1],
+    ];
+    Cache::reset();
+    $ipSwLldp = $ipSvc->investigate($admin, IpInvestigatorService::parseTarget('198.51.100.77'), 60);
+    $check('Uplink check: switch LLDP neighbor (endpoint itself) gives portHasLldpNeighbor=true',
+        ($ipSwLldp['context']['portHasLldpNeighbor'] ?? null) === true,
+        json_encode($ipSwLldp['context']['portHasLldpNeighbor'] ?? null)
     );
 
     echo "\nSummary: {$passed} passed, {$failed} failed.\n";

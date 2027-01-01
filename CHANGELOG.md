@@ -7,16 +7,19 @@
   - Added optional `switch` selector (`auto`, device ID, or `all`) across the page, REST API, and MCP `investigate_ip` (`measurement_mode`, `measured_at`, `measured_at_label`); warned when summing subnets (`cidr_sum`) or `switch=all`.
   - Fixed a PHP `TypeError` on all-digit MAC addresses (for example `52:54:00:00:00:50`) in `EndpointLocator` and `IpInvestigatorService` where numeric array keys became integers.
   - Strictly ignored non-IP or unauthorized `ExporterAddress` labels in `IpInvestigatorService` and `DependencyMapService` exporter probes.
+  - Updated `DependencyMapService` to prefer the authorized switch where `EndpointLocator` found the host connected (with hostname display names and tie-break parity with IP Investigator), fall back to the baseline window when the recent probe is empty, and warn clearly instead of silently summing all switches on probe failures or empty results.
+  - Updated `IpInvestigatorService` to run `EndpointLocator` for IPv6 as well as IPv4 targets, fall back safely with a neutral warning (and `exporterProbeFailed` flag) when the switch-list probe fails, only classify LLDP/CDP neighbors as uplinks when `EndpointLocator::isInfraNeighbor()` matches, and add `Measure here` / `Measured here` controls per observing switch.
 - **A2 — Exporter Health SNMP comparison:**
   - Compared single-counted flow bitrate against `SNMP traffic (in + out) / 2` so leaving/entering switches align near 1.0x and double-counting switches flag near 2.0x.
-  - Excluded vendor-certain inter-unit/stacking links (such as `VFL`, `StackPort`, `vcp-*`) in both `fetchDeviceSnmpBps()` and `fetchDeviceSnmpBpsViaEloquent()`.
+  - Excluded vendor-certain inter-unit/stacking links (such as `VFL`, `StackPort`, `vcp-*`) via a SQL `SUM` + targeted `LIKE` subtraction query in `fetchDeviceSnmpBps()` (keeping memory flat at 2,500+ switches) and in `fetchDeviceSnmpBpsViaEloquent()`.
   - Renamed column to `SNMP traffic (in + out)`.
 - **A3 & A4 — Spike Report accuracy and wording:**
   - Excluded `Other` rows from top contributors, new pairs, and change attribution (`otherIncrease` tracked separately).
   - Verified candidate new pairs against the previous period (`points: 5`, cap 10) and marked unverified pairs as `Not verified`.
-  - Sorted contributors by size (bitrate descending), removed `led by ...`, and reported `No spike in this period: traffic is about the same as before` when traffic did not spike.
-- **A5 — Double-counting overview clarity:**
+  - Sorted contributors by size (bitrate descending), removed `led by ...`, reported `No spike in this period: traffic is about the same as before` when traffic did not spike, and fixed the double negative (`decreased by 33.3%` instead of `decreased by -33.3%`).
+- **A5 — Double-counting overview & dry-run clarity:**
   - Attached shared `FleetSnapshot` sending/no-flows status without extra Akvorado queries, sorted sending devices first, grouped confirmed `no_flows` + `no_data` devices into one collapsible section, and changed default reason to `Not checked yet.`.
+  - Added per-switch `dryRunDetails` to `AutoDoubleCountingService::run()` and printed `[NO CHANGE]` / `[CHECK FAILED]` reason lines in `php artisan akvorado:detect-double-counting --dry-run` (preserving all existing JSON fields).
 - **B1 — LAG member FDB fallback:**
   - On `LAN port` investigations, when a LAG member has no local `ports_fdb` rows, loaded MACs from its parent LAG via `LagMembers::parentLagForPort()` and noted that they were learned on the LAG.
 - **B2 — Port role & LAG wording:**

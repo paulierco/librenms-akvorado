@@ -25,6 +25,9 @@ if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/Export
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
+if (! class_exists(EndpointLocator::class, false) && is_file(__DIR__.'/EndpointLocator.php')) {
+    require_once __DIR__.'/EndpointLocator.php';
+}
 
 final class DependencyMapService
 {
@@ -331,7 +334,7 @@ final class DependencyMapService
         $exporterIps = [];
         $exporterEntries = [];
         $deviceQuery
-            ->select(['device_id', 'hostname', 'ip', 'sysName'])
+            ->select(['device_id', 'hostname', 'display', 'ip', 'sysName'])
             ->orderBy('device_id')
             ->chunkById(500, function ($devices) use ($viewer, &$exporterIps, &$exporterEntries): void {
                 foreach ($devices as $d) {
@@ -343,7 +346,11 @@ final class DependencyMapService
                         $ipStr = (string) $res['ip'];
                         if (! isset($exporterEntries[$ipStr])) {
                             $exporterIps[] = $ipStr;
-                            $exporterEntries[$ipStr] = ['ip' => $ipStr, 'device_id' => (int) $d->device_id];
+                            $exporterEntries[$ipStr] = [
+                                'ip' => $ipStr,
+                                'device_id' => (int) $d->device_id,
+                                'hostname' => trim((string) ($d->display ?: $d->hostname ?: $ipStr)),
+                            ];
                         }
                     }
                 }
@@ -370,9 +377,61 @@ final class DependencyMapService
 
         $measureExporterIps = $exporterIps;
         $measureModesByIp = $modesByIp;
+        $probeWarning = null;
+        $metaByDevId = [];
+        foreach ($selectedEntries as $se) {
+            $metaByDevId[(int) $se['device_id']] = $se;
+        }
+        $metaByCanon = [];
+        foreach ($selectedEntries as $se) {
+            $c = ExporterResolver::canonicalIp((string) $se['ip']);
+            if ($c !== null) {
+                $metaByCanon[$c] = $se;
+            }
+        }
         if (! $isCidrTarget && count($exporterIps) > 1) {
+            $connectedDeviceId = null;
+            if (class_exists(\Illuminate\Support\Facades\DB::class) && class_exists(EndpointLocator::class)) {
+                try {
+                    $locator = new EndpointLocator();
+                    $locRes = $locator->locate($srcFilterValue, $viewer);
+                    if ($locRes['status'] === EndpointLocator::STATUS_FOUND && is_array($locRes['primary'] ?? null)) {
+                        $candId = (int) ($locRes['primary']['device_id'] ?? 0);
+                        if ($candId > 0) {
+                            $connectedDeviceId = $candId;
+                        }
+                    }
+                } catch (\Throwable) {
+                    $connectedDeviceId = null;
+                }
+            }
+
+            $extractExporters = static function (array $payload, int $limit, int $endTs, int $startTs) use ($metaByCanon): array {
+                $found = [];
+                foreach (FlowFormatter::rankings($payload, 'l3bps', $limit, 'ExporterAddress', $endTs, $startTs) as $row) {
+                    if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
+                        continue;
+                    }
+                    $c = ExporterResolver::canonicalIp((string) $row['label']);
+                    $m = $c !== null ? ($metaByCanon[$c] ?? null) : null;
+                    if ($c === null || $m === null) {
+                        continue;
+                    }
+                    $found[] = [
+                        'ip' => $m['ip'],
+                        'hostname' => $m['hostname'],
+                        'value' => (float) $row['value'],
+                        'device_id' => $m['device_id'],
+                    ];
+                }
+                usort($found, static fn (array $a, array $b): int => ($b['value'] <=> $a['value']) ?: strnatcasecmp($a['hostname'], $b['hostname']));
+
+                return $found;
+            };
+
+            $expProbeOk = false;
+            $expLimit = $this->client->boundedLimit(25);
             try {
-                $expLimit = $this->client->boundedLimit(25);
                 $probeRes = ExporterBatchQuery::pool($this->client, [
                     'exps' => [
                         'endpoint' => 'graph/line',
@@ -385,47 +444,147 @@ final class DependencyMapService
                     ],
                 ], $scopeFilter, $exporterIps, $modesByIp);
                 if (! empty($probeRes['exps']['ok']) && is_array($probeRes['exps']['data'] ?? null)) {
-                    $metaByCanon = [];
-                    foreach ($selectedEntries as $se) {
-                        $c = ExporterResolver::canonicalIp((string) $se['ip']);
-                        if ($c !== null) {
-                            $metaByCanon[$c] = $se;
-                        }
-                    }
-                    foreach (FlowFormatter::rankings($probeRes['exps']['data'], 'l3bps', $expLimit, 'ExporterAddress', $now->getTimestamp(), $recentStartDt->getTimestamp()) as $row) {
-                        if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
-                            continue;
-                        }
-                        $c = ExporterResolver::canonicalIp((string) $row['label']);
-                        $m = $c !== null ? ($metaByCanon[$c] ?? null) : null;
-                        if ($c === null || $m === null) {
-                            continue;
-                        }
-                        $observingExporters[] = [
-                            'ip' => $m['ip'],
-                            'value' => (float) $row['value'],
-                            'device_id' => $m['device_id'],
-                        ];
-                    }
-                    usort($observingExporters, static fn (array $a, array $b): int => $b['value'] <=> $a['value']);
-                    if ($observingExporters !== []) {
-                        $topExp = $observingExporters[0];
-                        $chosenIp = (string) $topExp['ip'];
-                        $chosenMode = $modesByIp[$chosenIp] ?? RecordMode::ALL;
-                        $measureExporterIps = [$chosenIp];
-                        $measureModesByIp = $chosenMode !== RecordMode::ALL ? [$chosenIp => $chosenMode] : [];
-                        $mayDoubleCount = $chosenMode === RecordMode::ALL;
-                        $measuredAt = [
-                            'device_id' => $topExp['device_id'],
-                            'ip' => $chosenIp,
-                            'record_mode' => $chosenMode,
-                            'reason' => 'this switch sees the most traffic of this device',
-                        ];
-                        $measuredAtLabel = sprintf('Measured at %s (this switch sees the most traffic of this device)', $chosenIp);
-                    }
+                    $expProbeOk = true;
+                    $observingExporters = $extractExporters(
+                        $probeRes['exps']['data'],
+                        $expLimit,
+                        $now->getTimestamp(),
+                        $recentStartDt->getTimestamp()
+                    );
                 }
             } catch (\Throwable) {
-                $measurementMode = 'all_switches';
+                $expProbeOk = false;
+            }
+
+            $chosenExp = null;
+            $chosenReason = '';
+            if ($expProbeOk) {
+                // Prefer the authorized switch where EndpointLocator found this host connected.
+                if ($connectedDeviceId !== null) {
+                    foreach ($observingExporters as $oe) {
+                        if ((int) $oe['device_id'] === $connectedDeviceId && (float) $oe['value'] > 0.0) {
+                            $chosenExp = $oe;
+                            $chosenReason = 'the device is connected here';
+                            break;
+                        }
+                    }
+                }
+                if ($chosenExp === null && $observingExporters !== []) {
+                    $chosenExp = $observingExporters[0];
+                    $chosenReason = 'this switch sees the most traffic of this device';
+                }
+
+                // M2: Recent probe succeeded but returned no rows (e.g. a host that went quiet).
+                // Probe the baseline window first so we never pick a silent connected switch and
+                // falsely show "0 missing" when another switch actually observed baseline flows.
+                if ($chosenExp === null) {
+                    $baseStartDt = $recentStartDt->sub(new \DateInterval('P'.$baselineDays.'D'));
+                    $baseProbeOk = false;
+                    $baseExporters = [];
+                    try {
+                        $baseProbeRes = ExporterBatchQuery::pool($this->client, [
+                            'exps' => [
+                                'endpoint' => 'graph/line',
+                                'payload' => [
+                                    'start' => $baseStartIso, 'end' => $recentStartIso,
+                                    'filter' => '('.$scopeFilter.') AND SrcAddr = '.$srcFilterValue,
+                                    'dimensions' => ['ExporterAddress'],
+                                    'limit' => $expLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 6,
+                                ],
+                            ],
+                        ], $scopeFilter, $exporterIps, $modesByIp);
+                        if (! empty($baseProbeRes['exps']['ok']) && is_array($baseProbeRes['exps']['data'] ?? null)) {
+                            $baseProbeOk = true;
+                            $baseExporters = $extractExporters(
+                                $baseProbeRes['exps']['data'],
+                                $expLimit,
+                                $recentStartDt->getTimestamp(),
+                                $baseStartDt->getTimestamp()
+                            );
+                        }
+                    } catch (\Throwable) {
+                        $baseProbeOk = false;
+                    }
+
+                    if ($baseExporters !== []) {
+                        $observingExporters = $baseExporters;
+                        if ($connectedDeviceId !== null) {
+                            foreach ($baseExporters as $be) {
+                                if ((int) $be['device_id'] === $connectedDeviceId && (float) $be['value'] > 0.0) {
+                                    $chosenExp = $be;
+                                    $chosenReason = 'the device is connected here; no recent traffic';
+                                    break;
+                                }
+                            }
+                        }
+                        if ($chosenExp === null) {
+                            $chosenExp = $baseExporters[0];
+                            $chosenReason = 'this switch saw the most traffic of this device in the baseline window';
+                        }
+                    } elseif ($connectedDeviceId !== null && isset($metaByDevId[$connectedDeviceId])) {
+                        $connMeta = $metaByDevId[$connectedDeviceId];
+                        $chosenExp = [
+                            'ip' => $connMeta['ip'],
+                            'hostname' => $connMeta['hostname'],
+                            'value' => 0.0,
+                            'device_id' => $connectedDeviceId,
+                        ];
+                        if ($baseProbeOk) {
+                            $chosenReason = 'the device is connected here; no recent or baseline traffic';
+                        } else {
+                            $chosenReason = 'the device is connected here; switch list query failed';
+                            $probeWarning = 'Could not list all switches seeing this device; measuring at the connected switch.';
+                        }
+                    } else {
+                        $measurementMode = 'all_switches';
+                        $mayDoubleCount = true;
+                        $probeWarning = $baseProbeOk
+                            ? 'No single switch reported flows for this device; showing all switches together, so the same traffic can be counted several times.'
+                            : 'Could not determine which switch sees this device (baseline switch list query failed); showing all switches together, so the same traffic can be counted several times.';
+                    }
+                }
+
+                if ($chosenExp !== null) {
+                    $chosenIp = (string) $chosenExp['ip'];
+                    $chosenHost = $chosenExp['hostname'];
+                    $chosenMode = $modesByIp[$chosenIp] ?? RecordMode::ALL;
+                    $measureExporterIps = [$chosenIp];
+                    $measureModesByIp = $chosenMode !== RecordMode::ALL ? [$chosenIp => $chosenMode] : [];
+                    $mayDoubleCount = $chosenMode === RecordMode::ALL;
+                    $measuredAt = [
+                        'device_id' => $chosenExp['device_id'],
+                        'hostname' => $chosenHost,
+                        'ip' => $chosenIp,
+                        'record_mode' => $chosenMode,
+                        'reason' => $chosenReason,
+                    ];
+                    $measuredAtLabel = sprintf('Measured at %s (%s)', $chosenHost, $chosenReason);
+                }
+            } else {
+                // Probe failed: still measure at the authorized connected switch when known,
+                // otherwise warn clearly that all switches are combined.
+                if ($connectedDeviceId !== null && isset($metaByDevId[$connectedDeviceId])) {
+                    $connMeta = $metaByDevId[$connectedDeviceId];
+                    $chosenIp = (string) $connMeta['ip'];
+                    $chosenHost = $connMeta['hostname'];
+                    $chosenMode = $modesByIp[$chosenIp] ?? RecordMode::ALL;
+                    $measureExporterIps = [$chosenIp];
+                    $measureModesByIp = $chosenMode !== RecordMode::ALL ? [$chosenIp => $chosenMode] : [];
+                    $mayDoubleCount = $chosenMode === RecordMode::ALL;
+                    $measuredAt = [
+                        'device_id' => $connectedDeviceId,
+                        'hostname' => $chosenHost,
+                        'ip' => $chosenIp,
+                        'record_mode' => $chosenMode,
+                        'reason' => 'the device is connected here; switch list query failed',
+                    ];
+                    $measuredAtLabel = sprintf('Measured at %s (the device is connected here; switch list query failed)', $chosenHost);
+                    $probeWarning = 'Could not list all switches seeing this device; measuring at the connected switch.';
+                } else {
+                    $measurementMode = 'all_switches';
+                    $mayDoubleCount = true;
+                    $probeWarning = 'Could not determine which switch sees this device (switch list query failed); showing all switches together, so the same traffic can be counted several times.';
+                }
             }
         }
 
@@ -592,9 +751,16 @@ final class DependencyMapService
         $dstIps = array_values(array_unique(array_column($classified['dependencies'], 'destination')));
         $ipDevices = $this->enricher->resolve($dstIps, $viewer, $locationId);
 
+        $partialNotice = ExporterBatchQuery::noticeFor($raw);
+        if ($probeWarning !== null) {
+            $partialNotice = $partialNotice !== null && $partialNotice !== ''
+                ? $probeWarning.' '.$partialNotice
+                : $probeWarning;
+        }
+
         return [
             'ok' => true,
-            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
+            'partialNotice' => $partialNotice,
             'targetDisplay' => $targetDisplay,
             'sourceFilter' => $srcFilterValue,
             'resolvedDevice' => $resolvedDevice,

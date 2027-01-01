@@ -570,22 +570,13 @@ final class ExporterHealthService
                 // If ports_stack is unavailable, treat membership as unknown rather than failing the page.
             }
 
-            // Query 2: operational physical ports (excluding non-physical types, ieee8023adLag,
-            // and vendor-certain inter-unit/stacking links such as AOS7 VFL or Cisco StackPort).
+            // Query 2a: sum operational physical ports in SQL (1 row per device, keeping memory low
+            // at 2,500+ switches). Excludes non-physical types and ieee8023adLag.
             $excludedPhysicalTypes = array_values(array_unique(array_merge(
                 ['ieee8023adLag'],
                 DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES
             )));
-            $deviceOsById = [];
-            try {
-                $devRows = DB::table('devices')->whereIn('device_id', $ids)->get(['device_id', 'os']);
-                foreach ($devRows as $dr) {
-                    $deviceOsById[(int) ($dr->device_id ?? 0)] = is_string($dr->os ?? null) ? $dr->os : null;
-                }
-            } catch (\Throwable) {
-                $deviceOsById = [];
-            }
-            $physRows = DB::table('ports')
+            $physSums = DB::table('ports')
                 ->whereIn('device_id', $ids)
                 ->where('deleted', 0)
                 ->where('ifOperStatus', 'up')
@@ -594,20 +585,66 @@ final class ExporterHealthService
                         ->orWhere('ifType', '')
                         ->orWhereNotIn('ifType', $excludedPhysicalTypes);
                 })
+                ->select('device_id', DB::raw('SUM(COALESCE(ifInOctets_rate, 0) + COALESCE(ifOutOctets_rate, 0)) * 8 AS total_bps'))
+                ->groupBy('device_id')
+                ->pluck('total_bps', 'device_id')
+                ->all();
+            foreach ($physSums as $devId => $bps) {
+                $snmpRatesByDevice[(int) $devId] = max(0.0, (float) $bps);
+            }
+
+            // Query 2b: subtract only vendor-certain inter-unit/stacking links (AOS7 VFL, AOS6
+            // Stacking Port, Cisco StackPort/StackSub/stack-port, Junos vcp-*). SQL LIKE pre-filter
+            // returns only a tiny subset of ports instead of loading every switch port into PHP memory.
+            $interUnitCandidates = DB::table('ports')
+                ->whereIn('device_id', $ids)
+                ->where('deleted', 0)
+                ->where('ifOperStatus', 'up')
+                ->where(static function ($q) use ($excludedPhysicalTypes): void {
+                    $q->whereNull('ifType')
+                        ->orWhere('ifType', '')
+                        ->orWhereNotIn('ifType', $excludedPhysicalTypes);
+                })
+                ->where(static function ($q): void {
+                    $q->where('ifDescr', 'like', '%VFL%')
+                        ->orWhere('ifName', 'like', 'Stacking Port%')
+                        ->orWhere('ifName', 'like', 'StackPort%')
+                        ->orWhere('ifName', 'like', 'StackSub-St%')
+                        ->orWhere('ifName', 'like', 'stack-port%')
+                        ->orWhere('ifName', 'like', 'vcp-%');
+                })
                 ->select('device_id', 'ifName', 'ifDescr', 'ifAlias', 'ifInOctets_rate', 'ifOutOctets_rate')
                 ->get();
-            foreach ($physRows as $pRow) {
+            $candidateDeviceIds = [];
+            foreach ($interUnitCandidates as $pRow) {
                 $did = (int) ($pRow->device_id ?? 0);
-                if ($did <= 0) {
-                    continue;
+                if ($did > 0) {
+                    $candidateDeviceIds[$did] = true;
                 }
-                $os = $deviceOsById[$did] ?? null;
-                if (DoubleCountingCheckService::classifyInterUnitLink($pRow, $os) === DoubleCountingCheckService::INTER_UNIT_CERTAIN) {
-                    continue;
+            }
+            if ($candidateDeviceIds !== []) {
+                $deviceOsById = [];
+                try {
+                    $devRows = DB::table('devices')->whereIn('device_id', array_keys($candidateDeviceIds))->get(['device_id', 'os']);
+                    foreach ($devRows as $dr) {
+                        $deviceOsById[(int) ($dr->device_id ?? 0)] = is_string($dr->os ?? null) ? $dr->os : null;
+                    }
+                } catch (\Throwable) {
+                    $deviceOsById = [];
                 }
-                $inRate = max(0.0, (float) ($pRow->ifInOctets_rate ?? 0.0));
-                $outRate = max(0.0, (float) ($pRow->ifOutOctets_rate ?? 0.0));
-                $snmpRatesByDevice[$did] = ($snmpRatesByDevice[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+                foreach ($interUnitCandidates as $pRow) {
+                    $did = (int) ($pRow->device_id ?? 0);
+                    if ($did <= 0 || ! isset($snmpRatesByDevice[$did])) {
+                        continue;
+                    }
+                    $os = $deviceOsById[$did] ?? null;
+                    if (DoubleCountingCheckService::classifyInterUnitLink($pRow, $os) !== DoubleCountingCheckService::INTER_UNIT_CERTAIN) {
+                        continue;
+                    }
+                    $inRate = max(0.0, (float) ($pRow->ifInOctets_rate ?? 0.0));
+                    $outRate = max(0.0, (float) ($pRow->ifOutOctets_rate ?? 0.0));
+                    $snmpRatesByDevice[$did] = max(0.0, $snmpRatesByDevice[$did] - (($inRate + $outRate) * 8.0));
+                }
             }
 
             // Query 3: operational aggregate candidates (ieee8023adLag + Cisco/HP named virtual LAGs).

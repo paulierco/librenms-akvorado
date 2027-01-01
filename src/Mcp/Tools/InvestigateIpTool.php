@@ -226,6 +226,9 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
                 (int) $data['includedCount']
             );
         }
+        if (! empty($data['partialNotice']) && is_string($data['partialNotice'])) {
+            $warnings[] = $data['partialNotice'];
+        }
         if (is_string($rmSummary['notice'] ?? null) && $rmSummary['notice'] !== '') {
             $warnings[] = $rmSummary['notice'];
         }

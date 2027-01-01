@@ -75,6 +75,7 @@
         .akv-inv-svg-wrap { width:100%; overflow-x:auto; margin:8px 0 12px; }
         @media (max-width:1100px) { .akv-inv-kpis { grid-template-columns:repeat(3,1fr); } }
         @media (max-width:990px) { .akv-inv-kpis { grid-template-columns:repeat(2,1fr); } .akv-inv-card { grid-column:span 12; } }
+        @media (max-width:480px) { .akv-inv-row { grid-template-columns:minmax(0,1fr) auto; } .akv-inv-row > .akv-inv-bar { grid-column:1 / -1; grid-row:2; } }
     </style>
 
     <div class="panel panel-default">
@@ -379,7 +380,7 @@
                         </div>
                         <div class="akv-inv-kpi">
                             <div class="akv-inv-kpi-label">Observing exporters</div>
-                            <div class="akv-inv-kpi-val">{{ count($result['observingExporters']) }}</div>
+                            <div class="akv-inv-kpi-val">@if(!empty($result['exporterProbeFailed']))&mdash;@else{{ count($result['observingExporters']) }}@endif</div>
                             <div class="akv-inv-kpi-sub">
                                 @if(($result['measurementMode'] ?? '') === 'single_switch')
                                     traffic measured at 1 switch
@@ -551,24 +552,38 @@
                         <div class="akv-inv-card">
                             <h4>Observing Exporters</h4>
                             <div class="akv-inv-sub">Authorized switches reporting flows for <code>{{ $result['queryTarget']['display'] }}</code>. The same traffic can appear on several switches.</div>
-                            @php $maxExp = max(1.0, (float) ($result['observingExporters'][0]['value'] ?? 1)); @endphp
+                            @php
+                                $maxExp = max(1.0, (float) ($result['observingExporters'][0]['value'] ?? 1));
+                                $measuredDevId = isset($result['measuredAt']['device_id']) && is_numeric($result['measuredAt']['device_id'])
+                                    ? (int) $result['measuredAt']['device_id']
+                                    : null;
+                            @endphp
                             @forelse($result['observingExporters'] as $exp)
                                 <div class="akv-inv-row">
-                                    <span class="akv-inv-label">
-                                        @if($exp['device_id'] !== null)
-                                            <a href="{{ route('device.akvorado', ['device' => $exp['device_id'], 'period' => $period] + ($result['queryTarget']['type'] !== 'mac' ? ['host' => $result['queryTarget']['value']] : [])) }}" title="Inspect this target on {{ $exp['hostname'] }}">
-                                                <strong>{{ $exp['hostname'] }}</strong>
-                                            </a>
-                                            <small class="text-muted"><code>{{ $exp['ip'] }}</code></small>
-                                        @else
-                                            <code>{{ $exp['ip'] }}</code>
+                                    <span class="akv-inv-label" style="display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px">
+                                        <span style="min-width:0;flex:1 1 120px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                            @if($exp['device_id'] !== null)
+                                                <a href="{{ route('device.akvorado', ['device' => $exp['device_id'], 'period' => $period] + ($result['queryTarget']['type'] !== 'mac' ? ['host' => $result['queryTarget']['value']] : [])) }}" title="Inspect this target on {{ $exp['hostname'] }}">
+                                                    <strong>{{ $exp['hostname'] }}</strong>
+                                                </a>
+                                                <small class="text-muted"><code>{{ $exp['ip'] }}</code></small>
+                                            @else
+                                                <code>{{ $exp['ip'] }}</code>
+                                            @endif
+                                        </span>
+                                        @if($exp['device_id'] !== null && ($result['measurementMode'] ?? '') !== 'cidr_sum')
+                                            @if($measuredDevId !== null && (int) $exp['device_id'] === $measuredDevId)
+                                                <span class="akv-inv-badge" style="flex:0 0 auto;margin-left:0">Measured here</span>
+                                            @else
+                                                <a href="{{ $invUrl(['switch' => $exp['device_id']]) }}" data-akv-measure-here aria-label="Measure at {{ $exp['hostname'] }}" style="flex:0 0 auto;font-size:11px;white-space:nowrap">Measure here</a>
+                                            @endif
                                         @endif
                                     </span>
                                     <div class="akv-inv-bar"><span style="width:{{ min(100, 100 * ((float) $exp['value']) / $maxExp) }}%"></span></div>
                                     <span class="akv-inv-val">{{ $fmt::readable((float) $exp['value'], $metric) }}</span>
                                 </div>
                             @empty
-                                <p class="text-muted" style="font-size:12px">No flows observed for this target in the selected window.</p>
+                                <p class="text-muted" style="font-size:12px">@if(!empty($result['exporterProbeFailed'])) Could not load the switch list. @else No flows observed for this target in the selected window. @endif</p>
                             @endforelse
                         </div>
 
