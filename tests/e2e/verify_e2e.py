@@ -1397,7 +1397,10 @@ def run_stopped_phase(args: argparse.Namespace) -> dict[str, Any]:
             "/plugin/akvorado/exporters",
             [
                 ("Akvorado exporter inventory unavailable; status is unknown.",),
-                ("Recent flow activity could not be measured; current export status is unknown.",),
+                (
+                    "Akvorado could not be reached; switches are marked Not checked.",
+                    "Recent flow activity could not be measured; current export status is unknown.",
+                ),
             ],
         ),
         (
