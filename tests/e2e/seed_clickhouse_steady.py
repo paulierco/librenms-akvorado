@@ -369,14 +369,49 @@ def seed_fleet(compose_file: str, project: str, now_ts: int) -> None:
         raise RuntimeError(f"Expected 100 active fleet exporters in ClickHouse, found {distinct_exps}.")
 
 
+def wait_flows(
+    compose_file: str,
+    project: str,
+    exporters: list[str],
+    min_rows: int,
+    timeout_s: int,
+    label: str,
+) -> None:
+    cols = get_flows_columns(compose_file, project)
+    exp_type = dict(cols)["ExporterAddress"]
+    cond = " OR ".join(ip_match("ExporterAddress", exp_type, ip) for ip in exporters)
+    deadline = time.monotonic() + max(1, timeout_s)
+    last_cnt = 0
+    while True:
+        last_cnt = int(ch_query(compose_file, project, f"SELECT count() FROM flows WHERE {cond}"))
+        if last_cnt >= min_rows:
+            print(f"READY ClickHouse flows ({label}): {last_cnt} row(s) (expected >= {min_rows}).", flush=True)
+            return
+        if time.monotonic() >= deadline:
+            detail = ch_query(
+                compose_file,
+                project,
+                f"SELECT ExporterAddress, count() FROM flows WHERE {cond} GROUP BY ExporterAddress ORDER BY ExporterAddress FORMAT TabSeparated",
+            )
+            raise RuntimeError(
+                f"Timed out after {timeout_s}s waiting for ClickHouse flows ({label}): "
+                f"got {last_cnt}, expected >= {min_rows}.\n{detail}"
+            )
+        time.sleep(1.0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="ClickHouse steady-traffic & 120-exporter fleet E2E seeder")
-    parser.add_argument("action", choices=["seed-s4", "fill-s4", "seed-fleet"])
+    parser.add_argument("action", choices=["seed-s4", "fill-s4", "seed-fleet", "wait-flows"])
     parser.add_argument("--compose-file", required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--now-ts", type=int, default=0)
     parser.add_argument("--wait-bucket-min", type=int, default=185)
     parser.add_argument("--wait-bucket-max", type=int, default=250)
+    parser.add_argument("--exporters", default="", help="Comma-separated exporter IPs for wait-flows")
+    parser.add_argument("--min-rows", type=int, default=1, help="Minimum expected rows for wait-flows")
+    parser.add_argument("--timeout", type=int, default=30, help="Timeout seconds for wait-flows")
+    parser.add_argument("--label", default="flows", help="Label for wait-flows log output")
     args = parser.parse_args()
 
     if args.action == "seed-s4":
@@ -385,6 +420,11 @@ def main() -> int:
         fill_s4_up_to_now(args.compose_file, args.project, args.wait_bucket_min, args.wait_bucket_max)
     elif args.action == "seed-fleet":
         seed_fleet(args.compose_file, args.project, args.now_ts if args.now_ts > 0 else int(time.time()))
+    elif args.action == "wait-flows":
+        exps = [x.strip() for x in args.exporters.split(",") if x.strip()]
+        if not exps:
+            raise ValueError("--exporters is required for wait-flows")
+        wait_flows(args.compose_file, args.project, exps, args.min_rows, args.timeout, args.label)
     return 0
 
 

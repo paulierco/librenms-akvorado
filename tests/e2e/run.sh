@@ -196,19 +196,47 @@ wait_for_service_healthy akvorado-inlet 180
 wait_for_service_healthy akvorado-outlet 180
 wait_for_url "Akvorado Console" "${AKVORADO_URL}/api/v0/console/configuration" 180
 
-# 3. Send deterministic sFlow v5 packets FIRST so flows flush & age past the 120s
-#    historical bucket boundary while LibreNMS finishes booting and installing the plugin.
+# 3. Warm up inlet -> Kafka (flows-v5 topic + producer init) -> outlet -> ClickHouse
+#    using the 6-sample fleet template (203.0.113.101) before blasting S1-S4, so initial
+#    Kafka topic metadata setup cannot drop the first ~40% of the main UDP burst.
+python3 "${SCRIPT_DIR}/sflow_sender.py" \
+  --host 127.0.0.1 \
+  --port "${E2E_SFLOW_PORT}" \
+  --mode fleet-template
+sleep 3
+dc restart akvorado-outlet
+wait_for_service_healthy akvorado-outlet 60
+python3 "${SCRIPT_DIR}/seed_clickhouse_steady.py" wait-flows \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME" \
+  --exporters "203.0.113.101" \
+  --min-rows 6 \
+  --timeout 30 \
+  --label "pipeline warmup"
+
+# Send deterministic sFlow v5 packets FIRST so flows flush & age past the 120s
+# historical bucket boundary while LibreNMS finishes booting and installing the plugin.
 MANIFEST_JSON="${WORK_DIR}/sent_manifest.json"
 python3 "${SCRIPT_DIR}/sflow_sender.py" \
   --host 127.0.0.1 \
   --port "${E2E_SFLOW_PORT}" \
+  --delay-ms 5.0 \
   --manifest "${MANIFEST_JSON}"
 
 # Allow inlet -> Kafka -> outlet to consume all samples, then gracefully restart
-# akvorado-outlet so shutdown() flushes the final partial ClickHouse batch immediately.
+# akvorado-outlet so shutdown() flushes the final partial ClickHouse batch immediately,
+# and confirm ClickHouse received every sample before proceeding.
+EXPECTED_MAIN_SAMPLES="$(python3 "${SCRIPT_DIR}/report.py" json-field "$MANIFEST_JSON" total_samples)"
 sleep 5
 dc restart akvorado-outlet
 wait_for_service_healthy akvorado-outlet 60
+python3 "${SCRIPT_DIR}/seed_clickhouse_steady.py" wait-flows \
+  --compose-file "$COMPOSE_FILE" \
+  --project "$PROJECT_NAME" \
+  --exporters "192.0.2.11,192.0.2.12,192.0.2.13,192.0.2.14" \
+  --min-rows "$EXPECTED_MAIN_SAMPLES" \
+  --timeout 30 \
+  --label "S1-S4 main burst"
 
 # Replicate S4 (192.0.2.14) real sFlow-ingested 1-minute template rows backwards 120 minutes
 # so S4 has unbroken steady traffic before, during, and after the measured hour up to now.
