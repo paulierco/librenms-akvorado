@@ -55,7 +55,9 @@ final class CheckExporterHealthCommand extends Command
             return 3;
         }
 
-        $exitCode = (int) ($health['overallSeverity'] ?? 0);
+        $exitCode = array_key_exists('checkHealthExitCode', $health)
+            ? (int) $health['checkHealthExitCode']
+            : (int) ($health['overallSeverity'] ?? 0);
 
         if ($this->option('json')) {
             $this->line((string) json_encode($health, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
@@ -64,7 +66,10 @@ final class CheckExporterHealthCommand extends Command
         }
 
         $counts = $health['counts'];
+        $notChecked = (int) ($counts['not_checked'] ?? 0);
+        $maintenance = (int) ($counts['maintenance'] ?? 0);
         $stateLabel = match ($exitCode) {
+            3 => 'UNKNOWN',
             2 => 'CRITICAL',
             1 => 'WARNING',
             default => 'OK',
@@ -77,23 +82,27 @@ final class CheckExporterHealthCommand extends Command
             : 'UNREACHABLE';
 
         $summary = sprintf(
-            '%s - %.1f%% healthy (%d healthy, %d delayed/degraded, %d no flows, %d idle, %d down; collector %s)',
+            '%s - %.1f%% healthy (%d healthy, %d delayed/degraded, %d no flows, %d not checked, %d in maintenance, %d idle, %d down; collector %s)',
             $stateLabel,
             (float) $health['healthyPct'],
-            $counts['healthy'],
-            $counts['delayed'],
-            $counts['no_flows'],
-            $counts['idle'],
-            $counts['device_down'],
+            (int) ($counts['healthy'] ?? 0),
+            (int) ($counts['delayed'] ?? 0),
+            (int) ($counts['no_flows'] ?? 0),
+            $notChecked,
+            $maintenance,
+            (int) ($counts['idle'] ?? 0),
+            (int) ($counts['device_down'] ?? 0),
             $lagText
         );
 
         if ($this->option('nagios')) {
             $perfParts = [
                 sprintf('healthy_pct=%.1f%%;90;80;0;100', (float) $health['healthyPct']),
-                sprintf('healthy=%d', $counts['healthy']),
-                sprintf('delayed=%d', $counts['delayed']),
-                sprintf('no_flows=%d', $counts['no_flows']),
+                sprintf('healthy=%d', (int) ($counts['healthy'] ?? 0)),
+                sprintf('delayed=%d', (int) ($counts['delayed'] ?? 0)),
+                sprintf('no_flows=%d', (int) ($counts['no_flows'] ?? 0)),
+                sprintf('not_checked=%d', $notChecked),
+                sprintf('maintenance=%d', $maintenance),
             ];
             if ($lagKnown) {
                 $perfParts[] = sprintf('collector_lag=%ds', (int) $lagRaw);

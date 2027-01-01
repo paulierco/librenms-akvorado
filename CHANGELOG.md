@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.42.0
+
+- **D1 — Shared `FleetSnapshot` & `ExporterGroupScanner`:**
+  - Added `FleetSnapshot` (scheduled every 5 minutes via `php artisan akvorado:refresh-fleet`, with non-blocking locked on-demand refresh when older than 10 minutes), storing chunked per-IP raw telemetry in `devices_attribs` (`device_id = 0`, never in `plugins.settings`).
+  - Added `ExporterGroupScanner` shared with `AutoDoubleCountingService`, querying `ExporterAddress IN (...)` in groups `<= dimensions-limit` at up to 4 concurrent queries with one half-retry on failed groups and `points = 60` (1-minute last-flow precision).
+  - Kept `Sending`, `No flows`, `Not checked`, and `Not configured` strictly distinct; preserved the last good snapshot marked stale with age during Akvorado outages; invalidated automatically when Akvorado URL, `exporter_map`, or any record mode changes.
+  - Preserved valid `all` rates when auxiliary `leaving`/`entering` mode queries fail or truncate (`Unavailable`, never `0` or `not_checked`).
+  - Wired into `ExporterHealthService`, `SiteRegionalOverviewService`, `ExporterInventoryController`, `DoubleCountingOverviewService`, `GlobalTrafficService`, `akvorado:check-health`, REST `/api/v1/akvorado/exporters`, and MCP `get_exporter_health`.
+  - Measured flow ages at the time of the check, so healthy switches do not turn `Delayed` while the snapshot gets older; always filled the shared snapshot with all switches, never with the devices of one user or site.
+  - During an Akvorado outage, pages try again at most once per minute and stop after the first unanswered queries.
+- **D2 — Full-Fleet Network-Wide Queries (`ExporterAddress IN (...)` & `ExporterBatchQuery`):**
+  - Rewrote `FlowQuery::multiExporterFilter()` to emit `ExporterAddress IN (a, b, c)` grouped per record mode (`leaving`, `entering`, `all`) with no 50-device cap.
+  - Removed `GlobalTrafficService::MAX_EXPORTERS` and switched `GlobalTrafficService`, `SiteRegionalOverviewService`, `IpInvestigatorService`, `PathInvestigationService`, `OtSecurityService`, `DependencyMapService`, and `FirewallMigrationService` to include all authorized switches with per-mode filtering.
+  - Added `ExporterBatchQuery` to split oversized queries on HTTP 400/413/414 and merge results (exact sums for totals, `"Ranking may be incomplete"` caveat for rankings/Sankey) on every network-wide page; an invalid filter (HTTP 400) is recognised with one extra query instead of being split.
+- **D3 — Removed Fixed Device Caps:**
+  - Removed `limit(500)` + `slice(50)` in `DependencyMapService` and `FirewallMigrationService`, and `limit(2000)` / `MAX_SCAN = 2000` in `ExporterHealthService`, `SiteRegionalOverviewService`, and `ExporterInventoryController`, switching all DB enumerations to `chunkById(500)` with minimal columns.
+- **D4 — Pagination, Search, Sorting & Snapshot Age:**
+  - Updated Exporter Health and Exporters Inventory to 50 rows/page with server-side search (name, flow address, site), state filters (including `Not checked` and `In maintenance`), problems-first sorting across all pages, full-fleet summary counts, and `"Checked X minutes ago"`.
+  - Fixed double `"ago"` typo in `ExporterHealthService::classify()` delayed reason text.
+- **D5 — Speed:**
+  - Memoized `ExporterResolver` JSON map decoding (0.89 ms for 2,200 devices; re-decodes only when the setting changes).
+  - Rewrote MCP `find_devices_and_ports` into a SQL-first `hasAccess()` search with `LIMIT`, loading `LagMembers` only for returned rows.
+- **D6 — Duplicate Flow Addresses:**
+  - Displayed both devices sharing a flow address with `"Same flow address as <device>"` (or `"Same flow address as another device"` without leaking forbidden peer names) and counted traffic once.
+- **D7 — Maintenance & Disabled Alerts:**
+  - Added `DeviceMaintenance` using LibreNMS's native `Device::isUnderMaintenance()` (device, group, and location maintenance windows) plus `ignore` and `disable_notify`; counted separately as `In maintenance` and excluded from critical/warning alerts.
+- **D8 — Metadata Feed Pagination:**
+  - Added `total`, `last_page`, and `has_more` to `/plugin/akvorado/metadata/exporters` while preserving all existing fields.
+- **D9 — `akvorado:check-health`:**
+  - Evaluates all switches, exits `3` (`UNKNOWN`) when `>10%` are `Not checked` and nothing is critical, and reports `not_checked` and `maintenance` in text and Nagios perfdata while keeping existing perfdata names.
+- **D10 — PHPStan Level 5:**
+  - Raised `phpstan.neon.dist` from level 2 to level 5 with a reviewed `phpstan-baseline.neon`; fixed missing `use Illuminate\Support\Facades\Gate;` imports in `DependencyMapService` and `FirewallMigrationService`, `hasAccess()` ordering in `AkvoradoAnalyticsApiService`, and redundant return condition in `ExporterBatchQuery`.
+
 ## v0.41.0
 
 - **Crash & Compatibility Fixes for Real LibreNMS `26.12.0–26.12.2` and Akvorado `2.0.0–2026.12.0` (`PortHealth`, `SpikeInvestigationService`, `LagAnalysisService`, `LanPortInvestigationService`, `BroadcastMulticastService`, `QosAnalysisService`, `OtSecurityService`, `AkvoradoAnalyticsApiService`):**

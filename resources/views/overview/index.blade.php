@@ -93,9 +93,25 @@
             <div>
                 <strong>Akvorado — Network Traffic Overview (Site &amp; Regional)</strong>
             </div>
-            <small class="text-muted">Updated {{ $overview['generatedAt'] }}</small>
+            <small class="text-muted">{{ ($overview['checkedLabel'] ?? '') !== '' ? $overview['checkedLabel'] : ('Updated '.$overview['generatedAt']) }}</small>
         </div>
         <div class="panel-body">
+            @if(!empty($overview['snapshotStale']))
+                <div class="alert alert-warning" role="status" style="margin-top:0;font-size:12px">
+                    <strong>Showing older snapshot:</strong> {{ $overview['checkedLabel'] ?? 'Age unknown' }}.
+                    @if(!empty($overview['snapshotError'])) {{ $overview['snapshotError'] }} @endif
+                </div>
+            @endif
+            @if(!empty($overview['partialNotice']))
+                <div class="alert alert-info" role="status" style="margin-top:12px">{{ $overview['partialNotice'] }}</div>
+            @endif
+            @if(!empty($overview['maintenanceExporters']) || !empty($overview['notCheckedExporters']))
+                <div class="akv-caveat-bar" role="status" style="margin-top:0;font-size:12px">
+                    @if(!empty($overview['notCheckedExporters']))<strong>{{ (int) $overview['notCheckedExporters'] }} not checked</strong>@endif
+                    @if(!empty($overview['notCheckedExporters']) && !empty($overview['maintenanceExporters'])) · @endif
+                    @if(!empty($overview['maintenanceExporters']))<strong>{{ (int) $overview['maintenanceExporters'] }} in maintenance</strong>@endif
+                </div>
+            @endif
             @if(isset($overview['collectorReachable']) && !$overview['collectorReachable'])
                 <div class="alert alert-danger" role="alert" style="margin-top:0;font-size:12px">
                     <strong>Akvorado collector unavailable:</strong> Could not reach the Akvorado Console API; exporter activity and status could not be verified.

@@ -301,6 +301,7 @@ namespace Illuminate\Database\Eloquent {
             public function hasAccess(mixed $user): self { return $this; }
             public function with(mixed $rel): self { return $this; }
             public function orderBy(string $col, string $dir = 'asc'): self { return $this; }
+            public function chunkById(int $count, callable $callback, ?string $column = null): bool { $items = $this->get(); foreach (array_chunk(is_array($items) ? $items : iterator_to_array($items), max(1, $count)) as $c) { if ($callback($c) === false) { return false; } } return true; }
             public function groupBy(string $col): self { return $this; }
             public function select(mixed ...$cols): self { return $this; }
             public function limit(int $n): self { $this->rows = array_slice($this->rows, 0, $n); return $this; }
@@ -1039,7 +1040,7 @@ namespace {
         }
         $f = (string) ($p['filter'] ?? '');
         $dims = $p['dimensions'] ?? [];
-        if ($dims === ['ExporterAddress'] && ($f === 'InIfName = ""' || $f === 'InIfName != ""')) {
+        if ($dims === ['ExporterAddress'] && (str_contains($f, 'InIfName = ""') || str_contains($f, 'InIfName != ""'))) {
             return new Response(502, ['error' => 'timeout']);
         }
         if ($dims === ['ExporterAddress']) {
@@ -1140,6 +1141,9 @@ namespace {
     // For `unknown_in`, return 10 OTHER exporters (truncated at limit=10!) -> dev10 is UNAVAILABLE.
     // For `entering`, return only 2 OTHER exporters (< limit 10, no Other row, complete!) -> dev30 is a REAL 0.0.
     Cache::$store = [];
+    if (class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::class)) {
+        \LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::clearRuntimeCache();
+    }
     Http::$calls = [];
     $tenOtherRows = [];
     $tenOtherPoints = [];
@@ -1160,11 +1164,11 @@ namespace {
             return new Response(200, ['TimeReceived' => time() - 5]);
         }
         $f = (string) ($p['filter'] ?? '');
-        if ($f === 'InIfName = ""') {
+        if (str_contains($f, 'InIfName = ""')) {
             // Truncated at limit=10 (10 other exporters returned, dev10 cut off!)
             return new Response(200, $akvLine($p, $tenOtherRows, $tenOtherAvgs));
         }
-        if ($f === 'InIfName != ""') {
+        if (str_contains($f, 'InIfName != ""')) {
             // Complete (< limit=10, no Other row), dev30 genuinely absent -> real 0.0!
             return new Response(200, $akvLine($p, [['192.0.2.91'], ['192.0.2.92']], [500e6, 400e6]));
         }
@@ -1218,14 +1222,12 @@ namespace {
     $healthSvc->evaluate($viewer);
     $inventory->observedAddresses();
     $urlHash = hash('sha256', 'https://akvorado.example.net');
-    $expectedHealthKey = 'akvorado-flow-v0346-health:'.hash('sha256', 'https://akvorado.example.net:10');
     $expectedObsKey = 'akvorado-flow-v0346-observed-addresses-60-10:'.$urlHash;
-    $enteringCallsDefault = array_filter(Http::$calls, static fn (array $c): bool => ($c['payload']['filter'] ?? '') === 'InIfName != ""');
+    $enteringCallsDefault = array_filter(Http::$calls, static fn (array $c): bool => str_contains((string) ($c['payload']['filter'] ?? ''), 'InIfName != ""'));
     $check(
-        in_array($expectedHealthKey, Cache::$keys, true)
-        && in_array($expectedObsKey, Cache::$keys, true)
+        in_array($expectedObsKey, Cache::$keys, true)
         && count($enteringCallsDefault) === 0,
-        'Default setting preserves exact v0.34.6/main health & inventory cache keys and issues zero entering queries'
+        'Default setting preserves inventory cache key and issues zero entering queries (health uses FleetSnapshot)'
     );
 
     // =========================================================================

@@ -156,8 +156,28 @@ final class DoubleCountingOverviewService
         $schedulerStale = $autoDetectEnabled
             && ($lastFinishedAt === null || $secondsSinceLastRun >= self::STALE_RUN_SECONDS);
 
+        $fleetSummary = null;
+        if (class_exists(FleetSnapshot::class)) {
+            try {
+                $snap = (new FleetSnapshot(new AkvoradoClient(), $this->resolver))->load();
+                if (is_array($snap)) {
+                    $fleetSummary = [
+                        'generated_at' => $snap['generated_at'] ?? null,
+                        'checked_label' => $snap['checked_label'] ?? null,
+                        'is_stale' => ! empty($snap['is_stale']),
+                        'sending_count' => (int) ($snap['sending_count'] ?? 0),
+                        'no_flows_count' => (int) ($snap['no_flows_count'] ?? 0),
+                        'not_checked_count' => (int) ($snap['not_checked_count'] ?? 0),
+                    ];
+                }
+            } catch (\Throwable) {
+                $fleetSummary = null;
+            }
+        }
+
         return [
             'autoDetectEnabled' => $autoDetectEnabled,
+            'fleetSnapshot' => $fleetSummary,
             'limitPerRun' => PluginSettings::autoDetectLimitPerRun(),
             'counts' => $counts,
             'unmappedCount' => count($unmappedRows),

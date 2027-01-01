@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 use App\Models\Device;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 
@@ -18,6 +19,9 @@ use InvalidArgumentException;
  * dependencies as Expected, Newly observed, or Missing communication
  * (e.g. a production machine that suddenly stopped talking to its Historian).
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -321,30 +325,38 @@ final class DependencyMapService
             $resolvedDevice = ['device_id' => (int) $dev->device_id, 'name' => trim((string) ($dev->display ?: $dev->hostname))];
         }
 
-        // Collect authorized exporter IPs in scope.
+        // Collect ALL authorized exporter IPs in scope (chunked; no 500 or 50 limit).
         $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, null, null);
-        $devices = $deviceQuery->limit(500)->get(['device_id', 'hostname', 'ip', 'sysName']);
         $exporterIps = [];
         $exporterEntries = [];
-        foreach ($devices as $d) {
-            $res = $this->resolver->resolve($d);
-            if ($res !== null && ! empty($res['ip'])) {
-                $ipStr = (string) $res['ip'];
-                if (! isset($exporterEntries[$ipStr])) {
-                    $exporterIps[] = $ipStr;
-                    $exporterEntries[$ipStr] = ['ip' => $ipStr, 'device_id' => (int) $d->device_id];
+        $deviceQuery
+            ->select(['device_id', 'hostname', 'ip', 'sysName'])
+            ->orderBy('device_id')
+            ->chunkById(500, function ($devices) use ($viewer, &$exporterIps, &$exporterEntries): void {
+                foreach ($devices as $d) {
+                    if (! Gate::forUser($viewer)->allows('view', $d)) {
+                        continue;
+                    }
+                    $res = $this->resolver->resolve($d);
+                    if ($res !== null && ! empty($res['ip'])) {
+                        $ipStr = (string) $res['ip'];
+                        if (! isset($exporterEntries[$ipStr])) {
+                            $exporterIps[] = $ipStr;
+                            $exporterEntries[$ipStr] = ['ip' => $ipStr, 'device_id' => (int) $d->device_id];
+                        }
+                    }
                 }
-            }
-        }
+            }, 'device_id');
         $exporterIps = array_values(array_unique($exporterIps));
         if ($exporterIps === []) {
-            return ['ok' => false, 'message' => 'No mapped Akvorado exporters found in the selected LibreNMS scope.'];
+            return ['ok' => false, 'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE, 'totalExporters' => 0, 'includedExporters' => 0];
         }
 
-        $selectedEntries = array_slice(array_values($exporterEntries), 0, 50);
-        $mayDoubleCount = RecordMode::modesByExporterIp($selectedEntries) !== [];
-        $scopeFilter = FlowQuery::multiExporterFilter(array_slice($exporterIps, 0, 50), []);
+        $selectedEntries = array_values($exporterEntries);
+        $modesByIp = RecordMode::modesByExporterIp($selectedEntries);
+        $mayDoubleCount = $modesByIp !== [];
+        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
         $fullFilter = '('.$scopeFilter.') AND SrcAddr = '.$srcFilterValue;
 
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
@@ -369,7 +381,7 @@ final class DependencyMapService
             if (is_array($cached)) {
                 $raw = $cached;
             } else {
-                $res = $this->client->postPool([
+                $res = ExporterBatchQuery::pool($this->client, [
                     'baseline' => [
                         'endpoint' => 'graph/sankey',
                         'payload' => [
@@ -386,7 +398,7 @@ final class DependencyMapService
                             'limit' => $depLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
-                ]);
+                ], $scopeFilter, $exporterIps, $modesByIp);
                 $raw = [
                     'baseline' => ! empty($res['baseline']['ok']) ? $res['baseline']['data'] : null,
                     'recent' => ! empty($res['recent']['ok']) ? $res['recent']['data'] : null,
@@ -515,12 +527,15 @@ final class DependencyMapService
 
         return [
             'ok' => true,
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'targetDisplay' => $targetDisplay,
             'sourceFilter' => $srcFilterValue,
             'resolvedDevice' => $resolvedDevice,
             'recentMinutes' => $recentMinutes,
             'baselineDays' => $baselineDays,
             'queryLimit' => $depLimit,
+            'totalExporters' => count($exporterIps),
+            'includedExporters' => count($selectedEntries),
             'truncated' => (is_array($baseRows) && count($baseRows) >= $depLimit) || (is_array($recentRows) && count($recentRows) >= $depLimit),
             'dependencies' => $classified['dependencies'],
             'expectedCount' => $classified['expectedCount'],

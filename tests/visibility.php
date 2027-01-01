@@ -156,8 +156,8 @@ if (is_string($rendered) && strlen($rendered) > 500) {
 
 // Structural guarantees that must hold regardless of rendering: bounded, authorized listing.
 $inventoryController = (string) file_get_contents(__DIR__.'/../src/Http/Controllers/ExporterInventoryController.php');
-verify(str_contains($inventoryController, 'hasAccess(') && str_contains($inventoryController, "Gate::allows('view',")
-    && str_contains($inventoryController, 'simplePaginate(40)'), 'scoped and bounded database listing');
+verify(str_contains($inventoryController, 'hasAccess(') && str_contains($inventoryController, "allows('view',")
+    && str_contains($inventoryController, 'PER_PAGE = 50') && str_contains($inventoryController, 'chunkById('), 'scoped and bounded database listing');
 $routes = (string) file_get_contents(__DIR__.'/../routes/web.php');
 verify(str_contains($routes, "->name('akvorado.exporters')") && str_contains($routes, "['web', 'auth']"),
     'authenticated inventory route');

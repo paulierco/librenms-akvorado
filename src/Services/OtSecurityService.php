@@ -19,6 +19,9 @@ use Illuminate\Support\Facades\Log;
  * direct OT <-> Internet traffic, possible unauthorized remote access to OT assets,
  * and new OT communication relationships.
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -386,33 +389,36 @@ final class OtSecurityService
         $mapped = [];
         $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
-        $devices = $deviceQuery->orderBy('hostname')->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
-
-        foreach ($devices as $device) {
-            if (! Gate::forUser($viewer)->allows('view', $device)) {
-                continue;
-            }
-            $resolved = $this->resolver->resolve($device);
-            if ($resolved === null || empty($resolved['ip'])) {
-                continue;
-            }
-            $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
-            if ($canonical === null || isset($mapped[$canonical])) {
-                continue;
-            }
-            $mapped[$canonical] = [
-                'ip' => (string) $resolved['ip'],
-                'device_id' => (int) $device->device_id,
-                'hostname' => trim((string) ($device->display ?: $device->hostname ?: 'Device #'.$device->device_id)),
-            ];
-        }
+        $deviceQuery
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'ip'])
+            ->orderBy('device_id')
+            ->chunkById(500, function ($devices) use ($viewer, &$mapped): void {
+                foreach ($devices as $device) {
+                    if (! Gate::forUser($viewer)->allows('view', $device)) {
+                        continue;
+                    }
+                    $resolved = $this->resolver->resolve($device);
+                    if ($resolved === null || empty($resolved['ip'])) {
+                        continue;
+                    }
+                    $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
+                    if ($canonical === null || isset($mapped[$canonical])) {
+                        continue;
+                    }
+                    $mapped[$canonical] = [
+                        'ip' => (string) $resolved['ip'],
+                        'device_id' => (int) $device->device_id,
+                        'hostname' => trim((string) ($device->display ?: $device->hostname ?: 'Device #'.$device->device_id)),
+                    ];
+                }
+            }, 'device_id');
 
         $totalMapped = count($mapped);
         if ($totalMapped === 0) {
             return [
                 'ok' => true,
                 'empty' => true,
-                'message' => 'No authorized LibreNMS devices in this scope have an Akvorado exporter mapping.',
+                'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE,
                 'zonesConfigured' => $zones !== [],
                 'zones' => $zones,
                 'totalMapped' => 0,
@@ -420,10 +426,10 @@ final class OtSecurityService
             ];
         }
 
-        $observed = $this->inventory->observedAddresses();
-        $selected = GlobalTrafficService::selectExporters($mapped, $observed['rates'] ?? [], GlobalTrafficService::MAX_EXPORTERS);
+        $selected = GlobalTrafficService::selectExporters($mapped, []);
         $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
-        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, []);
+        $modesByIp = RecordMode::modesByExporterIp($selected);
+        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
 
         $otPortOrs = array_map(static fn (int|string $p): string => 'DstPort = '.(int) $p, array_keys(self::OT_PORTS));
         $otPortFilter = $scopeFilter.' AND ('.implode(' OR ', $otPortOrs).')';
@@ -477,7 +483,7 @@ final class OtSecurityService
                         ],
                     ],
                 ];
-                $responses = $this->client->postPool($requests);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, $scopeFilter, $exporterIps, $modesByIp);
                 $raw = [];
                 foreach ($responses as $k => $res) {
                     $raw[$k] = $res['ok'] ? $res['data'] : null;
@@ -688,6 +694,7 @@ final class OtSecurityService
             'ok' => true,
             'empty' => false,
             'message' => '',
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'zonesConfigured' => $zones !== [],
             'zones' => $zones,
             'totalMapped' => $totalMapped,

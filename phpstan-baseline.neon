@@ -1,0 +1,1627 @@
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/AkvoradoFlowServiceProvider.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Hooks/AkvoradoSettings.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Hooks/DeviceOverview.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Hooks/PortTab.php
+
+		-
+			message: '#^Offset ''auto_exporter…'' on non\-empty\-array\<string, mixed\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Http/Controllers/AkvoradoSettingsController.php
+
+		-
+			message: '#^Offset ''latestCustom'' on array\{ok\: false, conflict\: true, latestCustom\: string, error\: ''Custom port names…''\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Http/Controllers/AkvoradoSettingsController.php
+
+		-
+			message: '#^Offset ''url'' on array\{ok\: true, url\: string, returnedToAuto\: list\<int\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Http/Controllers/AkvoradoSettingsController.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Http/Controllers/AkvoradoSettingsController.php
+
+		-
+			message: '#^Offset ''site'' on non\-empty\-array\<string, mixed\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Http/Controllers/ExporterInventoryController.php
+
+		-
+			message: '#^Offset ''state'' on non\-empty\-array\<string, mixed\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Http/Controllers/ExporterInventoryController.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Mcp/McpInputValidator.php
+
+		-
+			message: '#^Comparison operation "\>" between int\<1, max\> and 0 is always true\.$#'
+			identifier: greater.alwaysTrue
+			count: 1
+			path: src/Mcp/McpResponseFormatter.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<T\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 2
+			path: src/Mcp/McpResponseFormatter.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Mcp/Tools/AbstractAkvoradoTool.php
+
+		-
+			message: '#^Method LibreNMS\\Plugins\\AkvoradoFlow\\Mcp\\Tools\\FindDevicesAndPortsTool\:\:execute\(\) never returns Laravel\\Mcp\\Response so it can be removed from the return type\.$#'
+			identifier: return.unusedType
+			count: 1
+			path: src/Mcp/Tools/FindDevicesAndPortsTool.php
+
+		-
+			message: '#^Offset ''bps'' on array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\} in isset\(\) always exists and is not nullable\.$#'
+			identifier: isset.offset
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Offset ''byPair'' on array\{byPair\: array\<string, array\{ports\: list\<array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\}\>, more\: int\}\>, bySource\: array\<string, array\{ports\: list\<array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\}\>, more\: int\}\>, byDestination\: array\<string, array\{ports\: list\<array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\}\>, more\: int\}\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Offset ''label'' on array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Offset ''port'' on array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Offset ''proto'' on array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Offset ''service_name'' on array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Offset ''service_name_source'' on array\{proto\: string, protoNum\: string\|null, port\: string, label\: string, service\: string\|null, bps\: float\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Mcp/Tools/GetConversationsTool.php
+
+		-
+			message: '#^Offset ''hiddenCount'' on array\{rows\: list\<array\<string, mixed\>\>, hiddenCount\: int, unconfiguredCount\: int, showingUnconfigured\: bool\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetExporterHealthTool.php
+
+		-
+			message: '#^Offset ''bpsStatus'' on non\-empty\-array\<string, mixed\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetTrafficAnomaliesTool.php
+
+		-
+			message: '#^Offset ''ppsStatus'' on non\-empty\-array\<string, mixed\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Mcp/Tools/GetTrafficAnomaliesTool.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Services/AkvoradoAnalyticsApiService.php
+
+		-
+			message: '#^Call to function array_is_list\(\) with array\<string, mixed\> will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: src/Services/AkvoradoClient.php
+
+		-
+			message: '#^Offset ''endpoint'' on array\{endpoint\: string, payload\: array\<string, mixed\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AkvoradoClient.php
+
+		-
+			message: '#^Call to function is_int\(\) with int will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Call to function is_int\(\) with null will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Call to function is_numeric\(\) with float will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''boundedLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''dimensionsLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Comparison operation "\>" between 20\|int\<60, 600\> and 0 is always true\.$#'
+			identifier: greater.alwaysTrue
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Comparison operation "\>" between int\<60, 600\> and 0 is always true\.$#'
+			identifier: greater.alwaysTrue
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Expression on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.expr
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{key\: string, label\: string, bps\: float, extra\?\: array\<string, mixed\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''key'' on array\{key\: string, label\: string, bps\: float, extra\?\: array\<string, mixed\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''key'' on array\{key\: string, label\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''label'' on array\{key\: string, label\: string, bps\: float, extra\?\: array\<string, mixed\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''nullableSamples'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''partialTailExcluded'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} in empty\(\) does not exist\.$#'
+			identifier: empty.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''plot'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''serviceAlternatives'' on array\{label\: string, value\: float, service\: string\|null, service_name\: string\|null, service_name_source\: string\|null, serviceTooltip\: string\|null, serviceAlternatives\: list\<string\>, serviceIsCustom\: bool, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''serviceIsCustom'' on array\{label\: string, value\: float, service\: string\|null, service_name\: string\|null, service_name_source\: string\|null, serviceTooltip\: string\|null, serviceAlternatives\: list\<string\>, serviceIsCustom\: bool, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''states'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''timestamps'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''ts'' on array\{ts\: int, value\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset ''value'' on array\{ts\: int, value\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Offset int\<0, max\> on array\{\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<array\<string, mixed\>\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Result of \|\| is always false\.$#'
+			identifier: booleanOr.alwaysFalse
+			count: 2
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Result of \|\| is always true\.$#'
+			identifier: booleanOr.alwaysTrue
+			count: 2
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between mixed and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 4
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between non\-empty\-list\<float\<0\.0, 1\.7976931348623157E\+308\>\> and array\{\} will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 3
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Unreachable statement \- code above always terminates\.$#'
+			identifier: deadCode.unreachable
+			count: 1
+			path: src/Services/AnomalyDetectionService.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/AutoDoubleCountingService.php
+
+		-
+			message: '#^Call to function is_array\(\) with list\<string\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/AutoDoubleCountingService.php
+
+		-
+			message: '#^Call to function is_numeric\(\) with int will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/AutoDoubleCountingService.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/AutoDoubleCountingService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''App\\\\Models\\\\Eventlog'' and ''log'' will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: src/Services/AutoDoubleCountingService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Device and App\\Models\\Device will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 2
+			path: src/Services/AutoDoubleCountingService.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between ''unknown'' and ''unknown'' will always evaluate to true\.$#'
+			identifier: identical.alwaysTrue
+			count: 1
+			path: src/Services/AutoDoubleCountingService.php
+
+		-
+			message: '#^Offset ''bcast_pps'' on array\{port_id\: int, ifName\: string, ifAlias\?\: string, bcast_pps\: float, mcast_pps\: float, ucast_pps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Offset ''ifName'' on array\{port_id\: int, ifName\: string, ifAlias\?\: string, bcast_pps\: float, mcast_pps\: float, ucast_pps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Offset ''mcast_pps'' on array\{port_id\: int, ifName\: string, ifAlias\?\: string, bcast_pps\: float, mcast_pps\: float, ucast_pps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Offset ''port'' on array\{protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Offset ''port_id'' on array\{port_id\: int, ifName\: string, ifAlias\?\: string, bcast_pps\: float, mcast_pps\: float, ucast_pps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Offset ''protocol'' on array\{protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Offset ''ucast_pps'' on array\{port_id\: int, ifName\: string, ifAlias\?\: string, bcast_pps\: float, mcast_pps\: float, ucast_pps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/BroadcastMulticastService.php
+
+		-
+			message: '#^Call to function is_int\(\) with int will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/CapacityForecastService.php
+
+		-
+			message: '#^Call to function is_numeric\(\) with float will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/CapacityForecastService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with App\\Models\\Port and ''metricIdentity'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/CapacityForecastService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{ts\: int, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/CapacityForecastService.php
+
+		-
+			message: '#^Offset ''ts'' on array\{ts\: int, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/CapacityForecastService.php
+
+		-
+			message: '#^Call to function is_string\(\) with null will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 2
+			path: src/Services/DependencyMapService.php
+
+		-
+			message: '#^Comparison operation "\>" between 20\|int\<30, 300\> and 0 is always true\.$#'
+			identifier: greater.alwaysTrue
+			count: 1
+			path: src/Services/DependencyMapService.php
+
+		-
+			message: '#^Offset ''expected''\|''missing''\|''newly_observed'' on array\{missing\: 0, newly_observed\: 1, expected\: 2\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/DependencyMapService.php
+
+		-
+			message: '#^Offset ''ianaName'' on array\{destination\: string, protocol\: string, port\: string, bps\: float\}\|null on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/DependencyMapService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Port and App\\Models\\Port will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Instanceof between Throwable and Throwable will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''allBps'' on array\{complete\: true, snmpBps\: float, allBps\: float, leavingBps\: float, enteringBps\: float, incompleteReason\?\: string\|null\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''enteringBps'' on array\{complete\: true, snmpBps\: float, allBps\: float, leavingBps\: float, enteringBps\: float, incompleteReason\?\: string\|null\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''ifName'' on array\{ifName\: string, snmpBps\: float, probablyInterUnit\?\: bool\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''ifName'' on array\{ifName\: string, snmpBps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''leavingBps'' on array\{complete\: true, snmpBps\: float, allBps\: float, leavingBps\: float, enteringBps\: float, incompleteReason\?\: string\|null\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''snmpBps'' on array\{complete\: true, snmpBps\: float, allBps\: float, leavingBps\: float, enteringBps\: float, incompleteReason\?\: string\|null\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''snmpBps'' on array\{ifName\: string, snmpBps\: float, allBps\: float, leavingBps\: float, enteringBps\: float, mayBelongToLag\?\: bool, flowRecords\?\: float\|null\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''snmpBps'' on array\{ifName\: string, snmpBps\: float, probablyInterUnit\?\: bool\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Offset ''snmpBps'' on array\{ifName\: string, snmpBps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/DoubleCountingCheckService.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/DoubleCountingOverviewService.php
+
+		-
+			message: '#^Instanceof between App\\Models\\Device and App\\Models\\Device will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 2
+			path: src/Services/DoubleCountingOverviewService.php
+
+		-
+			message: '#^Instanceof between stdClass and App\\Models\\Device will always evaluate to false\.$#'
+			identifier: instanceof.alwaysFalse
+			count: 1
+			path: src/Services/DoubleCountingOverviewService.php
+
+		-
+			message: '#^Match arm comparison between ''set_entering'' and ''set_entering'' is always true\.$#'
+			identifier: match.alwaysTrue
+			count: 1
+			path: src/Services/DoubleCountingOverviewService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between mixed and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: src/Services/EndpointLocator.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/ExporterBatchQuery.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/ExporterGroupScanner.php
+
+		-
+			message: '#^Parameter \#1 \$array \(non\-empty\-list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/ExporterGroupScanner.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''Illuminate\\\\Support\\\\Facades\\\\DB'' and ''__callStatic'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/ExporterHealthService.php
+
+		-
+			message: '#^Offset ''addresses'' on array\{ok\: bool, addresses\: array\<string, bool\>, names\: array\<string, bool\>, message\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/ExporterHealthService.php
+
+		-
+			message: '#^Offset ''message'' on array\{ok\: bool, addresses\: array\<string, bool\>, names\: array\<string, bool\>, message\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/ExporterHealthService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''boundedLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/ExporterInventory.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''dimensionsLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/ExporterInventory.php
+
+		-
+			message: '#^Offset ''confirmed'' on array\{ip\: string, method\: string, confirmed\: bool\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/ExporterInventory.php
+
+		-
+			message: '#^Offset ''minutes'' on array\{ok\: bool, addresses\: array\<string, bool\>, rates\?\: array\<string, float\>, truncated\?\: bool, minutes\: int, message\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/ExporterInventory.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/ExporterResolver.php
+
+		-
+			message: '#^Call to function is_string\(\) with null will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 2
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Comparison operation "\>" between 20\|int\<60, 600\> and 0 is always true\.$#'
+			identifier: greater.alwaysTrue
+			count: 1
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''daysAgo'' on array\{sliceIndex\: int, daysAgo\: int, flows\: list\<array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\}\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''destination'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''flows'' on array\{sliceIndex\: int, daysAgo\: int, flows\: list\<array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\}\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''ianaName'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''port'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''protocol'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''sliceIndex'' on array\{sliceIndex\: int, daysAgo\: int, flows\: list\<array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\}\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Offset ''source'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/FirewallMigrationService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between non\-empty\-string and '''' will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: src/Services/FleetSnapshot.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/FlowCoverage.php
+
+		-
+			message: '#^Offset ''ifName'' on array\{port_id\: int, ifIndex\: int, ifName\: string, membership\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowCoverage.php
+
+		-
+			message: '#^Offset ''ifName'' on array\{port_id\: int, ifIndex\: int, ifName\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowCoverage.php
+
+		-
+			message: '#^Offset ''port_id'' on array\{port_id\: int, ifIndex\: int, ifName\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowCoverage.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 2
+			path: src/Services/FlowCoverage.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between ''not_observed'' and ''not_observed'' will always evaluate to true\.$#'
+			identifier: identical.alwaysTrue
+			count: 1
+			path: src/Services/FlowCoverage.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''consoleConfiguration'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/FlowDiagnostics.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''latestFlowInfo'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/FlowDiagnostics.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''postPool'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/FlowDiagnostics.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\ExporterResolver and ''hasInvalidMap'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/FlowDiagnostics.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\{in\?\: string\|null, out\?\: string\|null, bps\?\: float\} will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Call to function is_array\(\) with list\<float\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Call to function is_numeric\(\) with float will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Call to function is_string\(\) with null will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Comparison operation "\>\=" between int\<2, max\> and 2 is always true\.$#'
+			identifier: greaterOrEqual.alwaysTrue
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''bps'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''bps'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''destination'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''destination'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''ianaName'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''label'' on array\{label\: string, samples\: list\<float\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''lagLabel'' on array\{lagPortId\: int, lagIfName\: string, lagLabel\: string, lagAlias\?\: string, isLag\: bool\} in isset\(\) always exists and is not nullable\.$#'
+			identifier: isset.offset
+			count: 2
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''lagPortId'' on array\{lagPortId\: int, lagIfName\: string, lagLabel\: string, lagAlias\?\: string, isLag\: bool\} in isset\(\) always exists and is not nullable\.$#'
+			identifier: isset.offset
+			count: 2
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''plot'' on array\{label\: string, samples\: list\<float\>\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''port'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''protocol'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''samples'' on array\{label\: string, samples\: list\<float\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''source'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Offset ''source'' on array\{source\: string, destination\: string, protocol\: string, port\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Parameter \#1 \$array \(non\-empty\-list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 2
+			path: src/Services/FlowFormatter.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/FlowQuery.php
+
+		-
+			message: '#^Instanceof between Throwable and Throwable will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: src/Services/GlobalTrafficService.php
+
+		-
+			message: '#^Offset ''addresses'' on array\{ok\: bool, addresses\: array\<string, bool\>, rates\: array\<string, float\>, truncated\: bool, minutes\: int, message\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/GlobalTrafficService.php
+
+		-
+			message: '#^Offset ''destination'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/GlobalTrafficService.php
+
+		-
+			message: '#^Offset ''rates'' on array\{ok\: bool, addresses\: array\<string, bool\>, rates\: array\<string, float\>, truncated\: bool, minutes\: int, message\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/GlobalTrafficService.php
+
+		-
+			message: '#^Offset ''source'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/GlobalTrafficService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/GlobalTrafficService.php
+
+		-
+			message: '#^Match expression does not handle remaining value\: mixed$#'
+			identifier: match.unhandled
+			count: 1
+			path: src/Services/IncidentCsv.php
+
+		-
+			message: '#^Call to function is_int\(\) with int will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 2
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Call to function is_numeric\(\) with float will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Offset ''category'' on array\{ts\: int, source\: string, category\: string, title\: string, detail\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Offset ''ip'' on array\{ip\: non\-falsy\-string, method\: string, confirmed\: bool\} in empty\(\) always exists and is not falsy\.$#'
+			identifier: empty.offset
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Offset ''source'' on array\{ts\: int, source\: string, category\: string, title\: string, detail\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Offset ''title'' on array\{ts\: int, source\: string, category\: string, title\: string, detail\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Offset ''ts'' on array\{ts\: int, source\: string, category\: string, title\: string, detail\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Offset ''ts'' on array\{ts\: int, value\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Offset ''value'' on array\{ts\: int, value\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 4
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between array\{ip\: non\-falsy\-string, method\: string, confirmed\: bool\} and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between int\<0, max\> and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: src/Services/IncidentTimelineService.php
+
+		-
+			message: '#^Static property App\\View\\Components\\Device\\PageTabs\:\:\$tabsClasses \(array\<string, class\-string\>\) on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.property
+			count: 1
+			path: src/Services/InvestigationContext.php
+
+		-
+			message: '#^Offset ''port'' on array\{label\: string, value\: float, service\: string\|null, proto\: string\|null, port\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/InvestigationPresets.php
+
+		-
+			message: '#^Offset ''value'' on array\{label\: string, value\: float, service\: string\|null, proto\: string\|null, port\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/InvestigationPresets.php
+
+		-
+			message: '#^Parameter \#1 \$array \(array\{period\: 60, metric\: ''l3bps'', proto\: ''17'', dimension\: ''Dscp''\|''DstPort''\}\) to function array_filter does not contain falsy values, the array will always stay the same\.$#'
+			identifier: arrayFilter.same
+			count: 1
+			path: src/Services/InvestigationPresets.php
+
+		-
+			message: '#^Offset ''ifType'' on array\{port_id\: int\<1, max\>, ifName\: non\-empty\-string, ifAlias\: string\|null, vlan\: int\<1, max\>\|null, last_seen_ts\: int, ifType\: string, source\: ''fdb''\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/IpEnricher.php
+
+		-
+			message: '#^Offset ''last_seen_ts'' on array\{port_id\: int\<1, max\>, ifName\: non\-empty\-string, ifAlias\: string\|null, vlan\: int\<1, max\>\|null, last_seen_ts\: int, ifType\: string, source\: ''fdb''\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/IpEnricher.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between mixed and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: src/Services/IpEnricher.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between non\-empty\-array\<int\<1, max\>, true\> and array\{\} will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: src/Services/IpEnricher.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>device" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 3
+			path: src/Services/IpEnricher.php
+
+		-
+			message: '#^Comparison operation "\<\=" between int\<1, 4\> and 4 is always true\.$#'
+			identifier: smallerOrEqual.alwaysTrue
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Expression on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.expr
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Offset ''destination'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Offset ''source'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 2
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Property LibreNMS\\Plugins\\AkvoradoFlow\\Services\\IpInvestigatorService\:\:\$inventory is never read, only written\.$#'
+			identifier: property.onlyWritten
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Static property App\\View\\Components\\Device\\PageTabs\:\:\$tabsClasses \(array\<string, class\-string\>\) on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.property
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between mixed and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 2
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>device" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: src/Services/IpInvestigatorService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''App\\\\Models\\\\Port'' and ''statistics'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with App\\Models\\Port and ''metricIdentity'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Offset ''avg'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Offset ''ifName'' on array\{ifName\: string, up\?\: bool\|null, oper_status\?\: string, speed_bps\: float, rate_bps\: float, errors_rate\?\: float, discards_rate\?\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Offset ''rate_bps'' on array\{ifName\: string, up\?\: bool\|null, oper_status\?\: string, speed_bps\: float, rate_bps\: float, errors_rate\?\: float, discards_rate\?\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Offset ''speed_bps'' on array\{ifName\: string, up\?\: bool\|null, oper_status\?\: string, speed_bps\: float, rate_bps\: float, errors_rate\?\: float, discards_rate\?\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Offset ''speed_bps'' on array\{ifName\?\: string, rate_bps\?\: float, in_bps\?\: float, out_bps\?\: float, speed_bps\: float, up\?\: bool\|null, oper_status\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Parameter \#1 \$memberPort of method LibreNMS\\Plugins\\AkvoradoFlow\\Services\\LagAnalysisService\:\:readMemberHistoricalRrd\(\) expects App\\Models\\Port, stdClass given\.$#'
+			identifier: argument.type
+			count: 1
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between float and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: src/Services/LagAnalysisService.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between non\-empty\-array\<int\<1, max\>, array\{port_id\: int\<1, max\>, ifIndex\: int, ifName\: non\-empty\-string, ifType\: ''ethernetCsmacd'', ifDescr\: string, ifAlias\: string\}\> and array\{\} will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: src/Services/LagMembers.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between non\-empty\-list\<int\<1, max\>\> and array\{\} will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 2
+			path: src/Services/LagMembers.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''LibreNMS\\\\Plugins\\\\AkvoradoFlow\\\\Services\\\\LagAnalysisService'' and ''readPortHistoricalR…'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Offset ''avg'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Offset ''discardsAvailable'' on array\{utilPct\: float\|null, inErrors\: int, outErrors\: int, inDiscards\: int, outDiscards\: int, duplex\: string\|null, opticalDbm\: float\|null, opticalLowLimit\?\: float\|null, \.\.\.\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Offset ''inDiscards'' on array\{utilPct\: float\|null, inErrors\: int, outErrors\: int, inDiscards\: int, outDiscards\: int, duplex\: string\|null, opticalDbm\: float\|null, opticalLowLimit\?\: float\|null, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Offset ''inErrors'' on array\{utilPct\: float\|null, inErrors\: int, outErrors\: int, inDiscards\: int, outDiscards\: int, duplex\: string\|null, opticalDbm\: float\|null, opticalLowLimit\?\: float\|null, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Offset ''outDiscards'' on array\{utilPct\: float\|null, inErrors\: int, outErrors\: int, inDiscards\: int, outDiscards\: int, duplex\: string\|null, opticalDbm\: float\|null, opticalLowLimit\?\: float\|null, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Offset ''outErrors'' on array\{utilPct\: float\|null, inErrors\: int, outErrors\: int, inDiscards\: int, outDiscards\: int, duplex\: string\|null, opticalDbm\: float\|null, opticalLowLimit\?\: float\|null, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Ternary operator condition is always true\.$#'
+			identifier: ternary.alwaysTrue
+			count: 1
+			path: src/Services/LanPortInvestigationService.php
+
+		-
+			message: '#^Call to function is_int\(\) with int will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/OptionalDbLookup.php
+
+		-
+			message: '#^Call to function property_exists\(\) with PDOException and ''errorInfo'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/OptionalDbLookup.php
+
+		-
+			message: '#^Comparison operation "\>" between int\<15, 300\> and 0 is always true\.$#'
+			identifier: greater.alwaysTrue
+			count: 1
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{source\: string, destination\: string, protocol\?\: string, port\?\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Offset ''destination'' on array\{key\: string, label\: string, bps\: float, extra\?\: array\<string, mixed\>\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Offset ''destination'' on array\{source\: string, destination\: string, protocol\?\: string, port\?\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Offset ''source'' on array\{key\: string, label\: string, bps\: float, extra\?\: array\<string, mixed\>\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Offset ''source'' on array\{source\: string, destination\: string, protocol\?\: string, port\?\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Property LibreNMS\\Plugins\\AkvoradoFlow\\Services\\OtSecurityService\:\:\$inventory is never read, only written\.$#'
+			identifier: property.onlyWritten
+			count: 1
+			path: src/Services/OtSecurityService.php
+
+		-
+			message: '#^Offset ''local_if'' on array\{local_device_id\: int, local_if\: string, remote_device_id\: int, remote_hostname\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/PathInvestigationService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/PathInvestigationService.php
+
+		-
+			message: '#^Property LibreNMS\\Plugins\\AkvoradoFlow\\Services\\PathInvestigationService\:\:\$inventory is never read, only written\.$#'
+			identifier: property.onlyWritten
+			count: 1
+			path: src/Services/PathInvestigationService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>ifName" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: src/Services/PathInvestigationService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''boundedLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/PeriodComparison.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''dimensionsLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/PeriodComparison.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''postPool'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/PeriodComparison.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<string, mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 3
+			path: src/Services/PluginSettings.php
+
+		-
+			message: '#^Property App\\Models\\Plugin\:\:\$settings \(array\<string, mixed\>\) on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.property
+			count: 3
+			path: src/Services/PluginSettings.php
+
+		-
+			message: '#^Method LibreNMS\\Plugins\\AkvoradoFlow\\Services\\PortNameResolver\:\:indexCustomEntries\(\) should return array\{TCP\: array\<string, array\{lineIndex\: int, lineNumber\: int, protocol\: string, bothProtocols\: bool, port\: string, name\: string\}\>, UDP\: array\<string, array\{lineIndex\: int, lineNumber\: int, protocol\: string, bothProtocols\: bool, port\: string, name\: string\}\>\} but returns array\{TCP\: array\<int, array\{lineIndex\: int\<0, max\>, lineNumber\: int\<1, max\>, protocol\: ''''\|''TCP''\|''UDP'', bothProtocols\: bool, port\: decimal\-int\-string&non\-falsy\-string, name\: non\-empty\-string\}\>, UDP\: array\<int, array\{lineIndex\: int\<0, max\>, lineNumber\: int\<1, max\>, protocol\: ''''\|''TCP''\|''UDP'', bothProtocols\: bool, port\: decimal\-int\-string&non\-falsy\-string, name\: non\-empty\-string\}\>\}\.$#'
+			identifier: return.type
+			count: 1
+			path: src/Services/PortNameResolver.php
+
+		-
+			message: '#^Method LibreNMS\\Plugins\\AkvoradoFlow\\Services\\PortNameResolver\:\:parseCustomNames\(\) should return array\{tcp\: array\<string, string\>, udp\: array\<string, string\>, entries\: int, errors\: list\<array\{line\: int, reason\: string\}\>\} but returns array\{tcp\: array\<int, non\-empty\-string\>, udp\: array\<int, non\-empty\-string\>, entries\: int\<0, max\>, errors\: list\<array\{line\: int\<1, max\>, reason\: non\-falsy\-string\}\>\}\.$#'
+			identifier: return.type
+			count: 1
+			path: src/Services/PortNameResolver.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 2
+			path: src/Services/PortNameResolver.php
+
+		-
+			message: '#^Parameter \#1 \$array \(non\-empty\-list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/PortNameResolver.php
+
+		-
+			message: '#^Call to function method_exists\(\) with App\\Models\\Port and ''metricIdentity'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/PortTrafficHistory.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''boundedLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/PortVisibility.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''dimensionsLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/PortVisibility.php
+
+		-
+			message: '#^Expression on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.expr
+			count: 1
+			path: src/Services/QosAnalysisService.php
+
+		-
+			message: '#^Offset ''avg'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/QosAnalysisService.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/RecordMode.php
+
+		-
+			message: '#^Offset ''device_id'' on array\{ip\: string, device_id\: int\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/RecordMode.php
+
+		-
+			message: '#^Offset ''ip'' on array\{ip\: string, device_id\: int\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/RecordMode.php
+
+		-
+			message: '#^Parameter \#1 \$array \(non\-empty\-list\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/SankeyDiagram.php
+
+		-
+			message: '#^Parameter \#1 \$user of method LibreNMS\\Plugins\\AkvoradoFlow\\Services\\SavedInvestigationViews\:\:stored\(\) expects App\\Models\\User, stdClass given\.$#'
+			identifier: argument.type
+			count: 2
+			path: src/Services/SavedInvestigationViews.php
+
+		-
+			message: '#^Parameter \#1 \$user of static method App\\Models\\UserPref\:\:forgetPref\(\) expects App\\Models\\User, stdClass given\.$#'
+			identifier: argument.type
+			count: 1
+			path: src/Services/SavedInvestigationViews.php
+
+		-
+			message: '#^Parameter \#1 \$user of static method App\\Models\\UserPref\:\:setPref\(\) expects App\\Models\\User, stdClass given\.$#'
+			identifier: argument.type
+			count: 2
+			path: src/Services/SavedInvestigationViews.php
+
+		-
+			message: '#^Call to function array_key_exists\(\) with ''rate_bps'' and array\{device_id\: int, location_id\: int\|null, location_name\: string, groups\: list\<array\{id\: int, name\: string\}\>, os\: string, role\: string, active\: bool, expected\?\: bool, \.\.\.\} will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Expression on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.expr
+			count: 1
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Offset ''avg'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Offset ''groups'' on array\{device_id\: int, location_id\: int\|null, location_name\: string, groups\: list\<array\{id\: int, name\: string\}\>, os\: string, role\: string, active\: bool, expected\?\: bool, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Offset ''location_name'' on array\{device_id\: int, location_id\: int\|null, location_name\: string, groups\: list\<array\{id\: int, name\: string\}\>, os\: string, role\: string, active\: bool, expected\?\: bool, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Offset ''os'' on array\{device_id\: int, location_id\: int\|null, location_name\: string, groups\: list\<array\{id\: int, name\: string\}\>, os\: string, role\: string, active\: bool, expected\?\: bool, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Offset ''role'' on array\{device_id\: int, location_id\: int\|null, location_name\: string, groups\: list\<array\{id\: int, name\: string\}\>, os\: string, role\: string, active\: bool, expected\?\: bool, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<string\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: src/Services/SiteRegionalOverviewService.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between int\<1, 2147483647\> and null will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: src/Services/SnmpHistory.php
+
+		-
+			message: '#^Offset ''avg'' on array\{samples\: list\<float\>, nullableSamples\: list\<float\|null\>, states\: list\<string\>, missingCount\: int, labels\: list\<string\>, avg\: float, min\: float, max\: float, \.\.\.\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/SpikeInvestigationService.php
+
+		-
+			message: '#^Offset ''bps'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 5
+			path: src/Services/SpikeInvestigationService.php
+
+		-
+			message: '#^Offset ''destination'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 4
+			path: src/Services/SpikeInvestigationService.php
+
+		-
+			message: '#^Offset ''source'' on array\{source\: string, destination\: string, bps\: float\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 4
+			path: src/Services/SpikeInvestigationService.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''boundedLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''dimensionsLimit'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 3
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with LibreNMS\\Plugins\\AkvoradoFlow\\Services\\AkvoradoClient and ''postPool'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Offset ''ifName'' on array\{port_id\: int, ifIndex\: int, ifName\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Offset ''label'' on array\{label\: string, samples\: list\<float\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Offset ''plot'' on array\{label\: string, samples\: list\<float\>\} on left side of \?\? does not exist\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Offset ''port_id'' on array\{port_id\: int, ifIndex\: int, ifName\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Offset ''samples'' on array\{label\: string, samples\: list\<float\>\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Offset ''series'' on array\{labels\: list\<string\>, series\: list\<array\{label\: string, samples\: list\<float\>\}\>, unit\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 3
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between int\<1, 2147483647\> and null will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: src/Services/TrafficService.php
+
+		-
+			message: '#^Right side of && is always true\.$#'
+			identifier: booleanAnd.rightAlwaysTrue
+			count: 1
+			path: src/Tabs/AkvoradoTab.php

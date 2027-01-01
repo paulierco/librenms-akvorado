@@ -30,6 +30,9 @@ if (! class_exists(AutoDetectionStore::class, false) && is_file(__DIR__.'/AutoDe
 if (! class_exists(AutoDetectionLock::class, false) && is_file(__DIR__.'/AutoDetectionLock.php')) {
     require_once __DIR__.'/AutoDetectionLock.php';
 }
+if (! class_exists(ExporterGroupScanner::class, false) && is_file(__DIR__.'/ExporterGroupScanner.php')) {
+    require_once __DIR__.'/ExporterGroupScanner.php';
+}
 
 /**
  * Automatic fleet-wide double-counting detection engine (v0.40.0).
@@ -1273,34 +1276,8 @@ final class AutoDoubleCountingService
         $qLimit = max(1, count($rawIps));
 
         $pairReqs = [
-            'entering' => [
-                'endpoint' => 'graph/line',
-                'payload' => [
-                    'start' => $startIso,
-                    'end' => $endIso,
-                    'filter' => '('.$expClause.') AND InIfName != ""',
-                    'dimensions' => ['ExporterAddress'],
-                    'limit' => $qLimit,
-                    'limitType' => 'avg',
-                    'units' => 'l3bps',
-                    'points' => 12,
-                    'bidirectional' => false,
-                ],
-            ],
-            'leaving' => [
-                'endpoint' => 'graph/line',
-                'payload' => [
-                    'start' => $startIso,
-                    'end' => $endIso,
-                    'filter' => '('.$expClause.') AND InIfName = ""',
-                    'dimensions' => ['ExporterAddress'],
-                    'limit' => $qLimit,
-                    'limitType' => 'avg',
-                    'units' => 'l3bps',
-                    'points' => 12,
-                    'bidirectional' => false,
-                ],
-            ],
+            'entering' => ExporterGroupScanner::lineRequest($rawIps, $startIso, $endIso, 'l3bps', 'InIfName != ""', 12),
+            'leaving' => ExporterGroupScanner::lineRequest($rawIps, $startIso, $endIso, 'l3bps', 'InIfName = ""', 12),
         ];
 
         $queries = 2;
@@ -1341,20 +1318,7 @@ final class AutoDoubleCountingService
             $t1 = microtime(true);
             try {
                 $fpsMap = $this->client->postPool([
-                    'fps' => [
-                        'endpoint' => 'graph/line',
-                        'payload' => [
-                            'start' => $startIso,
-                            'end' => $endIso,
-                            'filter' => $expClause,
-                            'dimensions' => ['ExporterAddress'],
-                            'limit' => $qLimit,
-                            'limitType' => 'avg',
-                            'units' => 'fps',
-                            'points' => 12,
-                            'bidirectional' => false,
-                        ],
-                    ],
+                    'fps' => ExporterGroupScanner::lineRequest($rawIps, $startIso, $endIso, 'fps', null, 12),
                 ]);
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: automatic quick scan fps query failed', ['exception_type' => get_class($e)]);

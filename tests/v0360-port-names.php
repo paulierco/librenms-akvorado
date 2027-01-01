@@ -45,6 +45,7 @@ namespace Illuminate\Database\Eloquent {
             public function orWhere(mixed $col, mixed $op = null, mixed $val = null): self { return $this; }
             public function hasAccess(mixed $u): self { return $this; }
             public function orderBy(string $c, string $d = 'asc'): self { return $this; }
+            public function chunkById(int $count, callable $callback, ?string $column = null): bool { $items = $this->get(); foreach (array_chunk(is_array($items) ? $items : iterator_to_array($items), max(1, $count)) as $c) { if ($callback($c) === false) { return false; } } return true; }
             public function limit(int $n): self { return $this; }
             public function select(mixed $cols): self { return $this; }
             public function find(mixed $id): ?object

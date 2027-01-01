@@ -6,6 +6,12 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 
 final class ExporterResolver
 {
+    /** @var ?string Last raw exporter_map string decoded by this instance. */
+    private ?string $cachedRawMap = null;
+
+    /** @var array<string,mixed> Cached decoded exporter_map. */
+    private array $cachedMap = [];
+
     /**
      * Resolve an exporter identity for a device.
      *
@@ -39,28 +45,42 @@ final class ExporterResolver
         if ($raw === '') {
             return false;
         }
-        $decoded = json_decode($raw, true);
+        $this->decodeMap();
 
-        return ! is_array($decoded) || json_last_error() !== JSON_ERROR_NONE;
+        return $this->cachedRawMapInvalid;
     }
+
+    private bool $cachedRawMapInvalid = false;
 
     /** @return array<string,mixed> */
     private function decodeMap(): array
     {
         $raw = trim((string) config('akvorado-flow.exporter_map', '{}'));
+        if ($this->cachedRawMap === $raw) {
+            return $this->cachedMap;
+        }
+
+        $this->cachedRawMap = $raw;
         if ($raw === '') {
-            return [];
+            $this->cachedRawMapInvalid = false;
+            $this->cachedMap = [];
+
+            return $this->cachedMap;
         }
         $map = json_decode($raw, true);
-        if (! is_array($map)) {
+        if (! is_array($map) || json_last_error() !== JSON_ERROR_NONE) {
+            $this->cachedRawMapInvalid = true;
+            $this->cachedMap = [];
             if (class_exists(\Illuminate\Support\Facades\Log::class)) {
                 \Illuminate\Support\Facades\Log::warning('Akvorado plugin: AKVORADO_FLOW_EXPORTER_MAP is not valid JSON');
             }
 
-            return [];
+            return $this->cachedMap;
         }
+        $this->cachedRawMapInvalid = false;
+        $this->cachedMap = $map;
 
-        return $map;
+        return $this->cachedMap;
     }
 
     /**

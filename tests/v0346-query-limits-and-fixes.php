@@ -332,6 +332,7 @@ namespace App\Models {
             public function whereHas(string $rel, callable $cb): self { return $this; }
             public function with(array $rels): self { return $this; }
             public function orderBy(string $col, string $dir = 'asc'): self { return $this; }
+            public function chunkById(int $count, callable $callback, ?string $column = null): bool { $items = $this->get(); foreach (array_chunk(is_array($items) ? $items : iterator_to_array($items), max(1, $count)) as $c) { if ($callback($c) === false) { return false; } } return true; }
             public function distinct(): self { return $this; }
             public function limit(int $n): self { $this->rows = array_slice($this->rows, 0, $n); return $this; }
             public function select(mixed ...$cols): self { return $this; }
@@ -1353,7 +1354,7 @@ namespace {
             return new Response(200, ['exporters' => ['192.0.2.61', '192.0.2.62', '192.0.2.63']]);
         }
         if ($m === 'POST' && str_ends_with($url, '/graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress']) {
-            if (($p['filter'] ?? '') === 'InIfName = ""') {
+            if (str_contains((string) ($p['filter'] ?? ''), 'InIfName = ""')) {
                 return new Response(200, ['t' => [$nowTs - 60], 'rows' => [], 'points' => [], 'average' => [], 'axis' => []]);
             }
             return new Response(200, [

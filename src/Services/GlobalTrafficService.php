@@ -21,27 +21,32 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
 if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
     require_once __DIR__.'/CacheTtl.php';
 }
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
+if (! class_exists(FleetSnapshot::class, false) && is_file(__DIR__.'/FleetSnapshot.php')) {
+    require_once __DIR__.'/FleetSnapshot.php';
+}
 
 final class GlobalTrafficService
 {
-    public const MAX_EXPORTERS = 50;
-
     public function __construct(
         private readonly AkvoradoClient $client,
         private readonly ExporterResolver $resolver,
         private readonly ExporterInventory $inventory,
         private readonly IpEnricher $enricher,
+        private readonly ?FleetSnapshot $fleetSnapshot = null,
     ) {}
 
     /**
-     * Select up to $limit exporter entries, prioritizing exporters observed with the
-     * highest recent bitrate when more than $limit authorized exporters are mapped.
+     * Order exporters by highest recent bitrate first, returning all exporters when
+     * `$limit` is null (or up to `$limit` when a positive cap is explicitly requested).
      *
      * @param array<string,array{ip:string,device_id:int,hostname:string}> $mappedByCanonical
      * @param array<string,float> $observedRates
      * @return list<array{ip:string,canonical:string,device_id:int,hostname:string}>
      */
-    public static function selectExporters(array $mappedByCanonical, array $observedRates, int $limit = self::MAX_EXPORTERS): array
+    public static function selectExporters(array $mappedByCanonical, array $observedRates, ?int $limit = null): array
     {
         $items = [];
         foreach ($mappedByCanonical as $canonical => $meta) {
@@ -57,6 +62,10 @@ final class GlobalTrafficService
             return ($b['rate'] <=> $a['rate']) ?: strcasecmp($a['hostname'], $b['hostname']);
         });
 
+        if ($limit !== null) {
+            $items = array_slice($items, 0, max(1, $limit));
+        }
+
         return array_map(
             static fn (array $item): array => [
                 'ip' => $item['ip'],
@@ -64,14 +73,14 @@ final class GlobalTrafficService
                 'device_id' => $item['device_id'],
                 'hostname' => $item['hostname'],
             ],
-            array_slice($items, 0, max(1, min(self::MAX_EXPORTERS, $limit)))
+            $items
         );
     }
 
     /**
      * Summarize how many mapped authorized devices are actively sending flows,
-     * showing the Akvorado per-query limit warning only when more than MAX_EXPORTERS
-     * are sending, and explicitly stating when exporter activity could not be measured.
+     * showing a partial inclusion warning whenever fewer than all mapped switches
+     * were included, and explicitly stating when exporter activity could not be measured.
      *
      * @return array{subtitle:string,showLimitWarning:bool,limitWarning:?string,activityUnavailable:bool,activityNotice:?string}
      */
@@ -80,11 +89,11 @@ final class GlobalTrafficService
         int $includedCount,
         int $sendingCount,
         bool $observedAvailable,
-        int $maxExporters = self::MAX_EXPORTERS
+        bool $rankingIncomplete = false
     ): array {
         if ($totalMapped <= 0) {
             return [
-                'subtitle' => 'No mapped exporters',
+                'subtitle' => 'No access to any switch',
                 'showLimitWarning' => false,
                 'limitWarning' => null,
                 'activityUnavailable' => false,
@@ -94,23 +103,24 @@ final class GlobalTrafficService
 
         if (! $observedAvailable) {
             $scopeText = $totalMapped > $includedCount
-                ? sprintf('%d of %d mapped devices', $includedCount, $totalMapped)
+                ? sprintf('%d of %d switches included', $includedCount, $totalMapped)
                 : sprintf('%d mapped %s', $totalMapped, $totalMapped === 1 ? 'device' : 'devices');
 
             return [
-                'subtitle' => 'Exporter activity unavailable · scoped to '.$scopeText,
-                'showLimitWarning' => false,
-                'limitWarning' => null,
+                'subtitle' => 'Exporter activity unavailable · '.$scopeText,
+                'showLimitWarning' => $totalMapped > $includedCount || $rankingIncomplete,
+                'limitWarning' => ExporterBatchQuery::partialNotice($includedCount, $totalMapped, $rankingIncomplete),
                 'activityUnavailable' => true,
                 'activityNotice' => 'Recent exporter activity could not be measured; unable to determine how many mapped devices are sending flows.',
             ];
         }
 
-        if ($sendingCount > $maxExporters) {
+        $partialNotice = ExporterBatchQuery::partialNotice($includedCount, $totalMapped, $rankingIncomplete);
+        if ($partialNotice !== null) {
             return [
-                'subtitle' => sprintf('%d of %d exporters sending flows (showing top %d)', $sendingCount, $totalMapped, $includedCount),
+                'subtitle' => sprintf('%d of %d %s sending flows · %s', $sendingCount, $totalMapped, $totalMapped === 1 ? 'exporter' : 'exporters', $partialNotice),
                 'showLimitWarning' => true,
-                'limitWarning' => sprintf('Showing the top %d of %d exporters sending flows (Akvorado per-query limit).', $includedCount, $sendingCount),
+                'limitWarning' => $partialNotice,
                 'activityUnavailable' => false,
                 'activityNotice' => null,
             ];
@@ -150,40 +160,43 @@ final class GlobalTrafficService
         $mapped = [];
         $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
-        $devices = $deviceQuery
-            ->orderBy('hostname')
-            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id']);
-
-        foreach ($devices as $device) {
-            if (! Gate::forUser($viewer)->allows('view', $device)) {
-                continue;
-            }
-            $resolved = $this->resolver->resolve($device);
-            if ($resolved === null || empty($resolved['ip'])) {
-                continue;
-            }
-            $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
-            if ($canonical === null || isset($mapped[$canonical])) {
-                continue;
-            }
-            $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
-            $mapped[$canonical] = [
-                'ip' => (string) $resolved['ip'],
-                'device_id' => (int) $device->device_id,
-                'hostname' => $name,
-            ];
-        }
+        $deviceQuery
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id'])
+            ->orderBy('device_id')
+            ->chunkById(500, function ($devices) use ($viewer, &$mapped): void {
+                foreach ($devices as $device) {
+                    if (! Gate::forUser($viewer)->allows('view', $device)) {
+                        continue;
+                    }
+                    $resolved = $this->resolver->resolve($device);
+                    if ($resolved === null || empty($resolved['ip'])) {
+                        continue;
+                    }
+                    $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
+                    if ($canonical === null || isset($mapped[$canonical])) {
+                        continue;
+                    }
+                    $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
+                    $mapped[$canonical] = [
+                        'ip' => (string) $resolved['ip'],
+                        'device_id' => (int) $device->device_id,
+                        'hostname' => $name,
+                    ];
+                }
+            }, 'device_id');
 
         $totalMapped = count($mapped);
         if ($totalMapped === 0) {
             return [
                 'ok' => true,
                 'empty' => true,
-                'message' => 'No authorized LibreNMS devices currently have an Akvorado exporter mapping.',
+                'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE,
                 'totalMapped' => 0,
                 'includedCount' => 0,
                 'sendingCount' => 0,
                 'observedAvailable' => true,
+                'rankingIncomplete' => false,
+                'partialNotice' => null,
                 'exporterScope' => self::exporterScopeSummary(0, 0, 0, true),
                 'exporterMap' => [],
                 'rankings' => [],
@@ -197,9 +210,30 @@ final class GlobalTrafficService
             ];
         }
 
-        $observed = $this->inventory->observedAddresses();
-        $observedAvailable = ! empty($observed['ok']);
-        $observedAddresses = $observedAvailable ? ($observed['addresses'] ?? []) : [];
+        // Prefer warm FleetSnapshot when available (zero extra Akvorado calls for activity & busiest ordering).
+        $observedRates = [];
+        $observedAddresses = [];
+        $observedAvailable = false;
+        $snap = $this->fleetSnapshot?->load();
+        if (is_array($snap) && ! empty($snap['collector_reachable']) && is_array($snap['by_ip'] ?? null)) {
+            $observedAvailable = true;
+            foreach ($mapped as $canonical => $_meta) {
+                $entry = $snap['by_ip'][$canonical] ?? null;
+                if (! is_array($entry)) {
+                    continue;
+                }
+                if (($entry['state'] ?? '') === FleetSnapshot::STATE_SENDING) {
+                    $observedAddresses[$canonical] = true;
+                    $observedRates[$canonical] = (float) ($entry['total_bps'] ?? 0.0);
+                }
+            }
+        } else {
+            $observed = $this->inventory->observedAddresses();
+            $observedAvailable = ! empty($observed['ok']);
+            $observedAddresses = $observedAvailable ? ($observed['addresses'] ?? []) : [];
+            $observedRates = $observed['rates'] ?? [];
+        }
+
         $sendingCount = 0;
         if ($observedAvailable) {
             foreach ($mapped as $canonical => $_meta) {
@@ -208,9 +242,9 @@ final class GlobalTrafficService
                 }
             }
         }
-        $selected = self::selectExporters($mapped, $observed['rates'] ?? [], self::MAX_EXPORTERS);
+        $selected = self::selectExporters($mapped, $observedRates);
         $includedCount = count($selected);
-        $exporterScope = self::exporterScopeSummary($totalMapped, $includedCount, $sendingCount, $observedAvailable, self::MAX_EXPORTERS);
+        $exporterScope = self::exporterScopeSummary($totalMapped, $includedCount, $sendingCount, $observedAvailable);
         $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
         $exporterMap = [];
         foreach ($selected as $entry) {
@@ -230,7 +264,7 @@ final class GlobalTrafficService
         $convLimit = $this->client->boundedLimit(20);
 
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0346-global:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0420-global:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,
@@ -241,6 +275,8 @@ final class GlobalTrafficService
             'convLimit' => $convLimit,
         ]));
 
+        $rankingIncomplete = false;
+        $splitIncluded = $includedCount;
         try {
             $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType, $rankLimit, $convLimit, $modesByIp): array {
                 $requests = [
@@ -249,17 +285,26 @@ final class GlobalTrafficService
                     'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', $rankLimit, $focus, $limitType, $modesByIp)],
                     'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, $convLimit, $focus, $limitType, $modesByIp)],
                 ];
-                $responses = $this->client->postPool($requests);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp), $exporterIps, $modesByIp);
                 $out = [
                     '_queryStart' => $now->modify('-'.$minutes.' minutes')->getTimestamp(),
                     '_queryEnd' => $now->getTimestamp(),
+                    '_rankingIncomplete' => false,
+                    '_includedCount' => count($exporterIps),
                 ];
                 foreach ($responses as $key => $res) {
                     $out[$key] = $res['ok'] ? $res['data'] : null;
+                    $split = $out[$key]['_split'] ?? null;
+                    if (is_array($split)) {
+                        $out['_rankingIncomplete'] = $out['_rankingIncomplete'] || ! empty($split['ranking']);
+                        $out['_includedCount'] = min($out['_includedCount'], (int) $split['included']);
+                    }
                 }
 
                 return $out;
             }, static fn (array $r): bool => CacheTtl::allResponsesOk($r, ['rankings', 'exporters', 'ports', 'conversations']));
+            $rankingIncomplete = ! empty($raw['_rankingIncomplete']);
+            $splitIncluded = isset($raw['_includedCount']) ? (int) $raw['_includedCount'] : $includedCount;
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: global top talkers query failed', ['exception_type' => get_class($e)]);
             return [
@@ -341,16 +386,20 @@ final class GlobalTrafficService
         }
         $ipDevices = $this->enricher->resolve($ipsToEnrich, $viewer, $locationId);
 
-        $caveatCount = $observedAvailable ? min($sendingCount, $includedCount) : $includedCount;
+        $caveatCount = $observedAvailable ? min($sendingCount, $splitIncluded) : $splitIncluded;
+        $exporterScope = self::exporterScopeSummary($totalMapped, $splitIncluded, $sendingCount, $observedAvailable, $rankingIncomplete);
+        $partialNotice = ExporterBatchQuery::partialNotice($splitIncluded, $totalMapped, $rankingIncomplete);
 
         return [
             'ok' => true,
             'empty' => false,
             'message' => '',
             'totalMapped' => $totalMapped,
-            'includedCount' => $includedCount,
+            'includedCount' => $splitIncluded,
             'sendingCount' => $sendingCount,
             'observedAvailable' => $observedAvailable,
+            'rankingIncomplete' => $rankingIncomplete,
+            'partialNotice' => $partialNotice,
             'exporterScope' => $exporterScope,
             'multiExporterCaveat' => $caveatCount > 1
                 ? 'Multi-exporter totals sum observations across '.$caveatCount.($observedAvailable ? ' sending' : '').' exporters; a flow crossing multiple exporting switches is counted at each hop.'

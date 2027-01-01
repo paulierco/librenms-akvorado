@@ -104,6 +104,7 @@ namespace Illuminate\Database\Eloquent {
             public function with(mixed $relations): self { return $this; }
             public function leftJoin(mixed ...$args): self { return $this; }
             public function orderBy(string $col, string $dir = 'asc'): self { return $this; }
+            public function chunkById(int $count, callable $callback, ?string $column = null): bool { $items = $this->get(); foreach (array_chunk(is_array($items) ? $items : iterator_to_array($items), max(1, $count)) as $c) { if ($callback($c) === false) { return false; } } return true; }
             public function groupBy(string $col): self { return $this; }
             public function select(mixed ...$cols): self { return $this; }
             public function distinct(): self { return $this; }
@@ -919,8 +920,8 @@ namespace {
     );
     $check($multiDefault === $multiAllExplicit, 'Multi-exporter explicit all-modes equals default filter byte-for-byte');
     $check(
-        str_starts_with($multiDefault, '(ExporterAddress = 192.0.2.10 OR ExporterAddress = 192.0.2.20) AND '),
-        'Multi-exporter default keeps exact v0.36.1 syntax'
+        str_starts_with($multiDefault, 'ExporterAddress IN (192.0.2.10, 192.0.2.20) AND '),
+        'Multi-exporter default uses grouped ExporterAddress IN (...) syntax'
     );
 
     $multiMixed = FlowQuery::multiExporterFilter(
@@ -928,10 +929,10 @@ namespace {
         $focusComplex,
         ['192.0.2.10' => RecordMode::LEAVING, '192.0.2.20' => RecordMode::ALL, '192.0.2.30' => RecordMode::ENTERING]
     );
-    $expectedPrefix = '((ExporterAddress = 192.0.2.10 AND InIfName = "") OR ExporterAddress = 192.0.2.20 OR (ExporterAddress = 192.0.2.30 AND InIfName != "")) AND ';
+    $expectedPrefix = '((InIfName = "" AND ExporterAddress = 192.0.2.10) OR (InIfName != "" AND ExporterAddress = 192.0.2.30) OR ExporterAddress = 192.0.2.20) AND ';
     $check(
         str_starts_with($multiMixed, $expectedPrefix),
-        'Multi-exporter mixed modes group each exporter independently inside outer parentheses'
+        'Multi-exporter mixed modes group each mode independently inside outer parentheses'
     );
     $check(
         str_ends_with($multiMixed, 'AND (Proto = TCP OR DstPort = 443'."\n".')'),
@@ -1013,13 +1014,13 @@ namespace {
     $expectedPthKey = 'akvorado-port-traffic-history-v2:'.hash('sha256', json_encode([
         'https://akvorado.example.net', 10, 101, '192.0.2.10', '1/1/1', $boundsFixed['start']->getTimestamp(), $nowFixed->getTimestamp(),
     ], JSON_THROW_ON_ERROR));
-    $expectedGlobalKey = 'akvorado-flow-v0346-global:'.hash('sha256', json_encode([
+    $expectedGlobalKey = 'akvorado-flow-v0420-global:'.hash('sha256', json_encode([
         'url' => 'https://akvorado.example.net',
         'minutes' => 60,
         'metric' => 'l3bps',
         'dimension' => 'SrcAddr',
         'limitType' => 'avg',
-        'filter' => '(ExporterAddress = 192.0.2.10 OR ExporterAddress = 192.0.2.20)',
+        'filter' => 'ExporterAddress IN (192.0.2.10, 192.0.2.20)',
         'rankLimit' => 15,
         'convLimit' => 20,
     ]));
@@ -1045,8 +1046,8 @@ namespace {
         $dims = $c['payload']['dimensions'] ?? [];
         $pts = (int) ($c['payload']['points'] ?? 0);
         // Pre-existing v0.36.1 filters that legitimately inspect InIfName:
-        // 1. ExporterHealthService unknown_in probe (bare InIfName = "")
-        if ($f === 'InIfName = ""' && $dims === ['ExporterAddress']) {
+        // 1. ExporterHealthService / FleetSnapshot leaving probe (InIfName = "")
+        if (str_contains($f, 'InIfName = ""') && $dims === ['ExporterAddress']) {
             return false;
         }
         // 2. TrafficService ipInterfaces per-IP switch port lookup (InIfName != "" AND InIfName != "unknown")
@@ -1196,30 +1197,31 @@ namespace {
     }
     $check($sankeyHasInIf, 'Input port -> Output port Sankey uses all records and still shows InIfName="1/1/1"');
 
-    // OT Security, Dependencies, Firewall Readiness, Path Investigator all use all records (no InIfName = "")
+    // D2 (v0.42.0): OT Security, Dependencies, Firewall Readiness, and Path Investigator now apply
+    // per-exporter record modes via grouped ExporterAddress IN (...) filters.
     Cache::$store = [];
     Http::$calls = [];
     $otRes = (new OtSecurityService($client, $resolver, $inventory, $enricher))->dashboard($viewer, 60);
     $otHadLeaving = array_filter(Http::$calls, static fn (array $c): bool => str_contains((string) ($c['payload']['filter'] ?? ''), 'InIfName = ""'));
-    $check($otHadLeaving === [] && ! empty($otRes['mayDoubleCount']), 'OT Security uses all records and sets mayDoubleCount when scoped exporter is Leaving only');
+    $check($otHadLeaving !== [], 'OT Security applies per-exporter Leaving-only record mode filter (D2)');
 
     Cache::$store = [];
     Http::$calls = [];
     $depRes = (new DependencyMapService($client, $resolver, $enricher))->profile($viewer, '198.51.100.10', 60, 7);
     $depHadLeaving = array_filter(Http::$calls, static fn (array $c): bool => str_contains((string) ($c['payload']['filter'] ?? ''), 'InIfName = ""'));
-    $check($depHadLeaving === [] && ! empty($depRes['mayDoubleCount']), 'DependencyMapService uses all records and sets mayDoubleCount');
+    $check($depHadLeaving !== [], 'DependencyMapService applies per-exporter Leaving-only record mode filter (D2)');
 
     Cache::$store = [];
     Http::$calls = [];
     $fwRes = (new FirewallMigrationService($client, $resolver, $enricher))->generate($viewer, 'Prod=198.51.100.0/24', '', 3);
     $fwHadLeaving = array_filter(Http::$calls, static fn (array $c): bool => str_contains((string) ($c['payload']['filter'] ?? ''), 'InIfName = ""'));
-    $check($fwHadLeaving === [] && ! empty($fwRes['mayDoubleCount']), 'FirewallMigrationService uses all records and sets mayDoubleCount');
+    $check($fwHadLeaving !== [], 'FirewallMigrationService applies per-exporter Leaving-only record mode filter (D2)');
 
     Cache::$store = [];
     Http::$calls = [];
     $pathRes = (new PathInvestigationService($client, $resolver, $inventory, $enricher))->investigate($viewer, '198.51.100.10', '203.0.113.20', 60);
     $pathHadLeaving = array_filter(Http::$calls, static fn (array $c): bool => str_contains((string) ($c['payload']['filter'] ?? ''), 'InIfName = ""'));
-    $check($pathHadLeaving === [] && ! empty($pathRes['mayDoubleCount']), 'PathInvestigationService uses all records and sets mayDoubleCount');
+    $check($pathHadLeaving !== [], 'PathInvestigationService applies per-exporter Leaving-only record mode filter (D2)');
 
     // =========================================================================
     // TEST 5: Selected normal port, LAG, and LAG member in each mode,
@@ -1656,7 +1658,7 @@ namespace {
         }
         $f = (string) ($p['filter'] ?? '');
         $dims = $p['dimensions'] ?? [];
-        if ($dims === ['ExporterAddress'] && $f === 'InIfName = ""') {
+        if ($dims === ['ExporterAddress'] && str_contains($f, 'InIfName = ""')) {
             return new Response(200, $mkRealAkvLine($p, [['192.0.2.10'], ['192.0.2.20']], [100e6, 90e6]));
         }
         if ($dims === ['ExporterAddress']) {
@@ -1699,7 +1701,7 @@ namespace {
     );
 
     // Verify ExporterHealthService reuses existing all + leaving queries and does NOT issue InIfName != "" unless an exporter uses entering
-    $enteringProbesWithoutEntering = array_filter(Http::$calls, static fn (array $c): bool => ($c['payload']['filter'] ?? '') === 'InIfName != ""');
+    $enteringProbesWithoutEntering = array_filter(Http::$calls, static fn (array $c): bool => str_contains((string) ($c['payload']['filter'] ?? ''), 'InIfName != ""'));
     $check(count($enteringProbesWithoutEntering) === 0, 'ExporterHealthService issues zero extra InIfName != "" queries when no exporter uses Entering only');
 
     // Now set device 10 to entering and verify ExporterHealthService fetches entering_bps and uses it
@@ -1717,10 +1719,10 @@ namespace {
             return new Response(200, ['TimeReceived' => time() - 5]);
         }
         $f = (string) ($p['filter'] ?? '');
-        if ($f === 'InIfName != ""') {
+        if (str_contains($f, 'InIfName != ""')) {
             return new Response(200, $mkRealAkvLine($p, [['192.0.2.10']], [75e6]));
         }
-        if ($f === 'InIfName = ""') {
+        if (str_contains($f, 'InIfName = ""')) {
             return new Response(200, $mkRealAkvLine($p, [['192.0.2.10']], [10e6]));
         }
         return new Response(200, $mkRealAkvLine($p, [['192.0.2.10'], ['192.0.2.20']], [175e6, 180e6]));
@@ -1730,7 +1732,7 @@ namespace {
     foreach ($healthEnt['rows'] as $hr) {
         if ($hr['device_id'] === 10) { $entRow10 = $hr; }
     }
-    $enteringProbesWithEntering = array_filter(Http::$calls, static fn (array $c): bool => ($c['payload']['filter'] ?? '') === 'InIfName != ""');
+    $enteringProbesWithEntering = array_filter(Http::$calls, static fn (array $c): bool => str_contains((string) ($c['payload']['filter'] ?? ''), 'InIfName != ""'));
     $check(
         count($enteringProbesWithEntering) === 1 && $entRow10 !== null && abs((float) $entRow10['bitrate_bps'] - 75e6) < 1.0,
         'ExporterHealthService queries InIfName != "" only when an exporter uses Entering only and reports its 75 Mbps entering rate'

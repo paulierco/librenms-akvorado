@@ -55,6 +55,8 @@ namespace Illuminate\Database\Eloquent {
             }
             public function with(array $relations): self { return $this; }
             public function orderBy(string $col, string $dir = 'asc'): self { return $this; }
+            public function select(mixed ...$cols): self { return $this; }
+            public function chunkById(int $count, callable $callback, ?string $column = null): bool { foreach (array_chunk($this->rows, max(1, $count)) as $c) { if ($callback($c) === false) { return false; } } return true; }
             public function limit(int $n): self { $this->rows = array_slice($this->rows, 0, $n); return $this; }
             /** @return list<object> */
             public function get(array $cols = ['*']): array { return $this->rows; }

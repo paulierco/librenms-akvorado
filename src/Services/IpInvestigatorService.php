@@ -18,6 +18,9 @@ use InvalidArgumentException;
  * Global IP / CIDR / MAC investigator across all authorized LibreNMS exporters,
  * combining Akvorado flow telemetry with LibreNMS device, ARP, and FDB context.
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -356,33 +359,34 @@ final class IpInvestigatorService
         $mapped = [];
         $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
-        $devices = $deviceQuery
-            ->orderBy('hostname')
-            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id']);
-
-        foreach ($devices as $device) {
-            if (! Gate::forUser($viewer)->allows('view', $device)) {
-                continue;
-            }
-            $resolved = $this->resolver->resolve($device);
-            if ($resolved === null || empty($resolved['ip'])) {
-                continue;
-            }
-            $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
-            if ($canonical === null || isset($mapped[$canonical])) {
-                continue;
-            }
-            $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
-            $mapped[$canonical] = [
-                'ip' => (string) $resolved['ip'],
-                'device_id' => (int) $device->device_id,
-                'hostname' => $name,
-            ];
-        }
+        $deviceQuery
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id'])
+            ->orderBy('device_id')
+            ->chunkById(500, function ($devices) use ($viewer, &$mapped): void {
+                foreach ($devices as $device) {
+                    if (! Gate::forUser($viewer)->allows('view', $device)) {
+                        continue;
+                    }
+                    $resolved = $this->resolver->resolve($device);
+                    if ($resolved === null || empty($resolved['ip'])) {
+                        continue;
+                    }
+                    $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
+                    if ($canonical === null || isset($mapped[$canonical])) {
+                        continue;
+                    }
+                    $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
+                    $mapped[$canonical] = [
+                        'ip' => (string) $resolved['ip'],
+                        'device_id' => (int) $device->device_id,
+                        'hostname' => $name,
+                    ];
+                }
+            }, 'device_id');
 
         $totalMapped = count($mapped);
         if ($totalMapped === 0) {
-            return $this->emptyResult($target, $context, 0, 0, 'No authorized LibreNMS devices in this scope have an Akvorado exporter mapping.');
+            return $this->emptyResult($target, $context, 0, 0, ExporterBatchQuery::NO_SWITCH_MESSAGE);
         }
 
         // 3. For MAC targets, check whether Akvorado advertises SrcMAC/DstMAC or fall back to LibreNMS ARP IP.
@@ -408,8 +412,7 @@ final class IpInvestigatorService
             }
         }
 
-        $observed = $this->inventory->observedAddresses();
-        $selected = GlobalTrafficService::selectExporters($mapped, $observed['rates'] ?? [], GlobalTrafficService::MAX_EXPORTERS);
+        $selected = GlobalTrafficService::selectExporters($mapped, []);
         $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
         $exporterMap = [];
         foreach ($selected as $entry) {
@@ -429,6 +432,7 @@ final class IpInvestigatorService
         };
 
         $modesByIp = RecordMode::modesByExporterIp($selected);
+        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
         $recordModesSummary = RecordMode::summarizeModes(array_map(
             static fn (array $e): string => $modesByIp[$e['ip']] ?? RecordMode::ALL,
             $selected
@@ -453,7 +457,7 @@ final class IpInvestigatorService
         ]));
 
         try {
-            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit): array {
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit, $scopeFilter, $exporterIps, $modesByIp): array {
                 $requests = [
                     'outbound' => [
                         'endpoint' => 'graph/line',
@@ -520,7 +524,7 @@ final class IpInvestigatorService
                         ],
                     ],
                 ];
-                $responses = $this->client->postPool($requests);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, $scopeFilter, $exporterIps, $modesByIp);
                 $out = [
                     '_queryStart' => $startDt->getTimestamp(),
                     '_queryEnd' => $now->getTimestamp(),
@@ -668,6 +672,7 @@ final class IpInvestigatorService
         return [
             'ok' => true,
             'empty' => false,
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'message' => '',
             'target' => $target,
             'queryTarget' => $queryTarget,
