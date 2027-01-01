@@ -102,6 +102,9 @@
                     @if(!empty($overview['snapshotError'])) {{ $overview['snapshotError'] }} @endif
                 </div>
             @endif
+            @if(!empty($overview['partialNotice']))
+                <div class="alert alert-info" role="status" style="margin-top:12px">{{ $overview['partialNotice'] }}</div>
+            @endif
             @if(!empty($overview['maintenanceExporters']) || !empty($overview['notCheckedExporters']))
                 <div class="akv-caveat-bar" role="status" style="margin-top:0;font-size:12px">
                     @if(!empty($overview['notCheckedExporters']))<strong>{{ (int) $overview['notCheckedExporters'] }} not checked</strong>@endif

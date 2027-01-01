@@ -43,6 +43,8 @@ final class FleetSnapshot
 
     public const REFRESH_INTERVAL_SECONDS = 300; // 5 minutes (scheduler)
     public const STALE_AFTER_SECONDS = 600;      // 10 minutes (on-demand refresh trigger)
+    public const RETRY_AFTER_FAILURE_SECONDS = 60; // Pause between page-triggered attempts during an outage
+    public const MAX_FAILED_WAVES = 3;           // Stop a refresh early when nothing answers
     public const DEFAULT_MAX_CONCURRENCY = 4;    // At most 4 concurrent Akvorado queries
     public const DEFAULT_MAX_RUN_SECONDS = 50;   // Total time budget per refresh
     public const CHUNK_MAX_BYTES = 40_000;       // Safe inside MySQL TEXT (65,535 bytes)
@@ -198,8 +200,7 @@ final class FleetSnapshot
     {
         $existing = $this->load();
         $now = self::nowTs();
-        $needsRefresh = $existing === null
-            || ($existing['age_seconds'] !== null && $existing['age_seconds'] >= self::STALE_AFTER_SECONDS);
+        $needsRefresh = $existing === null || self::refreshDue($existing, $now);
 
         if (! $needsRefresh || ! $allowRefresh) {
             return $existing ?? $this->emptySnapshot($now, 'Fleet snapshot has not run yet.');
@@ -208,7 +209,7 @@ final class FleetSnapshot
         $lockResult = $this->runWithLock(function () use ($canonicalExporters, $existing): array {
             // Re-check after acquiring lock in case another process just finished refreshing.
             $fresh = $this->load();
-            if ($fresh !== null && $fresh['age_seconds'] !== null && $fresh['age_seconds'] < self::STALE_AFTER_SECONDS) {
+            if ($fresh !== null && ! self::refreshDue($fresh, self::nowTs())) {
                 return $fresh;
             }
 
@@ -227,6 +228,24 @@ final class FleetSnapshot
         }
 
         return $lockResult['result'] ?? ($existing ?? $this->emptySnapshot($now, 'Fleet snapshot unavailable.'));
+    }
+
+    /**
+     * Whether a page may start a refresh. After a failed attempt, pages wait a minute before the next
+     * one, so an Akvorado outage never makes every page load scan the whole fleet again.
+     *
+     * @param array<string,mixed> $snapshot
+     */
+    private static function refreshDue(array $snapshot, int $now): bool
+    {
+        $generatedAt = (int) ($snapshot['generated_at'] ?? 0);
+        $lastAttempt = max($generatedAt, (int) ($snapshot['last_attempt_at'] ?? 0));
+        $nothingChecked = (int) ($snapshot['total_switches'] ?? 0) > 0 && (int) ($snapshot['checked_count'] ?? 0) === 0;
+        if (empty($snapshot['collector_reachable']) || $nothingChecked) {
+            return $now - $lastAttempt >= self::RETRY_AFTER_FAILURE_SECONDS;
+        }
+
+        return $now - $generatedAt >= self::STALE_AFTER_SECONDS;
     }
 
     /**
@@ -355,9 +374,15 @@ final class FleetSnapshot
 
         // Execute queued queries in waves of at most $maxConcurrency (4).
         $cutOff = false;
+        $failedWaves = 0;
+        $maxFailedWaves = $collectorLastTs === null ? 1 : self::MAX_FAILED_WAVES;
         while ($queryQueue !== []) {
             if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
                 $cutOff = true;
+                break;
+            }
+            if (! $anySuccess && $failedWaves >= $maxFailedWaves) {
+                // Nothing answers: do not wait for a timeout of every remaining group.
                 break;
             }
             $batch = [];
@@ -378,6 +403,7 @@ final class FleetSnapshot
             try {
                 $resMap = $this->client->postPool($batch);
             } catch (\Throwable $e) {
+                $failedWaves++;
                 foreach ($batchMeta as $item) {
                     $gIdx = $item['g'];
                     if ($item['kind'] !== 'fps') {
@@ -388,6 +414,7 @@ final class FleetSnapshot
                 continue;
             }
 
+            $failedWaves = array_filter($resMap, static fn (mixed $r): bool => is_array($r) && ! empty($r['ok'])) === [] ? $failedWaves + 1 : 0;
             foreach ($batchMeta as $key => $item) {
                 $gIdx = $item['g'];
                 $kind = $item['kind'];
@@ -416,9 +443,10 @@ final class FleetSnapshot
         }
 
         // Retry any failed group ONCE in two halves (if time budget allows).
+        $collectorAnswers = $anySuccess || $collectorLastTs !== null;
         $retryQueue = [];
         foreach ($groupMeta as $gIdx => $gm) {
-            if ($gm['failed'] && count($gm['canons']) >= 2) {
+            if ($collectorAnswers && $gm['failed'] && count($gm['canons']) >= 2) {
                 $mid = intdiv(count($gm['canons']), 2);
                 $halves = [
                     array_slice($gm['canons'], 0, $mid),
@@ -464,9 +492,13 @@ final class FleetSnapshot
             }
         }
 
+        $failedWaves = 0;
         while ($retryTasks !== []) {
             if ((microtime(true) - $startedMono) >= $maxRunSeconds) {
                 $cutOff = true;
+                break;
+            }
+            if (! $anySuccess && $failedWaves >= self::MAX_FAILED_WAVES) {
                 break;
             }
             $batch = [];
@@ -487,6 +519,7 @@ final class FleetSnapshot
             try {
                 $resMap = $this->client->postPool($batch);
             } catch (\Throwable $e) {
+                $failedWaves++;
                 foreach ($batchMeta as $item) {
                     if ($item['kind'] !== 'fps') {
                         $retryResults[$item['r']]['failed'] = true;
@@ -495,6 +528,7 @@ final class FleetSnapshot
                 }
                 continue;
             }
+            $failedWaves = array_filter($resMap, static fn (mixed $r): bool => is_array($r) && ! empty($r['ok'])) === [] ? $failedWaves + 1 : 0;
             foreach ($batchMeta as $key => $item) {
                 $rIdx = $item['r'];
                 $kind = $item['kind'];
@@ -568,7 +602,8 @@ final class FleetSnapshot
         if (! $collectorReachable) {
             $errorMessage = 'Akvorado could not be reached; switches are marked Not checked.';
         } elseif ($partial) {
-            $errorMessage = sprintf('%d of %d switches could not be checked.', $notCheckedCount, $totalSwitches);
+            // Shown to every user: never mention how many switches exist outside their permissions.
+            $errorMessage = 'Some switches could not be checked.';
         }
 
         $snap = [

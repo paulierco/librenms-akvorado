@@ -19,6 +19,9 @@ use Illuminate\Support\Facades\Log;
  * direct OT <-> Internet traffic, possible unauthorized remote access to OT assets,
  * and new OT communication relationships.
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -415,7 +418,7 @@ final class OtSecurityService
             return [
                 'ok' => true,
                 'empty' => true,
-                'message' => 'No access to any switch',
+                'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE,
                 'zonesConfigured' => $zones !== [],
                 'zones' => $zones,
                 'totalMapped' => 0,
@@ -480,7 +483,7 @@ final class OtSecurityService
                         ],
                     ],
                 ];
-                $responses = $this->client->postPool($requests);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, $scopeFilter, $exporterIps, $modesByIp);
                 $raw = [];
                 foreach ($responses as $k => $res) {
                     $raw[$k] = $res['ok'] ? $res['data'] : null;
@@ -691,6 +694,7 @@ final class OtSecurityService
             'ok' => true,
             'empty' => false,
             'message' => '',
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'zonesConfigured' => $zones !== [],
             'zones' => $zones,
             'totalMapped' => $totalMapped,

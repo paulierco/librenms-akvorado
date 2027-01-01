@@ -190,7 +190,7 @@ final class GlobalTrafficService
             return [
                 'ok' => true,
                 'empty' => true,
-                'message' => 'No access to any switch',
+                'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE,
                 'totalMapped' => 0,
                 'includedCount' => 0,
                 'sendingCount' => 0,
@@ -285,7 +285,7 @@ final class GlobalTrafficService
                     'ports' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'DstPort', $rankLimit, $focus, $limitType, $modesByIp)],
                     'conversations' => ['endpoint' => 'graph/sankey', 'payload' => FlowQuery::globalConversations($exporterIps, $minutes, $now, $convLimit, $focus, $limitType, $modesByIp)],
                 ];
-                $responses = $this->client->postPool($requests);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp), $exporterIps, $modesByIp);
                 $out = [
                     '_queryStart' => $now->modify('-'.$minutes.' minutes')->getTimestamp(),
                     '_queryEnd' => $now->getTimestamp(),
@@ -293,30 +293,11 @@ final class GlobalTrafficService
                     '_includedCount' => count($exporterIps),
                 ];
                 foreach ($responses as $key => $res) {
-                    if ($res['ok']) {
-                        $out[$key] = $res['data'];
-                    } elseif (isset($res['error']) && $res['error'] instanceof \Throwable && AkvoradoClient::isQuerySizeRefused($res['error'])) {
-                        $basePayload = $requests[$key]['payload'];
-                        unset($basePayload['filter']);
-                        $split = ExporterBatchQuery::execute(
-                            $this->client,
-                            $requests[$key]['endpoint'],
-                            $basePayload,
-                            $exporterIps,
-                            $modesByIp,
-                            static fn (string $scope): string => FlowQuery::multiExporterFilter($exporterIps, $focus, $modesByIp) === $scope
-                                ? $scope
-                                : $scope.(str_contains($requests[$key]['payload']['filter'], ' AND ') ? substr($requests[$key]['payload']['filter'], strpos($requests[$key]['payload']['filter'], ' AND ')) : '')
-                        );
-                        $out[$key] = $split['ok'] ? $split['data'] : null;
-                        if ($split['rankingIncomplete']) {
-                            $out['_rankingIncomplete'] = true;
-                        }
-                        if ($split['includedCount'] < $out['_includedCount']) {
-                            $out['_includedCount'] = $split['includedCount'];
-                        }
-                    } else {
-                        $out[$key] = null;
+                    $out[$key] = $res['ok'] ? $res['data'] : null;
+                    $split = $out[$key]['_split'] ?? null;
+                    if (is_array($split)) {
+                        $out['_rankingIncomplete'] = $out['_rankingIncomplete'] || ! empty($split['ranking']);
+                        $out['_includedCount'] = min($out['_includedCount'], (int) $split['included']);
                     }
                 }
 

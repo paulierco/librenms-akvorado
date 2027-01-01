@@ -273,7 +273,8 @@ final class AkvoradoAnalyticsApiService
             });
         }
 
-        // Fetch one extra row to detect truncation accurately without counting all rows.
+        // Fetch one extra row to detect truncation; the full count runs only when there are more.
+        $countQuery = clone $portQuery;
         $portRows = $portQuery
             ->orderBy('devices.hostname')
             ->orderBy('ports.ifIndex')
@@ -416,6 +417,7 @@ final class AkvoradoAnalyticsApiService
 
         // If fewer than $limit port rows matched, also return matching authorized devices with no ports.
         $hasMoreDevices = false;
+        $emptyDeviceCount = 0;
         if (count($matched) < $limit) {
             $remaining = $limit - count($matched);
             $emptyDevQuery = Device::query()
@@ -440,6 +442,7 @@ final class AkvoradoAnalyticsApiService
                 ->get(['device_id', 'hostname', 'display', 'sysName', 'ip', 'os', 'location_id']);
             if ($emptyDevs->count() > $remaining) {
                 $hasMoreDevices = true;
+                $emptyDeviceCount = (int) (clone $emptyDevQuery)->reorder()->count();
                 $emptyDevs = $emptyDevs->take($remaining);
             }
             foreach ($emptyDevs as $ed) {
@@ -468,12 +471,17 @@ final class AkvoradoAnalyticsApiService
             );
         }
 
-        $total = count($matched) + (($hasMorePorts || $hasMoreDevices) ? 1 : 0);
+        $total = count($matched);
+        if ($hasMorePorts) {
+            $total = max($total + 1, (int) $countQuery->count('ports.port_id'));
+        } elseif ($hasMoreDevices) {
+            $total = max($total + 1, count($slicedPorts) + $emptyDeviceCount);
+        }
 
         return [
             'results' => $matched,
             'total_matched' => $total,
-            'removed_rows' => ($hasMorePorts || $hasMoreDevices) ? 1 : 0,
+            'removed_rows' => $total - count($matched),
             'warnings' => $warnings,
         ];
     }

@@ -126,8 +126,7 @@ final class ExporterInventoryController
             }
         }
 
-        // Build visible duplicate lookup + snapshot exporter list.
-        $canonicalExporters = [];
+        // Build visible duplicate lookup.
         $visibleByCanonical = [];
         foreach ($devices as $device) {
             $resolved = $resolver->resolve($device);
@@ -139,12 +138,6 @@ final class ExporterInventoryController
             if ($canon === null) {
                 continue;
             }
-            $mode = RecordMode::forDevice($device);
-            if (! isset($canonicalExporters[$canon])) {
-                $canonicalExporters[$canon] = ['ip' => $ipStr, 'mode' => $mode];
-            } elseif ($mode === RecordMode::ENTERING) {
-                $canonicalExporters[$canon]['mode'] = RecordMode::ENTERING;
-            }
             $name = trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
             $visibleByCanonical[$canon][] = ['device_id' => (int) $device->device_id, 'name' => $name];
         }
@@ -154,7 +147,7 @@ final class ExporterInventoryController
             ? app(\LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient::class)
             : new \LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient();
         $snapService = $fleetSnapshot ?? new FleetSnapshot($clientInstance, $resolver);
-        $snap = $snapService->getOrRefresh($canonicalExporters !== [] ? $canonicalExporters : null);
+        $snap = $snapService->getOrRefresh();
         $snapByIp = is_array($snap['by_ip'] ?? null) ? $snap['by_ip'] : [];
         $snapAvailable = ! empty($snap['collector_reachable']);
         $snapStale = ! empty($snap['is_stale']);

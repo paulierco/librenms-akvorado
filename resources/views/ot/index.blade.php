@@ -149,6 +149,9 @@
                 </div>
             @endif
 
+            @if(!empty($ot['partialNotice']))
+                <div class="alert alert-info" role="status" style="margin-top:12px">{{ $ot['partialNotice'] }}</div>
+            @endif
             @if(empty($ot['ok']))
                 <div class="alert alert-danger" style="margin-top:14px">{{ $ot['message'] ?? 'OT security data unavailable.' }}</div>
             @elseif(!empty($ot['empty']))

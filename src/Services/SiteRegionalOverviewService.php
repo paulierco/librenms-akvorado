@@ -16,6 +16,9 @@ use Illuminate\Support\Facades\Log;
  * by Location, Device Group, OS, Device Role, or advertised Akvorado metadata dimensions
  * (Region, Site, Exporter Group, Exporter Role, Country) with explicit observation boundaries.
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -596,6 +599,7 @@ final class SiteRegionalOverviewService
             $modesByIp = RecordMode::modesByExporterIp($selected);
 
             $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
+            $exporterScopeFilter = $scopeFilter;
             if ($boundary === 'external') {
                 $bParts = [];
                 if (in_array('InIfBoundary', $advertised, true)) {
@@ -627,7 +631,7 @@ final class SiteRegionalOverviewService
             ]));
 
             try {
-                $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $prevStartDt, $startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy, $breakdownLimit): array {
+                $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $prevStartDt, $startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy, $breakdownLimit, $exporterScopeFilter, $exporterIps, $modesByIp): array {
                     $requests = [
                         'current' => [
                             'endpoint' => 'graph/line',
@@ -656,7 +660,7 @@ final class SiteRegionalOverviewService
                             ],
                         ];
                     }
-                    $responses = $this->client->postPool($requests);
+                    $responses = ExporterBatchQuery::pool($this->client, $requests, $exporterScopeFilter, $exporterIps, $modesByIp);
                     $out = [
                         '_queryPrevStart' => $prevStartDt->getTimestamp(),
                         '_queryStart' => $startDt->getTimestamp(),
@@ -741,6 +745,7 @@ final class SiteRegionalOverviewService
             'observedMinutes' => 60,
             'observedAvailable' => $collectorReachable,
             'recordModesSummary' => $recordModesSummary,
+            'partialNotice' => ExporterBatchQuery::noticeFor(is_array($raw ?? null) ? $raw : []),
             'generatedAt' => gmdate('Y-m-d H:i').' UTC',
         ];
         $result['exporterCard'] = self::exporterCardSummary($result);

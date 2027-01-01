@@ -18,6 +18,9 @@ use InvalidArgumentException;
  * Global IP / CIDR / MAC investigator across all authorized LibreNMS exporters,
  * combining Akvorado flow telemetry with LibreNMS device, ARP, and FDB context.
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -383,7 +386,7 @@ final class IpInvestigatorService
 
         $totalMapped = count($mapped);
         if ($totalMapped === 0) {
-            return $this->emptyResult($target, $context, 0, 0, 'No access to any switch');
+            return $this->emptyResult($target, $context, 0, 0, ExporterBatchQuery::NO_SWITCH_MESSAGE);
         }
 
         // 3. For MAC targets, check whether Akvorado advertises SrcMAC/DstMAC or fall back to LibreNMS ARP IP.
@@ -429,6 +432,7 @@ final class IpInvestigatorService
         };
 
         $modesByIp = RecordMode::modesByExporterIp($selected);
+        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
         $recordModesSummary = RecordMode::summarizeModes(array_map(
             static fn (array $e): string => $modesByIp[$e['ip']] ?? RecordMode::ALL,
             $selected
@@ -453,7 +457,7 @@ final class IpInvestigatorService
         ]));
 
         try {
-            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit): array {
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit, $scopeFilter, $exporterIps, $modesByIp): array {
                 $requests = [
                     'outbound' => [
                         'endpoint' => 'graph/line',
@@ -520,7 +524,7 @@ final class IpInvestigatorService
                         ],
                     ],
                 ];
-                $responses = $this->client->postPool($requests);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, $scopeFilter, $exporterIps, $modesByIp);
                 $out = [
                     '_queryStart' => $startDt->getTimestamp(),
                     '_queryEnd' => $now->getTimestamp(),
@@ -668,6 +672,7 @@ final class IpInvestigatorService
         return [
             'ok' => true,
             'empty' => false,
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'message' => '',
             'target' => $target,
             'queryTarget' => $queryTarget,

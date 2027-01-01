@@ -98,6 +98,9 @@
                 @endif
             </form>
 
+            @if(!empty($result['partialNotice']))
+                <div class="alert alert-info" role="status" style="margin-top:12px">{{ $result['partialNotice'] }}</div>
+            @endif
             @if($error !== null)
                 <div class="alert alert-danger" style="margin-top:14px">{{ $error }}</div>
             @elseif($result === null)

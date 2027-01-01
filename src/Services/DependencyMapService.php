@@ -19,6 +19,9 @@ use InvalidArgumentException;
  * dependencies as Expected, Newly observed, or Missing communication
  * (e.g. a production machine that suddenly stopped talking to its Historian).
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -347,7 +350,7 @@ final class DependencyMapService
             }, 'device_id');
         $exporterIps = array_values(array_unique($exporterIps));
         if ($exporterIps === []) {
-            return ['ok' => false, 'message' => 'No access to any switch', 'totalExporters' => 0, 'includedExporters' => 0];
+            return ['ok' => false, 'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE, 'totalExporters' => 0, 'includedExporters' => 0];
         }
 
         $selectedEntries = array_values($exporterEntries);
@@ -378,7 +381,7 @@ final class DependencyMapService
             if (is_array($cached)) {
                 $raw = $cached;
             } else {
-                $res = $this->client->postPool([
+                $res = ExporterBatchQuery::pool($this->client, [
                     'baseline' => [
                         'endpoint' => 'graph/sankey',
                         'payload' => [
@@ -395,7 +398,7 @@ final class DependencyMapService
                             'limit' => $depLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
-                ]);
+                ], $scopeFilter, $exporterIps, $modesByIp);
                 $raw = [
                     'baseline' => ! empty($res['baseline']['ok']) ? $res['baseline']['data'] : null,
                     'recent' => ! empty($res['recent']['ok']) ? $res['recent']['data'] : null,
@@ -524,6 +527,7 @@ final class DependencyMapService
 
         return [
             'ok' => true,
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'targetDisplay' => $targetDisplay,
             'sourceFilter' => $srcFilterValue,
             'resolvedDevice' => $resolvedDevice,

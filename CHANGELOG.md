@@ -8,10 +8,12 @@
   - Kept `Sending`, `No flows`, `Not checked`, and `Not configured` strictly distinct; preserved the last good snapshot marked stale with age during Akvorado outages; invalidated automatically when Akvorado URL, `exporter_map`, or any record mode changes.
   - Preserved valid `all` rates when auxiliary `leaving`/`entering` mode queries fail or truncate (`Unavailable`, never `0` or `not_checked`).
   - Wired into `ExporterHealthService`, `SiteRegionalOverviewService`, `ExporterInventoryController`, `DoubleCountingOverviewService`, `GlobalTrafficService`, `akvorado:check-health`, REST `/api/v1/akvorado/exporters`, and MCP `get_exporter_health`.
+  - Measured flow ages at the time of the check, so healthy switches do not turn `Delayed` while the snapshot gets older; always filled the shared snapshot with all switches, never with the devices of one user or site.
+  - During an Akvorado outage, pages try again at most once per minute and stop after the first unanswered queries.
 - **D2 — Full-Fleet Network-Wide Queries (`ExporterAddress IN (...)` & `ExporterBatchQuery`):**
   - Rewrote `FlowQuery::multiExporterFilter()` to emit `ExporterAddress IN (a, b, c)` grouped per record mode (`leaving`, `entering`, `all`) with no 50-device cap.
   - Removed `GlobalTrafficService::MAX_EXPORTERS` and switched `GlobalTrafficService`, `SiteRegionalOverviewService`, `IpInvestigatorService`, `PathInvestigationService`, `OtSecurityService`, `DependencyMapService`, and `FirewallMigrationService` to include all authorized switches with per-mode filtering.
-  - Added `ExporterBatchQuery` to split oversized queries on HTTP 400/413/414 and merge results (exact sums for totals, `"Ranking may be incomplete"` caveat for rankings/Sankey), and returned `"No access to any switch"` on empty scopes.
+  - Added `ExporterBatchQuery` to split oversized queries on HTTP 400/413/414 and merge results (exact sums for totals, `"Ranking may be incomplete"` caveat for rankings/Sankey) on every network-wide page; an invalid filter (HTTP 400) is recognised with one extra query instead of being split.
 - **D3 — Removed Fixed Device Caps:**
   - Removed `limit(500)` + `slice(50)` in `DependencyMapService` and `FirewallMigrationService`, and `limit(2000)` / `MAX_SCAN = 2000` in `ExporterHealthService`, `SiteRegionalOverviewService`, and `ExporterInventoryController`, switching all DB enumerations to `chunkById(500)` with minimal columns.
 - **D4 — Pagination, Search, Sorting & Snapshot Age:**

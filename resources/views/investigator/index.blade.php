@@ -293,6 +293,9 @@
                     @endif
                 </div>
 
+                @if(!empty($result['partialNotice']))
+                    <div class="alert alert-info" role="status" style="margin-top:12px">{{ $result['partialNotice'] }}</div>
+                @endif
                 @if(!$result['ok'])
                     <div class="alert alert-danger" style="margin-top:14px">{{ $result['message'] }}</div>
                 @elseif($result['empty'])

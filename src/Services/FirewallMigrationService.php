@@ -19,6 +19,9 @@ use InvalidArgumentException;
  * DNS/LibreNMS enrichment, Nautobot ownership links, infrequent-flow flagging,
  * before-vs-after migration comparison, and CSV/PDF review export.
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -535,7 +538,7 @@ final class FirewallMigrationService
             }, 'device_id');
         $exporterIps = array_values(array_unique($exporterIps));
         if ($exporterIps === []) {
-            return ['ok' => false, 'message' => 'No access to any switch', 'totalExporters' => 0, 'includedExporters' => 0];
+            return ['ok' => false, 'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE, 'totalExporters' => 0, 'includedExporters' => 0];
         }
 
         $selectedExporters = $exporterIps;
@@ -602,7 +605,7 @@ final class FirewallMigrationService
                         ],
                     ];
                 }
-                $responses = $this->client->postPool($requests);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, $scopeFilter, $selectedExporters, $modesByIp);
                 $raw = [];
                 foreach ($responses as $k => $r) {
                     $raw[$k] = ! empty($r['ok']) ? $r['data'] : null;
@@ -773,6 +776,7 @@ final class FirewallMigrationService
 
         return [
             'ok' => true,
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'experimental' => true,
             'observationDays' => $observationDays,
             'baselineDays' => $baselineDays,

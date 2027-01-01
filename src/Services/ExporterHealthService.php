@@ -804,8 +804,6 @@ final class ExporterHealthService
         }
 
         // Build viewer-scoped canonical-IP map and duplicate-address names (authorized devices only!).
-        /** @var array<string,array{ip:string,mode:string}> $canonicalExporters */
-        $canonicalExporters = [];
         /** @var array<string,list<array{device_id:int,name:string}>> $visibleByCanonical */
         $visibleByCanonical = [];
         $anyUnconfirmed = false;
@@ -820,12 +818,6 @@ final class ExporterHealthService
             if ($canonical === null) {
                 continue;
             }
-            $mode = RecordMode::forDevice($device);
-            if (! isset($canonicalExporters[$canonical])) {
-                $canonicalExporters[$canonical] = ['ip' => $ipStr, 'mode' => $mode];
-            } elseif ($mode === RecordMode::ENTERING) {
-                $canonicalExporters[$canonical]['mode'] = RecordMode::ENTERING;
-            }
             if (empty($resolved['confirmed'])) {
                 $anyUnconfirmed = true;
             }
@@ -837,14 +829,18 @@ final class ExporterHealthService
 
         // 2. Read shared FleetSnapshot (non-blocking refresh if missing or >10 min old).
         $snapshotService = $this->fleetSnapshot ?? new FleetSnapshot($this->client, $this->resolver);
-        $snap = $snapshotService->getOrRefresh($canonicalExporters !== [] ? $canonicalExporters : null);
+        // Never pass the viewer's (or the site filter's) devices here: the snapshot is shared by all users.
+        $snap = $snapshotService->getOrRefresh();
         $collectorReachable = ! empty($snap['collector_reachable']);
         $collectorLastTs = isset($snap['collector_last_ts']) && is_numeric($snap['collector_last_ts'])
             ? (int) $snap['collector_last_ts']
             : null;
-        $collectorLag = $collectorLastTs !== null ? max(0, $nowTs - $collectorLastTs) : null;
         $snapByIp = is_array($snap['by_ip'] ?? null) ? $snap['by_ip'] : [];
         $snapGenAt = isset($snap['generated_at']) && is_numeric($snap['generated_at']) ? (int) $snap['generated_at'] : null;
+        // Ages are measured at the moment of the check. Measured against "now", every healthy switch
+        // would turn "Delayed" a few minutes after each refresh. The page shows the age of the check.
+        $checkedAtTs = $snapGenAt ?? $nowTs;
+        $collectorLag = $collectorLastTs !== null ? max(0, $checkedAtTs - $collectorLastTs) : null;
         $snapAge = isset($snap['age_seconds']) && is_numeric($snap['age_seconds']) ? (int) $snap['age_seconds'] : null;
         $snapStale = ! empty($snap['is_stale']);
         $snapError = is_string($snap['error_message'] ?? null) ? $snap['error_message'] : null;
@@ -919,7 +915,7 @@ final class ExporterHealthService
             $entry = is_array($snapByIp[$canonical] ?? null) ? $snapByIp[$canonical] : null;
             $snapState = $entry !== null ? (string) ($entry['state'] ?? FleetSnapshot::STATE_NOT_CHECKED) : FleetSnapshot::STATE_NOT_CHECKED;
             $lastTs = ($entry !== null && isset($entry['last_ts']) && is_numeric($entry['last_ts'])) ? (int) $entry['last_ts'] : null;
-            $ageSeconds = $lastTs !== null ? max(0, $nowTs - $lastTs) : null;
+            $ageSeconds = $lastTs !== null ? max(0, $checkedAtTs - $lastTs) : null;
 
             $allBitrateBps = ($entry !== null && array_key_exists('total_bps', $entry) && $entry['total_bps'] !== null)
                 ? (float) $entry['total_bps']

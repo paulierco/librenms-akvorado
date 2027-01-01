@@ -21,6 +21,9 @@ use InvalidArgumentException;
  * Explicitly separates directly Observed hops from Inferred LLDP/topology hops
  * and detects asymmetric forward vs. reverse exporter paths.
  */
+if (! class_exists(ExporterBatchQuery::class, false) && is_file(__DIR__.'/ExporterBatchQuery.php')) {
+    require_once __DIR__.'/ExporterBatchQuery.php';
+}
 if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php')) {
     require_once __DIR__.'/RecordMode.php';
 }
@@ -355,7 +358,7 @@ final class PathInvestigationService
             }, 'device_id');
 
         if ($mapped === []) {
-            return ['ok' => true, 'empty' => true, 'message' => 'No access to any switch', 'includedExporters' => 0, 'totalMapped' => 0];
+            return ['ok' => true, 'empty' => true, 'message' => ExporterBatchQuery::NO_SWITCH_MESSAGE, 'includedExporters' => 0, 'totalMapped' => 0];
         }
 
         $selected = GlobalTrafficService::selectExporters($mapped, []);
@@ -379,8 +382,8 @@ final class PathInvestigationService
         ]));
 
         try {
-            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $fwdFilter, $revFilter, $hopLimit): array {
-                $responses = $this->client->postPool([
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $fwdFilter, $revFilter, $hopLimit, $scopeFilter, $exporterIps, $modesByIp): array {
+                $responses = ExporterBatchQuery::pool($this->client, [
                     'forward' => [
                         'endpoint' => 'graph/sankey',
                         'payload' => [
@@ -397,7 +400,7 @@ final class PathInvestigationService
                             'limit' => $hopLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
-                ]);
+                ], $scopeFilter, $exporterIps, $modesByIp);
 
                 return [
                     'forward' => $responses['forward']['ok'] ? $responses['forward']['data'] : null,
@@ -408,6 +411,10 @@ final class PathInvestigationService
             Log::warning('Akvorado plugin: path investigation query failed', ['exception_type' => get_class($e)]);
 
             return ['ok' => false, 'empty' => false, 'message' => 'Could not reach Akvorado for path investigation.'];
+        }
+
+        if (($raw['forward'] ?? null) === null && ($raw['reverse'] ?? null) === null) {
+            return ['ok' => false, 'empty' => false, 'message' => 'Akvorado did not return data for this path.'];
         }
 
         $fwdHops = is_array($raw['forward'] ?? null) ? self::extractHopObservations($raw['forward']) : [];
@@ -477,6 +484,7 @@ final class PathInvestigationService
         return [
             'ok' => true,
             'empty' => $path === [],
+            'partialNotice' => ExporterBatchQuery::noticeFor($raw),
             'message' => $path === [] ? 'No flows between these two endpoints were observed on the scoped exporters in this window.' : '',
             'srcIp' => $srcIp,
             'dstIp' => $dstIp,

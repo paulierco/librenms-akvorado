@@ -649,6 +649,50 @@ namespace {
     FleetSnapshot::$nowOverride = $nowFixed;
 
     // =========================================================================
+    // TEST 2b: snapshot age, shared content, and outage pauses
+    // =========================================================================
+    $oldSnap = FleetSnapshot::inMemory($client, $resolver);
+    $agingRates = $okRates;
+    Http::$handler = $makeFakeAkvorado(50, $agingRates, [], [], $nowFixed);
+    FleetSnapshot::$nowOverride = $nowFixed;
+    $oldSnap->refresh();
+    $agingHealth = new ExporterHealthService($client, $resolver, $inventory, $oldSnap);
+    $states = [];
+    foreach ([0, 240, 290, 590] as $age) {
+        FleetSnapshot::$nowOverride = $nowFixed + $age;
+        Cache::$store = [];
+        $hAge = $agingHealth->evaluate(null);
+        $states[$age] = [$hAge['counts']['delayed'], $hAge['counts']['no_flows'], $hAge['collectorLagSeconds']];
+    }
+    $check(count(array_unique(array_map('json_encode', $states))) === 1 && $states[590][0] === 0, 'D1: a healthy switch does not turn Delayed while the snapshot gets older ('.json_encode($states).')');
+    FleetSnapshot::$nowOverride = $nowFixed;
+
+    foreach (['src/Services/ExporterHealthService.php', 'src/Http/Controllers/ExporterInventoryController.php'] as $file) {
+        $check(str_contains((string) file_get_contents($repo.'/'.$file), '->getOrRefresh()'), 'D1: '.basename($file).' never fills the shared snapshot with the devices of one user or site');
+    }
+    $sharedSnap = FleetSnapshot::inMemory($client, $resolver);
+    $allDevices = Device::$records;
+    (new ExporterHealthService($client, $resolver, $inventory, $sharedSnap))->evaluate(null, 1);
+    $check(($sharedSnap->load()['total_switches'] ?? 0) === count($allDevices), 'D1: opening a page filtered to one site still checks all switches');
+
+    $downCalls = 0;
+    Http::$handler = static function () use (&$downCalls): Response {
+        $downCalls++;
+
+        return new Response(503, ['error' => 'down']);
+    };
+    $perLoad = [];
+    foreach ([700, 710, 755, 765] as $offset) {
+        FleetSnapshot::$nowOverride = $nowFixed + $offset;
+        Cache::$store = [];
+        $downCalls = 0;
+        $downSnap = $sharedSnap->getOrRefresh();
+        $perLoad[$offset] = $downCalls;
+    }
+    $check($perLoad[700] > 0 && $perLoad[700] <= 8 && $perLoad[710] === 0 && $perLoad[755] === 0 && $perLoad[765] > 0 && ! empty($downSnap['is_stale']), 'D1: during an outage pages try again once per minute and stop early ('.json_encode($perLoad).')');
+    FleetSnapshot::$nowOverride = $nowFixed;
+
+    // =========================================================================
     // TEST 3: D2 HTTP 414 split/merge + ranking warning + empty scope message
     // =========================================================================
     $splitIps = [];
@@ -701,6 +745,28 @@ namespace {
         && str_contains((string) ExporterBatchQuery::partialNotice(40, 40, true), 'Ranking may be incomplete'),
         'D2: HTTP 414 split ranking flags "Ranking may be incomplete"'
     );
+
+    // Real Akvorado Sankey answers carry rates in `xps`.
+    $sankeySender = static function (string $ep, array $pl): array {
+        $n = preg_match_all('/10\.10\.\d+\.\d+/', (string) $pl['filter']);
+        if ($n > 10) { throw new \RuntimeException('Akvorado API request failed (HTTP 413)'); }
+
+        return ['rows' => [['198.51.100.1', '198.51.100.2'], ['198.51.100.1', '198.51.100.'.(10 + $n)]], 'xps' => [$n * 100, 7], 'nodes' => ['x'], 'links' => []];
+    };
+    $sankeySplit = ExporterBatchQuery::execute($client, 'graph/sankey', ['dimensions' => ['SrcAddr', 'DstAddr'], 'limit' => 10], $splitIps, [], static fn (string $s): string => $s, $sankeySender);
+    $check(($sankeySplit['data']['rows'][0] ?? null) === ['198.51.100.1', '198.51.100.2'] && (float) ($sankeySplit['data']['xps'][0] ?? 0) === 4000.0, 'D2: split conversations add up the Akvorado `xps` values');
+
+    $badFilterCalls = 0;
+    $badFilter = ExporterBatchQuery::execute($client, 'graph/line', ['dimensions' => []], $splitIps, [], static fn (string $s): string => $s, static function () use (&$badFilterCalls): array {
+        $badFilterCalls++;
+        throw new \RuntimeException('Akvorado API request failed (HTTP 400)');
+    });
+    $check($badFilter['ok'] === false && $badFilterCalls === 2, 'D2: an invalid filter (HTTP 400) is not repeated in 32 parts ('.$badFilterCalls.' calls)');
+
+    $poolScope = FlowQuery::multiExporterFilter($splitIps, [], []);
+    Http::$handler = $splitHandler;
+    $pooled = ExporterBatchQuery::pool($client, ['total' => ['endpoint' => 'graph/line', 'payload' => ['dimensions' => [], 'filter' => '('.$poolScope.') AND SrcAddr = 198.51.100.9', 'limit' => 1]]], $poolScope, $splitIps, []);
+    $check(! empty($pooled['total']['ok']) && abs((float) $pooled['total']['data']['points'][0][0] - $expectedSplitSum) < 1.0 && ExporterBatchQuery::noticeFor(['total' => $pooled['total']['data']]) === null, 'D2: every network-wide page can split a refused query');
 
     $emptyScope = ExporterBatchQuery::execute($client, 'graph/line', ['dimensions' => []], [], [], static fn (string $s): string => $s);
     $check($emptyScope['ok'] === false && str_contains($emptyScope['error']->getMessage(), 'No access to any switch'),

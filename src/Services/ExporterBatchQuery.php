@@ -25,6 +25,9 @@ final class ExporterBatchQuery
 {
     public const MAX_SPLIT_BATCHES = 32;
 
+    /** Shown when no allowed switch has a flow address: missing permission, empty selection, or a new installation. */
+    public const NO_SWITCH_MESSAGE = 'No access to any switch with a flow address. On a new installation, an administrator must first connect the switches in the plugin settings.';
+
     /**
      * Build a pool or split-safe execution for a single endpoint (`graph/line` or `graph/sankey`).
      *
@@ -85,6 +88,18 @@ final class ExporterBatchQuery
                 $included += count($batch);
             } catch (\Throwable $e) {
                 $lastError = $e;
+                // HTTP 400 can also mean "invalid filter". Ask for one switch before splitting: if that is
+                // refused too, the size is not the problem and more queries would not help.
+                if (! $splitUsed && count($batch) >= 2 && preg_match('/HTTP\s+400\b/i', $e->getMessage()) === 1) {
+                    try {
+                        $probe = $basePayload;
+                        $probe['filter'] = $filterBuilder(FlowQuery::multiExporterFilter([$batch[0]], [], $modesByIp));
+                        $batchesRun++;
+                        $sender($endpoint, $probe);
+                    } catch (\Throwable) {
+                        break;
+                    }
+                }
                 if (AkvoradoClient::isQuerySizeRefused($e) && count($batch) >= 2 && ($batchesRun + count($queue)) < self::MAX_SPLIT_BATCHES) {
                     $splitUsed = true;
                     $mid = intdiv(count($batch), 2);
@@ -137,6 +152,7 @@ final class ExporterBatchQuery
         $pointCount = count($times);
         if (! $isRanking) {
             // Exact sum of total series (dimensions = []).
+            unset($base['min'], $base['max'], $base['last'], $base['95th']);
             $sumPoints = array_fill(0, max(0, $pointCount), 0.0);
             $hasTotal = false;
             $sumTotal = 0.0;
@@ -189,6 +205,8 @@ final class ExporterBatchQuery
         }
 
         // Ranking merge: sum identical row tuples across split batches and sort descending.
+        // Per-series statistics that cannot be added must not stay behind in the order of the first part.
+        unset($base['min'], $base['max'], $base['last'], $base['95th']);
         /** @var array<string,array{row:list<mixed>,points:list<float>,total:?float,average:?float}> $byKey */
         $byKey = [];
         foreach ($parts as $p) {
@@ -282,7 +300,7 @@ final class ExporterBatchQuery
         $byKey = [];
         foreach ($parts as $p) {
             $rows = $p['rows'] ?? [];
-            $vals = $p['values'] ?? ($p['value'] ?? []);
+            $vals = is_array($p['xps'] ?? null) ? $p['xps'] : []; // Akvorado returns Sankey rates as `xps`
             if (! is_array($rows)) {
                 continue;
             }
@@ -303,9 +321,75 @@ final class ExporterBatchQuery
         usort($items, static fn (array $a, array $b): int => $b['value'] <=> $a['value']);
 
         $base['rows'] = array_map(static fn (array $it): array => $it['row'], $items);
-        $base['values'] = array_map(static fn (array $it): float => $it['value'], $items);
+        $base['xps'] = array_map(static fn (array $it): float => $it['value'], $items);
+        unset($base['nodes'], $base['links']); // Would describe only the first part; the plugin never reads them.
 
         return $base;
+    }
+
+    /**
+     * Run several network-wide queries at once. A query that is refused because of its size is split into
+     * groups of switches; its data then carries a `_split` marker, which also survives result caching.
+     *
+     * @param array<string,array{endpoint:string,payload:array<string,mixed>}> $requests Filters must contain $scopeFilter
+     * @param list<string> $exporterIps
+     * @param array<string,string> $modesByIp
+     * @return array<string,array{ok:bool,data?:array<string,mixed>,error?:\Throwable}>
+     */
+    public static function pool(AkvoradoClient $client, array $requests, string $scopeFilter, array $exporterIps, array $modesByIp): array
+    {
+        $responses = $client->postPool($requests);
+        foreach ($responses as $key => $res) {
+            $error = $res['error'] ?? null;
+            if (! empty($res['ok']) || ! $error instanceof \Throwable || ! AkvoradoClient::isQuerySizeRefused($error) || count($exporterIps) < 2) {
+                continue;
+            }
+            $payload = $requests[$key]['payload'];
+            $filter = (string) ($payload['filter'] ?? '');
+            if (! str_contains($filter, $scopeFilter)) {
+                continue;
+            }
+            $split = self::execute(
+                $client,
+                $requests[$key]['endpoint'],
+                $payload,
+                $exporterIps,
+                $modesByIp,
+                static fn (string $scope): string => str_replace($scopeFilter, $scope, $filter)
+            );
+            if ($split['ok'] && is_array($split['data'])) {
+                $responses[$key] = ['ok' => true, 'data' => $split['data'] + ['_split' => [
+                    'included' => $split['includedCount'],
+                    'total' => $split['totalCount'],
+                    'ranking' => $split['rankingIncomplete'],
+                ]]];
+            }
+        }
+
+        return $responses;
+    }
+
+    /**
+     * Notice for results of pool(), or null when every query covered all switches at once.
+     *
+     * @param array<int|string,mixed> $results
+     */
+    public static function noticeFor(array $results): ?string
+    {
+        $included = null;
+        $total = 0;
+        $ranking = false;
+        foreach ($results as $data) {
+            $split = is_array($data) ? ($data['_split'] ?? null) : null;
+            if (! is_array($split)) {
+                continue;
+            }
+            $included = min($included ?? PHP_INT_MAX, (int) $split['included']);
+            $total = max($total, (int) $split['total']);
+            $ranking = $ranking || ! empty($split['ranking']);
+        }
+
+        return $included === null ? null : self::partialNotice($included, $total, $ranking);
     }
 
     /** Plain-English partial inclusion / ranking caveat for UI, REST API, and MCP. */
