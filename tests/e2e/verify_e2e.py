@@ -301,8 +301,8 @@ def assert_no_fake_zero_metrics(label: str, html_body: str) -> None:
         if not hlth_tables or not hlth_tables[0]["rows"]:
             raise CheckFailure("A4 #9 Exporter Health table (.akv-hlth-table) had no rows to inspect")
         for row in hlth_tables[0]["rows"]:
-            if len(row) >= 5:
-                bitrate_cell = row[4]
+            if len(row) >= 6:
+                bitrate_cell = row[5]
                 if ZERO_METRIC_RE.search(bitrate_cell):
                     raise CheckFailure(
                         f"A4 #9 Exporter Health showed fake zero bitrate {bitrate_cell!r} for row {row[0]!r} with Akvorado stopped"
@@ -313,8 +313,8 @@ def assert_no_fake_zero_metrics(label: str, html_body: str) -> None:
         if not exp_tables:
             raise CheckFailure("A4 #9 Exporters table had no rows to inspect")
         for row in exp_tables[0]["rows"]:
-            if len(row) >= 7:
-                bitrate_cell = row[6]
+            if len(row) >= 8:
+                bitrate_cell = row[7]
                 if ZERO_METRIC_RE.search(bitrate_cell):
                     raise CheckFailure(
                         f"A4 #9 Exporters showed fake zero bitrate {bitrate_cell!r} for row {row[0]!r} with Akvorado stopped"
@@ -783,12 +783,12 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
     s1_sent_l2_bytes = float(manifest["switches"]["S1"]["all_l2_bytes"])
     s1_expected_60m_l2_bps = s1_sent_l2_bytes * 8.0 / 3600.0
 
-    # Exporters (/plugin/akvorado/exporters — points=5, 60m window)
-    exporters_s1_bps = extract_table_cell_bps(page_bodies["Exporters"], "s1-ingress.example.net", 6, "table")
+    # Exporters (/plugin/akvorado/exporters — Site column added in v0.42.0 D4, traffic at col 7)
+    exporters_s1_bps = extract_table_cell_bps(page_bodies["Exporters"], "s1-ingress.example.net", 7, "table")
     check_accuracy("Exporters (S1 60m, 5 pts)", exporters_s1_bps, s1_expected_60m_l3_bps)
 
-    # Exporter Health (/plugin/akvorado/health + REST /api/v1/akvorado/exporters — points=60, 60m window)
-    health_s1_page_bps = extract_table_cell_bps(page_bodies["Exporter Health"], "s1-ingress.example.net", 4, "akv-hlth-table")
+    # Exporter Health (/plugin/akvorado/health + REST /api/v1/akvorado/exporters — Site col added in v0.42.0 D4, bitrate at col 5)
+    health_s1_page_bps = extract_table_cell_bps(page_bodies["Exporter Health"], "s1-ingress.example.net", 5, "akv-hlth-table")
     check_accuracy("Exporter Health page (S1 60m, 60 pts)", health_s1_page_bps, s1_expected_60m_l3_bps)
     st_eh, eh_rest, raw_eh = http_json(
         f"{args.librenms_url}/api/v1/akvorado/exporters",
@@ -953,10 +953,10 @@ def run_main_phase(args: argparse.Namespace) -> dict[str, Any]:
         dc4_whole_l2 = extract_table_cell_bps(body_dc4, "Whole switch", 2)
         check_steady("Double-counting check (S4 Whole switch L2, 12 pts)", dc4_whole_l2, s4_expected_l2_bps)
 
-    exporters_s4_bps = extract_table_cell_bps(page_bodies["Exporters"], "s4-steady.example.net", 6, "table")
+    exporters_s4_bps = extract_table_cell_bps(page_bodies["Exporters"], "s4-steady.example.net", 7, "table")
     check_steady("Exporters (S4 60m, 5 pts)", exporters_s4_bps, s4_expected_l3_bps)
 
-    health_s4_bps = extract_table_cell_bps(page_bodies["Exporter Health"], "s4-steady.example.net", 4, "akv-hlth-table")
+    health_s4_bps = extract_table_cell_bps(page_bodies["Exporter Health"], "s4-steady.example.net", 5, "akv-hlth-table")
     check_steady("Exporter Health (S4 60m, 60 pts)", health_s4_bps, s4_expected_l3_bps)
 
     tt_s4_bps = extract_global_row_bps(page_bodies["Top talkers"], "s4-steady.example.net")
