@@ -20,6 +20,10 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
+    require_once __DIR__.'/CacheTtl.php';
+}
+
 final class SiteRegionalOverviewService
 {
     public const AKVORADO_GROUP_DIMENSIONS = [
@@ -609,7 +613,7 @@ final class SiteRegionalOverviewService
             ]));
 
             try {
-                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $prevStartDt, $startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy, $breakdownLimit): array {
+                $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $prevStartDt, $startIso, $endIso, $prevStartIso, $scopeFilter, $isAkvoradoDim, $groupBy, $breakdownLimit): array {
                     $requests = [
                         'current' => [
                             'endpoint' => 'graph/line',
@@ -649,7 +653,7 @@ final class SiteRegionalOverviewService
                     }
 
                     return $out;
-                });
+                }, static fn (array $r): bool => CacheTtl::allResponsesOk($r));
 
                 $qPrevStart = is_int($raw['_queryPrevStart'] ?? null) ? $raw['_queryPrevStart'] : $prevStartDt->getTimestamp();
                 $qStart = is_int($raw['_queryStart'] ?? null) ? $raw['_queryStart'] : $startDt->getTimestamp();

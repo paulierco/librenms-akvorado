@@ -1023,10 +1023,10 @@ namespace {
         if ($m === 'POST' && str_ends_with($url, '/graph/sankey')) {
             $dims = $p['dimensions'] ?? [];
             $filter = (string) ($p['filter'] ?? '');
-            if ($dims === ['SrcAddr', 'DstAddr'] && str_contains($filter, 'DstPort IN')) {
+            if ($dims === ['SrcAddr', 'DstAddr'] && (str_contains($filter, 'DstPort = ') || str_contains($filter, 'DstPort IN'))) {
                 return new Response(200, ['rows' => [['10.10.1.5', '10.65.20.1']], 'xps' => [3_000_000], 'axis' => [1]]);
             }
-            if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'] && str_contains($filter, 'DstPort IN')) {
+            if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'] && (str_contains($filter, 'DstPort = ') || str_contains($filter, 'DstPort IN'))) {
                 return new Response(200, [
                     'rows' => [
                         ['10.10.1.5', '10.65.20.1', '6', '502'],
@@ -1125,10 +1125,10 @@ namespace {
         if ($m === 'POST' && str_ends_with($url, '/graph/sankey')) {
             $dims = $p['dimensions'] ?? [];
             $filter = (string) ($p['filter'] ?? '');
-            if ($dims === ['SrcAddr', 'DstAddr'] && str_contains($filter, 'DstPort IN')) {
+            if ($dims === ['SrcAddr', 'DstAddr'] && (str_contains($filter, 'DstPort = ') || str_contains($filter, 'DstPort IN'))) {
                 return new Response(200, ['rows' => [['10.65.20.45', '8.8.8.8']], 'xps' => [2_500_000], 'axis' => [1]]);
             }
-            if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'] && str_contains($filter, 'DstPort IN')) {
+            if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'] && (str_contains($filter, 'DstPort = ') || str_contains($filter, 'DstPort IN'))) {
                 return new Response(200, [
                     'rows' => [
                         ['10.65.20.45', '8.8.8.8', 'TCP', '1883'],

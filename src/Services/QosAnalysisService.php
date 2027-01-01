@@ -20,6 +20,10 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(PortHealth::class, false) && is_file(__DIR__.'/PortHealth.php')) {
+    require_once __DIR__.'/PortHealth.php';
+}
+
 final class QosAnalysisService
 {
     /** @var array<string,array{label:string,color:string,priority:string}> */
@@ -227,7 +231,7 @@ final class QosAnalysisService
                     'endpoint' => 'graph/line',
                     'payload' => [
                         'start' => $startIso, 'end' => $endIso,
-                        'filter' => '('.$baseFilter.') AND '.$dscpDim.' = 0 AND DstPort IN (5060, 5061)',
+                        'filter' => '('.$baseFilter.') AND '.$dscpDim.' = 0 AND (DstPort = 5060 OR DstPort = 5061)',
                         'dimensions' => [],
                         'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 6,
                     ],
@@ -249,8 +253,10 @@ final class QosAnalysisService
             return ['ok' => false, 'message' => 'Could not reach Akvorado for QoS analysis.'];
         }
 
-        $discards = $port !== null
-            ? max(0, (int) ($port->ifInDiscards_delta ?? 0)) + max(0, (int) ($port->ifOutDiscards_delta ?? 0))
+        $discardStats = $port !== null ? PortHealth::discards($port) : null;
+        $discardsAvailable = $discardStats !== null && ($discardStats['inDelta'] !== null || $discardStats['outDelta'] !== null);
+        $discards = $discardsAvailable
+            ? (int) ($discardStats['inDelta'] ?? 0) + (int) ($discardStats['outDelta'] ?? 0)
             : 0;
 
         $eval = self::evaluateQosDistribution($curRows, $prevRows, $discards, $unmarkedVoice);
@@ -260,6 +266,7 @@ final class QosAnalysisService
             'dscpDimension' => $dscpDim,
             'ifName' => $ifName,
             'discards' => $discards,
+            'discardsAvailable' => $discardsAvailable,
             'classes' => $eval['classes'],
             'warnings' => $eval['warnings'],
             'totalBps' => $eval['totalBps'],

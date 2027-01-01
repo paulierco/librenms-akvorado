@@ -22,6 +22,16 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(OptionalDbLookup::class, false) && is_file(__DIR__.'/OptionalDbLookup.php')) {
+    require_once __DIR__.'/OptionalDbLookup.php';
+}
+if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
+    require_once __DIR__.'/CacheTtl.php';
+}
+if (! class_exists(EndpointLocator::class, false) && is_file(__DIR__.'/EndpointLocator.php')) {
+    require_once __DIR__.'/EndpointLocator.php';
+}
+
 final class IpInvestigatorService
 {
     public function __construct(
@@ -443,7 +453,7 @@ final class IpInvestigatorService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit): array {
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit): array {
                 $requests = [
                     'outbound' => [
                         'endpoint' => 'graph/line',
@@ -520,7 +530,7 @@ final class IpInvestigatorService
                 }
 
                 return $out;
-            });
+            }, static fn (array $r): bool => CacheTtl::allResponsesOk($r));
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: IP investigator query failed', ['exception_type' => get_class($e)]);
 
@@ -575,9 +585,63 @@ final class IpInvestigatorService
         $detailedFlows = $raw['detailedFlows'] !== null ? FlowFormatter::detailedFlows($raw['detailedFlows'], $convLimit) : [];
 
         $targetIp = $queryTarget['type'] === 'ip' ? $queryTarget['value'] : null;
-        $newPeersList = $raw['prevConversations'] !== null
+        $candidateNewPeers = $raw['prevConversations'] !== null
             ? self::findNewPeers($conversations, $prevConversations, $targetIp)
             : [];
+        // B8: verify each candidate new peer against the previous window with a targeted query
+        // so peers that merely moved from rank 26 to 25 are not falsely flagged as new.
+        $newPeersList = [];
+        $unverifiedPeersList = [];
+        if ($candidateNewPeers !== []) {
+            $verifyReqs = [];
+            $toCheck = array_slice($candidateNewPeers, 0, 12);
+            foreach ($toCheck as $peerIp) {
+                if (filter_var($peerIp, FILTER_VALIDATE_IP) === false) {
+                    $unverifiedPeersList[] = $peerIp;
+                    continue;
+                }
+                $verifyReqs[$peerIp] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $prevStartIso,
+                        'end' => $startIso,
+                        'filter' => '('.$bothFilter.') AND (SrcAddr = '.$peerIp.' OR DstAddr = '.$peerIp.')',
+                        'dimensions' => [],
+                        'limit' => 1,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 5,
+                    ],
+                ];
+            }
+            if ($verifyReqs !== []) {
+                try {
+                    $vRes = $this->client->postPool($verifyReqs);
+                    foreach ($verifyReqs as $peerIp => $_) {
+                        $r = $vRes[$peerIp] ?? null;
+                        if (! is_array($r) || empty($r['ok']) || ! is_array($r['data'] ?? null)) {
+                            $unverifiedPeersList[] = $peerIp;
+                            continue;
+                        }
+                        $seenBefore = false;
+                        foreach (AnomalyDetectionService::extractLinePoints($r['data']) as $pt) {
+                            if ($pt['value'] > 0.0) {
+                                $seenBefore = true;
+                                break;
+                            }
+                        }
+                        if (! $seenBefore) {
+                            $newPeersList[] = $peerIp;
+                        }
+                    }
+                } catch (\Throwable) {
+                    $unverifiedPeersList = array_merge($unverifiedPeersList, array_keys($verifyReqs));
+                }
+            }
+            foreach (array_slice($candidateNewPeers, 12) as $extraPeer) {
+                $unverifiedPeersList[] = $extraPeer;
+            }
+        }
         $newPeersSet = array_fill_keys($newPeersList, true);
 
         $ipsToEnrich = [];
@@ -625,6 +689,9 @@ final class IpInvestigatorService
             'detailedFlows' => $detailedFlows,
             'newPeers' => $newPeersSet,
             'newPeersCount' => count($newPeersList),
+            'unverifiedPeers' => $unverifiedPeersList,
+            'newPeersVerified' => $unverifiedPeersList === [],
+            'newPeersVerificationStatus' => $unverifiedPeersList !== [] ? 'Not verified' : 'verified',
             'hasPrevWindow' => $raw['prevConversations'] !== null,
             'uniquePeers' => $uniquePeers,
             'ipDevices' => $ipDevices,
@@ -704,46 +771,69 @@ final class IpInvestigatorService
             // ARP table optional / schema-dependent.
         }
 
-        // FDB switch-port sightings (`ports_fdb`) for known MAC(s).
-        try {
-            $macList = array_keys($macHexes);
-            if ($macList !== [] && class_exists(PortsFdb::class)) {
+        // FDB switch-port sightings (`ports_fdb`) via shared EndpointLocator (A3 + A4).
+        $locatorResult = null;
+        $macList = array_keys($macHexes);
+        if ($macList !== [] && class_exists(\Illuminate\Support\Facades\DB::class)) {
+            $locator = new EndpointLocator();
+            $locTarget = $target['type'] === 'ip' ? $target['value'] : EndpointLocator::formatMac($macList[0]);
+            $locatorResult = $locator->locate($locTarget, $viewer);
+            if ($locatorResult['status'] === EndpointLocator::STATUS_FOUND || $locatorResult['status'] === EndpointLocator::STATUS_AMBIGUOUS) {
+                foreach ($locatorResult['candidates'] as $cand) {
+                    $fdb[] = [
+                        'device_id' => (int) $cand['device_id'],
+                        'port_id' => (int) $cand['port_id'],
+                        'device_name' => (string) $cand['device_name'],
+                        'ifName' => (string) $cand['ifName'],
+                        'vlan' => $cand['vlan'] ?? null,
+                        'mac' => (string) ($cand['mac'] ?? ''),
+                        'updated_at' => $cand['last_seen'] ?? null,
+                        'mac_count' => $cand['mac_count'] ?? null,
+                        'reason' => $cand['reason'] ?? null,
+                        'source' => $cand['source'] ?? 'fdb',
+                    ];
+                }
+            }
+        }
+        if ($fdb === [] && $locatorResult === null) {
+            $fdbFallback = OptionalDbLookup::run('ip_investigator.ports_fdb', static function () use ($macList) {
+                if ($macList === [] || ! class_exists(PortsFdb::class)) {
+                    return [];
+                }
                 $lookupValues = $macList;
                 foreach ($macList as $hex) {
                     $lookupValues[] = implode(':', str_split($hex, 2));
                 }
-                $rows = PortsFdb::query()
-                    ->whereIn('mac_address', array_slice($lookupValues, 0, 20))
+
+                return PortsFdb::query()
+                    ->whereIn('mac_address', $lookupValues)
                     ->with([
                         'port' => static fn ($pq) => $pq->where('deleted', 0)->select(['port_id', 'device_id', 'ifName', 'ifDescr']),
                         'device' => static fn ($dq) => $dq->select(['device_id', 'hostname', 'display', 'location_id']),
-                        'vlan' => static fn ($vq) => $vq->select(['vlan_id', 'vlan_vlan', 'vlan_name']),
                     ])
-                    ->limit(20)
-                    ->get(['ports_fdb_id', 'port_id', 'mac_address', 'vlan_id', 'device_id']);
-
-                foreach ($rows as $row) {
+                    ->get(['ports_fdb_id', 'port_id', 'mac_address', 'vlan', 'device_id', 'updated_at']);
+            });
+            if ($fdbFallback['ok'] && $fdbFallback['data'] !== null) {
+                foreach ($fdbFallback['data'] as $row) {
                     $dev = $row->device ?? null;
                     if ($dev === null || ! Gate::forUser($viewer)->allows('view', $dev)) {
                         continue;
                     }
                     $port = $row->port ?? null;
-                    $vlan = $row->vlan ?? null;
                     $rawMac = strtolower(preg_replace('/[:.\-]/', '', (string) ($row->mac_address ?? '')) ?? '');
                     $fmtMac = (strlen($rawMac) === 12 && ctype_xdigit($rawMac)) ? implode(':', str_split($rawMac, 2)) : (string) ($row->mac_address ?? '');
+                    $vlanVal = $row->vlan ?? null;
                     $fdb[] = [
                         'device_id' => (int) $dev->device_id,
                         'port_id' => (int) ($row->port_id ?? 0),
                         'device_name' => trim((string) ($dev->display ?: $dev->hostname ?: 'Device #'.$dev->device_id)),
                         'ifName' => $port !== null ? trim((string) ($port->ifName ?: ($port->ifDescr ?? ''))) : null,
-                        'vlan' => $vlan !== null ? ($vlan->vlan_vlan ?? null) : null,
+                        'vlan' => is_numeric($vlanVal) && (int) $vlanVal > 0 ? (int) $vlanVal : null,
                         'mac' => $fmtMac,
                         'updated_at' => isset($row->updated_at) ? (string) $row->updated_at : null,
                     ];
                 }
             }
-        } catch (\Throwable) {
-            // FDB table optional / schema-dependent.
         }
 
         $site = null;
@@ -751,16 +841,12 @@ final class IpInvestigatorService
         $candidateLocIds = [];
         $endpointDeviceId = is_array($endpoint) && isset($endpoint['device_id']) && is_int($endpoint['device_id']) ? $endpoint['device_id'] : null;
 
-        try {
+        $siteRes = OptionalDbLookup::run('ip_investigator.site_lookup', static function () use ($endpointDeviceId, $fdb, $arp): ?string {
+            $candidateLocIds = [];
             if ($endpointDeviceId !== null && class_exists(Device::class)) {
                 $epDev = Device::query()->select(['device_id', 'location_id'])->find($endpointDeviceId);
                 if ($epDev !== null && ! empty($epDev->location_id)) {
                     $candidateLocIds[] = (int) $epDev->location_id;
-                }
-            }
-            foreach ($fdb as $row) {
-                if (isset($row['vlan']) && $row['vlan'] !== null && $row['vlan'] !== '') {
-                    $vlans[(string) $row['vlan']] = 'VLAN '.$row['vlan'];
                 }
             }
             if ($candidateLocIds === [] && ($fdb !== [] || $arp !== []) && class_exists(Device::class)) {
@@ -775,11 +861,17 @@ final class IpInvestigatorService
             if ($candidateLocIds !== [] && class_exists(Location::class)) {
                 $loc = Location::query()->select(['id', 'location'])->find($candidateLocIds[0]);
                 if ($loc !== null && trim((string) ($loc->location ?? '')) !== '') {
-                    $site = trim((string) $loc->location);
+                    return trim((string) $loc->location);
                 }
             }
-        } catch (\Throwable) {
-            // Optional site/VLAN enrichment.
+
+            return null;
+        });
+        $site = $siteRes['ok'] ? $siteRes['data'] : null;
+        foreach ($fdb as $row) {
+            if (isset($row['vlan']) && $row['vlan'] !== null && $row['vlan'] !== '') {
+                $vlans[(string) $row['vlan']] = 'VLAN '.$row['vlan'];
+            }
         }
 
         // Optional contextual links to LibreNMS Graylog / Nautobot device tabs when those plugins are installed.
@@ -802,62 +894,66 @@ final class IpInvestigatorService
         $primaryPortId = is_array($primaryFdb) && ! empty($primaryFdb['port_id']) ? (int) $primaryFdb['port_id'] : null;
 
         if ($primaryPortId !== null && $primaryPortId > 0) {
-            try {
-                if (class_exists(PortsFdb::class)) {
-                    $macCountOnPort = (int) PortsFdb::query()->where('port_id', $primaryPortId)->distinct()->count('mac_address');
+            $cntRes = OptionalDbLookup::run('ip_investigator.fdb_count', static function () use ($primaryPortId): ?int {
+                if (! class_exists(PortsFdb::class)) {
+                    return null;
                 }
-            } catch (\Throwable) {
-                $macCountOnPort = null;
-            }
-            try {
-                if (class_exists(\App\Models\Link::class)) {
-                    $portHasLldpNeighbor = \App\Models\Link::query()->where('local_port_id', $primaryPortId)->exists();
+
+                return (int) PortsFdb::query()->where('port_id', $primaryPortId)->distinct()->count('mac_address');
+            });
+            $macCountOnPort = $cntRes['ok'] ? $cntRes['data'] : null;
+            $lnkRes = OptionalDbLookup::run('ip_investigator.links_exists', static function () use ($primaryPortId): bool {
+                if (! class_exists(\App\Models\Link::class)) {
+                    return false;
                 }
-            } catch (\Throwable) {
-                $portHasLldpNeighbor = false;
-            }
+
+                return \App\Models\Link::query()->where('local_port_id', $primaryPortId)->exists();
+            });
+            $portHasLldpNeighbor = $lnkRes['ok'] ? (bool) $lnkRes['data'] : false;
         }
 
         // Optional LibreNMS NAC (`ports_nac`) lookup strictly scoped to devices the viewer is authorized to view.
-        try {
+        $nacRes = OptionalDbLookup::run('ip_investigator.ports_nac', static function () use ($macHexes, $viewer): ?array {
             $macHexList = array_keys($macHexes);
-            if ($macHexList !== [] && class_exists(\Illuminate\Support\Facades\DB::class) && class_exists(Device::class)) {
-                $nacLookupMacs = [];
-                foreach (array_slice($macHexList, 0, 5) as $hex) {
-                    $nacLookupMacs[] = $hex;
-                    if (strlen($hex) === 12) {
-                        $nacLookupMacs[] = implode(':', str_split($hex, 2));
-                    }
-                }
-                $nacRows = \Illuminate\Support\Facades\DB::table('ports_nac')
-                    ->whereIn('mac_address', $nacLookupMacs)
-                    ->whereIn('device_id', Device::query()->hasAccess($viewer)->select('device_id'))
-                    ->orderByDesc('ports_nac_id')
-                    ->limit(10)
-                    ->get(['device_id', 'authc_status', 'authz_status', 'method', 'username', 'domain', 'vlan']);
-                foreach ($nacRows as $nacRow) {
-                    $nacDeviceId = (int) ($nacRow->device_id ?? 0);
-                    if ($nacDeviceId <= 0) {
-                        continue;
-                    }
-                    $nacDev = Device::query()->select(['device_id', 'hostname'])->find($nacDeviceId);
-                    if ($nacDev === null || ! Gate::forUser($viewer)->allows('view', $nacDev)) {
-                        continue;
-                    }
-                    $nac = [
-                        'authc_status' => (string) ($nacRow->authc_status ?? ''),
-                        'authz_status' => (string) ($nacRow->authz_status ?? ''),
-                        'method' => (string) ($nacRow->method ?? ''),
-                        'username' => (string) ($nacRow->username ?? ''),
-                        'domain' => (string) ($nacRow->domain ?? ''),
-                        'vlan' => $nacRow->vlan ?? null,
-                    ];
-                    break;
+            if ($macHexList === [] || ! class_exists(\Illuminate\Support\Facades\DB::class) || ! class_exists(Device::class)) {
+                return null;
+            }
+            $nacLookupMacs = [];
+            foreach (array_slice($macHexList, 0, 5) as $hex) {
+                $nacLookupMacs[] = $hex;
+                if (strlen($hex) === 12) {
+                    $nacLookupMacs[] = implode(':', str_split($hex, 2));
                 }
             }
-        } catch (\Throwable) {
-            $nac = null;
-        }
+            $nacRows = \Illuminate\Support\Facades\DB::table('ports_nac')
+                ->whereIn('mac_address', $nacLookupMacs)
+                ->whereIn('device_id', Device::query()->hasAccess($viewer)->select('device_id'))
+                ->orderByDesc('ports_nac_id')
+                ->limit(10)
+                ->get(['device_id', 'authc_status', 'authz_status', 'method', 'username', 'domain', 'vlan']);
+            foreach ($nacRows as $nacRow) {
+                $nacDeviceId = (int) ($nacRow->device_id ?? 0);
+                if ($nacDeviceId <= 0) {
+                    continue;
+                }
+                $nacDev = Device::query()->select(['device_id', 'hostname'])->find($nacDeviceId);
+                if ($nacDev === null || ! Gate::forUser($viewer)->allows('view', $nacDev)) {
+                    continue;
+                }
+
+                return [
+                    'authc_status' => (string) ($nacRow->authc_status ?? ''),
+                    'authz_status' => (string) ($nacRow->authz_status ?? ''),
+                    'method' => (string) ($nacRow->method ?? ''),
+                    'username' => (string) ($nacRow->username ?? ''),
+                    'domain' => (string) ($nacRow->domain ?? ''),
+                    'vlan' => $nacRow->vlan ?? null,
+                ];
+            }
+
+            return null;
+        });
+        $nac = $nacRes['ok'] ? $nacRes['data'] : null;
 
         $primaryMac = $primaryFdb['mac'] ?? ($arp[0]['mac'] ?? null);
         $vendor = self::lookupOuiVendor(is_string($primaryMac) ? $primaryMac : null);
@@ -882,6 +978,9 @@ final class IpInvestigatorService
             'pluginLinks' => $pluginLinks,
             'arp' => array_slice($arp, 0, 10),
             'fdb' => array_slice($fdb, 0, 10),
+            'location' => $locatorResult !== null
+                ? ['status' => $locatorResult['status'], 'message' => $locatorResult['message']]
+                : null,
             'arpIps' => $arpIps,
             'macCountOnPort' => $macCountOnPort,
             'portHasLldpNeighbor' => $portHasLldpNeighbor,

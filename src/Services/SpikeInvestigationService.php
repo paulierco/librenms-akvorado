@@ -27,6 +27,13 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
+    require_once __DIR__.'/CacheTtl.php';
+}
+if (! class_exists(PortHealth::class, false) && is_file(__DIR__.'/PortHealth.php')) {
+    require_once __DIR__.'/PortHealth.php';
+}
+
 final class SpikeInvestigationService
 {
     public function __construct(
@@ -314,6 +321,8 @@ final class SpikeInvestigationService
                 $errRate,
                 $discRate
             );
+        } elseif (($dossier['portHealth']['discardsAvailable'] ?? true) === false) {
+            $parts[] = 'No corresponding increase in SNMP interface errors was observed. Dropped-packet counters are not available for this port.';
         } else {
             $parts[] = 'No corresponding increase in SNMP interface errors or discards was observed.';
         }
@@ -366,9 +375,12 @@ final class SpikeInvestigationService
         $recordMode = RecordMode::forDevice($device);
         $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
         $inScope = $portScope['inInterfaces'];
-        $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
+        $outScope = $portScope['outInterfaces'];
+        $outArg = ($outScope !== $inScope) ? $outScope : null;
         $dir = ! $portScope['outAvailable'] ? 'in' : 'both';
         $portFilter = FlowQuery::filter($exporterIp, $inScope, $dir, [], $recordMode, $outArg);
+        $portInFilter = FlowQuery::filter($exporterIp, $inScope, 'in', [], $recordMode);
+        $portOutFilter = $portScope['outAvailable'] ? FlowQuery::filter($exporterIp, $outScope, 'out', [], $recordMode) : null;
         $exporterFilter = FlowQuery::filter($exporterIp, null, 'both', []);
         $unkFilter = $exporterFilter.' AND InIfName = ""';
 
@@ -378,7 +390,7 @@ final class SpikeInvestigationService
         $prevProtoLimit = $this->client->boundedLimit(20);
 
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0346-spike:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0410-spike:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'filter' => $portFilter,
             'start' => $bounds !== null ? $startIso : (string) $durSec,
@@ -387,7 +399,7 @@ final class SpikeInvestigationService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use (
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use (
                 $startDt,
                 $endDt,
                 $prevStartDt,
@@ -396,6 +408,8 @@ final class SpikeInvestigationService
                 $prevStartIso,
                 $prevEndIso,
                 $portFilter,
+                $portInFilter,
+                $portOutFilter,
                 $exporterFilter,
                 $unkFilter,
                 $curConvLimit,
@@ -404,13 +418,13 @@ final class SpikeInvestigationService
                 $prevProtoLimit
             ): array {
                 $requests = [
-                    'cur_line' => [
+                    'cur_in_line' => [
                         'endpoint' => 'graph/line',
-                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portInFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
                     ],
-                    'prev_line' => [
+                    'prev_in_line' => [
                         'endpoint' => 'graph/line',
-                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
+                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portInFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
                     ],
                     'cur_conv' => [
                         'endpoint' => 'graph/sankey',
@@ -437,6 +451,16 @@ final class SpikeInvestigationService
                         'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $unkFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 30],
                     ],
                 ];
+                if ($portOutFilter !== null) {
+                    $requests['cur_out_line'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => ['start' => $startIso, 'end' => $endIso, 'filter' => $portOutFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
+                    ];
+                    $requests['prev_out_line'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => ['start' => $prevStartIso, 'end' => $prevEndIso, 'filter' => $portOutFilter, 'dimensions' => [], 'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60],
+                    ];
+                }
                 $responses = $this->client->postPool($requests);
                 $out = [
                     '_queryPrevStart' => $prevStartDt->getTimestamp(),
@@ -448,14 +472,14 @@ final class SpikeInvestigationService
                 }
 
                 return $out;
-            });
+            }, static fn (array $r): bool => CacheTtl::allResponsesOk($r));
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: spike investigation query failed', ['exception_type' => get_class($e)]);
 
             return ['ok' => false, 'message' => 'Could not reach Akvorado for automatic spike investigation.'];
         }
 
-        if ($raw['cur_line'] === null && $raw['cur_conv'] === null) {
+        if ($raw['cur_in_line'] === null && ($raw['cur_out_line'] ?? null) === null && $raw['cur_conv'] === null) {
             return ['ok' => false, 'message' => 'Akvorado did not return data for this interface window.'];
         }
 
@@ -463,12 +487,17 @@ final class SpikeInvestigationService
         $qPrevStart = is_int($raw['_queryPrevStart'] ?? null) ? $raw['_queryPrevStart'] : $prevStartDt->getTimestamp();
         $qStart = is_int($raw['_queryStart'] ?? null) ? $raw['_queryStart'] : $startDt->getTimestamp();
         $qEnd = is_int($raw['_queryEnd'] ?? null) ? $raw['_queryEnd'] : $endDt->getTimestamp();
-        $curLine = $raw['cur_line'] !== null ? FlowFormatter::line($raw['cur_line'], 'l3bps', (int) round($durSec / 60), $isHistorical, $qEnd, $qStart) : null;
-        $prevLine = $raw['prev_line'] !== null ? FlowFormatter::line($raw['prev_line'], 'l3bps', (int) round($durSec / 60), true, $qStart, $qPrevStart) : null;
 
-        $curAvg = (float) ($curLine['avg'] ?? 0.0);
-        $curPeak = (float) ($curLine['max'] ?? 0.0);
-        $prevAvg = (float) ($prevLine['avg'] ?? 0.0);
+        $curInLine = ($raw['cur_in_line'] ?? null) !== null ? FlowFormatter::line($raw['cur_in_line'], 'l3bps', (int) round($durSec / 60), $isHistorical, $qEnd, $qStart) : null;
+        $curOutLine = ($raw['cur_out_line'] ?? null) !== null ? FlowFormatter::line($raw['cur_out_line'], 'l3bps', (int) round($durSec / 60), $isHistorical, $qEnd, $qStart) : null;
+        $prevInLine = ($raw['prev_in_line'] ?? null) !== null ? FlowFormatter::line($raw['prev_in_line'], 'l3bps', (int) round($durSec / 60), true, $qStart, $qPrevStart) : null;
+        $prevOutLine = ($raw['prev_out_line'] ?? null) !== null ? FlowFormatter::line($raw['prev_out_line'], 'l3bps', (int) round($durSec / 60), true, $qStart, $qPrevStart) : null;
+
+        // B1: compare each direction independently against one-direction interface speed (never sum in + out).
+        $curAvg = max((float) ($curInLine['avg'] ?? 0.0), (float) ($curOutLine['avg'] ?? 0.0));
+        $curPeak = max((float) ($curInLine['max'] ?? 0.0), (float) ($curOutLine['max'] ?? 0.0));
+        $prevAvg = max((float) ($prevInLine['avg'] ?? 0.0), (float) ($prevOutLine['avg'] ?? 0.0));
+        $onlyIncomingUsed = ($curOutLine === null);
 
         $ifSpeed = (float) ($port->ifSpeed ?? 0);
         $curUtilPct = ($ifSpeed > 0.0 && $curPeak > 0.0) ? min(100.0, round(100.0 * $curPeak / $ifSpeed, 1)) : null;
@@ -491,16 +520,18 @@ final class SpikeInvestigationService
         $expUnkAvg = $raw['exp_unk'] !== null ? (float) (FlowFormatter::line($raw['exp_unk'], 'l3bps', 60, $isHistorical, $qEnd, $qStart)['avg'] ?? 0.0) : 0.0;
         $unknownIngressPct = $expTotalAvg > 0.0 ? min(100.0, round(100.0 * $expUnkAvg / $expTotalAvg, 1)) : null;
 
-        // Interface errors & discards from LibreNMS Port model
+        // Interface errors & discards from LibreNMS Port + ports_statistics models
+        $discardStats = PortHealth::discards($port);
         $portHealth = [
             'ifSpeed' => $ifSpeed,
-            'ifOperStatus' => (string) ($port->ifOperStatus ?? 'unknown'),
+            'ifOperStatus' => PortHealth::operStatus($port->ifOperStatus ?? null),
             'snmpInBps' => max(0.0, (float) ($port->ifInOctets_rate ?? 0)) * 8.0,
             'snmpOutBps' => max(0.0, (float) ($port->ifOutOctets_rate ?? 0)) * 8.0,
             'inErrors' => max(0.0, (float) ($port->ifInErrors_rate ?? 0)),
             'outErrors' => max(0.0, (float) ($port->ifOutErrors_rate ?? 0)),
-            'inDiscards' => max(0.0, (float) ($port->ifInDiscards_rate ?? 0)),
-            'outDiscards' => max(0.0, (float) ($port->ifOutDiscards_rate ?? 0)),
+            'inDiscards' => (float) ($discardStats['inRate'] ?? 0.0),
+            'outDiscards' => (float) ($discardStats['outRate'] ?? 0.0),
+            'discardsAvailable' => ($discardStats['inRate'] !== null || $discardStats['outRate'] !== null),
         ];
 
         $ips = [];
@@ -543,6 +574,8 @@ final class SpikeInvestigationService
             'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),
             'recordCountingTooltip' => RecordMode::countingTooltip($recordMode),
             'outUnavailableReason' => $portScope['outUnavailableReason'],
+            'onlyIncomingUsed' => $onlyIncomingUsed,
+            'utilizationNote' => $onlyIncomingUsed ? 'Only incoming traffic was used (outgoing direction unavailable).' : null,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
         $dossier['explanation'] = self::buildExplanation($dossier);

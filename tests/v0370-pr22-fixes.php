@@ -405,6 +405,8 @@ namespace Illuminate\Support\Facades {
             }
             public static function get(string $key, mixed $default = null): mixed
             {
+                self::$keys[] = $key;
+
                 return array_key_exists($key, self::$store) ? self::$store[$key] : $default;
             }
             public static function put(string $key, mixed $val, mixed $ttl = null): bool

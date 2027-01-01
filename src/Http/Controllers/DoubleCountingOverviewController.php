@@ -7,7 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Http\Controllers;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\View\View;
+use Illuminate\Contracts\View\View;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\DoubleCountingOverviewService;
 

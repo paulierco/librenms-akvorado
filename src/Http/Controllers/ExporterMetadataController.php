@@ -39,7 +39,7 @@ final class ExporterMetadataController
             404
         );
 
-        $page = max(1, min(1000, (int) $request->query('page', 1)));
+        $page = max(1, min(1000, (int) $request->query('page', '1')));
         $perPage = max(1, min(self::PAGE_SIZE, (int) config('akvorado-flow.metadata_bridge_page_size', self::PAGE_SIZE)));
         $user = $request->user();
         abort_unless($user !== null, 401);

@@ -18,6 +18,10 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
+    require_once __DIR__.'/CacheTtl.php';
+}
+
 final class GlobalTrafficService
 {
     public const MAX_EXPORTERS = 50;
@@ -238,7 +242,7 @@ final class GlobalTrafficService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType, $rankLimit, $convLimit, $modesByIp): array {
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($exporterIps, $minutes, $now, $metric, $dimension, $focus, $limitType, $rankLimit, $convLimit, $modesByIp): array {
                 $requests = [
                     'rankings' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, $metric, $dimension, $rankLimit, $focus, $limitType, $modesByIp)],
                     'exporters' => ['endpoint' => 'graph/line', 'payload' => FlowQuery::globalLine($exporterIps, $minutes, $now, 'l3bps', 'ExporterAddress', $rankLimit, $focus, $limitType, $modesByIp)],
@@ -255,7 +259,7 @@ final class GlobalTrafficService
                 }
 
                 return $out;
-            });
+            }, static fn (array $r): bool => CacheTtl::allResponsesOk($r, ['rankings', 'exporters', 'ports', 'conversations']));
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: global top talkers query failed', ['exception_type' => get_class($e)]);
             return [

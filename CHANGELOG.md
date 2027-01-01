@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.41.0
+
+- **Crash & Compatibility Fixes for Real LibreNMS `26.12.0–26.12.2` and Akvorado `2.0.0–2026.12.0` (`PortHealth`, `SpikeInvestigationService`, `LagAnalysisService`, `LanPortInvestigationService`, `BroadcastMulticastService`, `QosAnalysisService`, `OtSecurityService`, `AkvoradoAnalyticsApiService`):**
+  - **A1 & A2:** Added shared `PortHealth::operStatus()` / `isUp()` / `isDown()` supporting LibreNMS `26.12.x` `IfOperStatus` enums, strings, and `null`. Fixed HTTP 500 on Spike report, `/api/v1/akvorado/incident`, spike API, and MCP spike tool, as well as `LagAnalysisService` treating every member as `unknown` and `LanPortInvestigationService` showing `UNKNOWN` for up ports.
+  - **A3:** Updated `IpEnricher`, `IpInvestigatorService`, and `LanPortInvestigationService` to read `ports_fdb.vlan` directly (removing the dropped `vlan_id` column and `vlan` relation from LibreNMS migration `2026_11_04_000000_replace_ports_fdb_vlan_id_with_vlan`).
+  - **A4:** Added shared `EndpointLocator` service used across IP Investigator, Path Investigation, `IpEnricher`, and MCP `investigate_ip`: loads all candidate FDB rows before permission checks, excludes ports and LAGs whose LLDP/CDP neighbour is another switch or router (`links`), finds servers connected with LACP on their LAG, finds firewalls, switches, and access points on the port where LLDP sees them, ignores sightings a day older than the newest one, prefers fewest learned MACs, returns all tied candidates, supports IPv6 via `ipv6_nd` when present, and returns `"Connected to a port you cannot see"` without falling back when the best port is forbidden.
+  - **A5:** Updated `BroadcastMulticastService` to join `ports_statistics`, check all device ports (removing the unsorted `limit(200)`), sort in SQL, and report explicit `"Not available"` when counters are missing or unreadable instead of `"No broadcast storm detected"`.
+  - **A6:** Updated `LanPortInvestigationService`, `SpikeInvestigationService`, `QosAnalysisService`, and `LagAnalysisService` to read discard counters/rates/deltas from `ports_statistics` via `PortHealth::discards()`.
+  - **A7:** Fixed reversed argument order in `AkvoradoAnalyticsApiService` (`resolveLocalSwitchPorts($ips, (int) $device->device_id, $viewer)`) and isolated device-name enrichment from port lookup failures.
+  - **A8:** Replaced `DstPort IN (...)` with Akvorado `2.0.0–2.4.0` compatible `(DstPort = ... OR DstPort = ...)` filters in `QosAnalysisService` and `OtSecurityService`.
+- **Accuracy, Strict API/MCP & Resilience Fixes:**
+  - **B1:** Queried incoming and outgoing directions separately across Spike report, Unusual traffic, Timeline, and Capacity forecast (Akvorado fallback) so utilization compares `max(in, out)` against one-direction interface speed (reporting when only incoming traffic was available).
+  - **B2:** Updated `LanPortInvestigationService` flow attribution to compare each direction separately against the same-window SNMP average (RRD when available, else explicitly marked latest poll).
+  - **B3:** Updated `IncidentTimelineService` to query and parse `alert_log` and `eventlog` in the real LibreNMS/DB local timezone (DST-safe across `UTC`, `Europe/Bucharest`, `America/New_York`).
+  - **B4:** Updated optical sensor matching in `LanPortInvestigationService` to match `entPhysicalIndex` with `ifIndex` (`entPhysicalIndex_measured = 'ports'`) or exact port-name boundaries (never matching `1/1/1` inside `1/1/12`), removed `limit(40)`, used sensor `sensor_limit_low` / `sensor_limit_low_warn`, and suppressed low-power warnings on down ports.
+  - **B5 & B6 (behavior change):** REST API v1 (`/api/v1/akvorado/traffic`, `conversations`, `anomalies`, etc.) now reuses MCP's `resolveAuthorizedDeviceStrict()` and `resolveAuthorizedPortStrict()`: unknown/forbidden devices return identical HTTP `404` responses, missing `ifName`/`port_id` returns HTTP `404`, invalid `port_id` returns HTTP `422`, and ambiguous `ifName` returns HTTP `422` with authorized `matches`.
+  - **B7:** Removed unsupported `p95` from MCP `get_top_talkers` and `get_conversations` `limit_type`; allowed values are now `avg`, `max`, and `last`.
+  - **B8:** Added bounded targeted cross-window checks (`points >= 5`) before reporting new peers (`IpInvestigatorService`), unexpected destination ports (`AnomalyDetectionService`), new/missing dependencies (`DependencyMapService`), or dropped/new firewall migration flows (`FirewallMigrationService`), marking unverifiable entries as `"Not verified"` on the page and in the CSV export.
+  - **B9 & B10:** Added shared `CacheTtl::remember()` (normal TTL for complete responses, max `10s` for incomplete/failed responses) across all 7 affected services, and rounded live LAG analysis cache windows to the minute.
+  - **B11:** Updated `php artisan akvorado:check-health` to report `"unknown"` collector lag without perfdata value when unknown and return `UNKNOWN` (exit code `3`) when the plugin is disabled.
+- **Guardrails & Diagnostics (`OptionalDbLookup`, `PluginCheckService`, `PluginCheckController`, `tests/v0410-*.php`):**
+  - **C1:** Added `OptionalDbLookup::run()` logging at most one warning per `(operation, exception_class, sql_code)` per hour (no user data or SQL bindings) and returning explicit unavailable states; replaced silent DB `catch (\Throwable)` blocks across `src/`.
+  - **C2:** Added administrator-only **Flow diagnostics > Plugin check** page (`/plugin/akvorado/plugin-check`) testing all 16 LibreNMS database lookups once (read-only).
+  - **C3:** Added real-system `c3-all-pages` E2E phase seeding `ports_statistics`, `ports_fdb`, `ipv4_mac`, `links`, `sensors`, `alert_log`, and `eventlog` and visiting all 18 Akvorado tab sections (switch, normal port, LAG), every plugin page, every REST endpoint, and every MCP tool.
+  - **C4:** Fixed bugs caught by PHPStan level 5 (`AkvoradoLookupException` readonly property access in `AkvoradoApiV1Controller`, undefined `$targetIp` in `IpInvestigatorService`, request query default types in controllers).
+  - **C5:** Added `tests/v0410-schema-check.php` verifying 148 table/column references in `src/` against the common LibreNMS `26.12.0` & `26.12.2` schema fixture (`tests/fixtures/librenms-schema-26.12.json`).
+
 ## v0.40.1
 
 - **Composer Package Renamed to `paulierco/librenms-akvorado` (`composer.json`, `.github/scripts/release-info.sh`, `README.md`, `docs/upgrade-from-community-name.md`):**

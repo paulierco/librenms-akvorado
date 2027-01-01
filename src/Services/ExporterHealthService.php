@@ -30,6 +30,10 @@ if (! class_exists(DoubleCountingCheckService::class, false) && is_file(__DIR__.
     require_once __DIR__.'/DoubleCountingCheckService.php';
 }
 
+if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
+    require_once __DIR__.'/CacheTtl.php';
+}
+
 final class ExporterHealthService
 {
     public const DEFAULT_DELAYED_SECONDS = 300;   // 5 minutes
@@ -703,7 +707,7 @@ final class ExporterHealthService
         $unkTruncated = false;
 
         try {
-            $probe = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $startTs, $nowTs, $exporterLimit): array {
+            $probe = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $startTs, $nowTs, $exporterLimit): array {
                 $flowLast = $this->client->flowLastTimestamp();
                 $responses = $this->client->postPool([
                     'bps' => [
@@ -740,7 +744,7 @@ final class ExporterHealthService
                     'fps' => $responses['fps']['ok'] ? $responses['fps']['data'] : null,
                     'unknown_in' => $responses['unknown_in']['ok'] ? $responses['unknown_in']['data'] : null,
                 ];
-            });
+            }, static fn (array $r): bool => CacheTtl::allResponsesOk($r, ['bps', 'fps', 'unknown_in']));
 
             $probeStart = is_int($probe['queryStart'] ?? null) ? $probe['queryStart'] : $startTs;
             $probeEnd = is_int($probe['queryEnd'] ?? null) ? $probe['queryEnd'] : $nowTs;
@@ -795,13 +799,13 @@ final class ExporterHealthService
         if ($needsEnteringProbe && $collectorReachable) {
             $enteringKey = 'akvorado-flow-v0370-health-entering:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
             try {
-                $enteringPayload = Cache::remember($enteringKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): array {
+                $enteringPayload = CacheTtl::remember($enteringKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): array {
                     return $this->client->post('graph/line', [
                         'start' => $startIso, 'end' => $endIso,
                         'filter' => 'InIfName != ""', 'dimensions' => ['ExporterAddress'],
                         'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                     ]);
-                });
+                }, static fn (mixed $r): bool => is_array($r) && $r !== []);
                 $entOk = is_array($enteringPayload);
                 $enteringStats = $entOk ? self::extractExporterSeriesStats($enteringPayload, $nowTs, $startTs) : [];
                 $entTruncated = $entOk && self::isExporterQueryTruncated($enteringPayload, $exporterLimit);

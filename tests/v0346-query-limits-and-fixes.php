@@ -733,7 +733,7 @@ namespace {
                     }
                     if ($dims === []) {
                         $filter = (string) ($payload['filter'] ?? '');
-                        if (str_contains($filter, 'SrcAddr = 10.65.20.45')) {
+                        if (str_contains($filter, 'SrcAddr = 10.65.20.45') || str_contains($filter, 'DstPort = ')) {
                             return new Response(200, ['t' => $baseT, 'points' => [[0, 0, 0, 0]], 'axis' => [1]]);
                         }
                         return new Response(200, [
@@ -993,7 +993,7 @@ namespace {
 
     Cache::$store = [];
     $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p): ?Response {
-        if ($m === 'POST' && str_ends_with($url, '/graph/sankey') && ! str_contains((string) ($p['filter'] ?? ''), 'DstPort IN')) {
+        if ($m === 'POST' && str_ends_with($url, '/graph/sankey') && ! str_contains((string) ($p['filter'] ?? ''), 'DstPort = ') && ! str_contains((string) ($p['filter'] ?? ''), 'DstPort IN')) {
             return new Response(500, ['error' => 'detailed query failed']);
         }
         return null;
@@ -1079,6 +1079,40 @@ namespace {
         && (int) ($fwPostFail['droppedAfterCount'] ?? -1) === 0,
         'Item 2 (Firewall): failed post_mig query marks postMigrationAvailable=false with warning and zero false drops'
     );
+
+    // v0.41.0 B8: dropped/new rows are verified with one query per row (own source, destination, protocol, port).
+    Cache::$store = [];
+    $sankeyCall = 0;
+    $fwVerify = [];
+    $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p) use (&$sankeyCall, &$fwVerify): ?Response {
+        if ($m === 'POST' && str_ends_with($url, '/graph/sankey')) {
+            $sankeyCall++;
+
+            return new Response(200, $sankeyCall === 4
+                ? ['rows' => [['10.65.20.45', '10.10.1.99', 'UDP', '514']], 'xps' => [1_000_000], 'axis' => [1]]
+                : ['rows' => [['10.65.20.45', '10.10.1.10', 'TCP', '3200'], ['10.66.1.5', '10.10.1.11', 'TCP', '443'], ['10.66.1.5', '10.10.1.12', 'TCP', '8443']], 'xps' => [3_000_000, 2_000_000, 1_500_000], 'axis' => [1, 1, 1]]);
+        }
+        if ($m === 'POST' && str_ends_with($url, '/graph/line') && str_contains((string) ($p['filter'] ?? ''), 'DstPort = ')) {
+            $fwVerify[] = (string) $p['filter'];
+            if (str_contains((string) $p['filter'], 'DstPort = 8443')) {
+                return new Response(500, ['error' => 'timeout']);
+            }
+            $v = str_contains((string) $p['filter'], 'DstPort = 443') ? 5_000 : 0;
+
+            return new Response(200, ['t' => [$p['start'], $p['end']], 'rows' => [[]], 'points' => [[$v, $v]], 'axis' => [1], 'average' => [$v]]);
+        }
+        return null;
+    });
+    $fwVer = (new FirewallMigrationService($client, $resolver, $enricher))->generate($viewer, "OT=10.65.0.0/16\nOffice=10.66.0.0/16", '', 4, false, null, null, true);
+    $fwDelta = array_column($fwVer['rows'] ?? [], 'migrationDelta', 'port');
+    $check(
+        ($fwDelta['3200'] ?? '') === 'dropped_after' && ($fwDelta['443'] ?? '') === 'preserved'
+        && ($fwDelta['8443'] ?? '') === 'dropped_after' && ($fwDelta['514'] ?? '') === 'new_after'
+        && ($fwVer['droppedAfterCount'] ?? -1) === 2 && ($fwVer['newAfterCount'] ?? -1) === 1 && ($fwVer['unverifiedCount'] ?? -1) === 1,
+        'v0.41.0 B8 (Firewall): verified drops stay, still-seen flow becomes preserved, failed check is marked not verified, totals match the rows (got '.json_encode([$fwDelta, $fwVer['droppedAfterCount'] ?? null, $fwVer['newAfterCount'] ?? null, $fwVer['unverifiedCount'] ?? null]).')'
+    );
+    $ot = implode('', array_filter($fwVerify, static fn (string $f): bool => str_contains($f, 'DstPort = 3200')));
+    $check(str_contains($ot, '(SrcAddr << 10.65.0.0/16) AND DstAddr = 10.10.1.10 AND Proto = 6 AND DstPort = 3200'), 'v0.41.0 B8 (Firewall): verification uses only the source network of its own row');
 
     Cache::$store = [];
     $installLimitEnforcingHandler(50, static function (string $m, string $url, array $p): ?Response {
@@ -1168,11 +1202,11 @@ namespace {
     // 10.65.0.6 (MAC ...002) is learned ONLY on allowed port 102.
     // 10.65.0.7 (MAC ...003) is learned ONLY on hidden port 103.
     PortsFdb::$records = [
-        (object) ['ports_fdb_id' => 1, 'device_id' => 10, 'port_id' => 101, 'mac_address' => 'aabbccdde001', 'vlan_id' => 65, 'port' => $hiddenAccessPort, 'vlan' => (object) ['vlan_id' => 65, 'vlan_vlan' => 65]],
-        (object) ['ports_fdb_id' => 2, 'device_id' => 10, 'port_id' => 102, 'mac_address' => 'aabbccdde001', 'vlan_id' => 65, 'port' => $allowedTrunkPort, 'vlan' => (object) ['vlan_id' => 65, 'vlan_vlan' => 65]],
-        (object) ['ports_fdb_id' => 3, 'device_id' => 10, 'port_id' => 102, 'mac_address' => 'aabbccdde002', 'vlan_id' => 20, 'port' => $allowedTrunkPort, 'vlan' => (object) ['vlan_id' => 20, 'vlan_vlan' => 20]],
-        (object) ['ports_fdb_id' => 4, 'device_id' => 10, 'port_id' => 102, 'mac_address' => 'aabbccdde999', 'vlan_id' => 20, 'port' => $allowedTrunkPort, 'vlan' => (object) ['vlan_id' => 20, 'vlan_vlan' => 20]],
-        (object) ['ports_fdb_id' => 5, 'device_id' => 10, 'port_id' => 103, 'mac_address' => 'aabbccdde003', 'vlan_id' => 99, 'port' => $hiddenOnlyPort, 'vlan' => (object) ['vlan_id' => 99, 'vlan_vlan' => 99]],
+        (object) ['ports_fdb_id' => 1, 'device_id' => 10, 'port_id' => 101, 'mac_address' => 'aabbccdde001', 'vlan' => 65, 'port' => $hiddenAccessPort, 'updated_at' => '2026-12-01 10:00:00'],
+        (object) ['ports_fdb_id' => 2, 'device_id' => 10, 'port_id' => 102, 'mac_address' => 'aabbccdde001', 'vlan' => 65, 'port' => $allowedTrunkPort, 'updated_at' => '2026-12-01 10:00:00'],
+        (object) ['ports_fdb_id' => 3, 'device_id' => 10, 'port_id' => 102, 'mac_address' => 'aabbccdde002', 'vlan' => 20, 'port' => $allowedTrunkPort, 'updated_at' => '2026-12-01 10:00:00'],
+        (object) ['ports_fdb_id' => 4, 'device_id' => 10, 'port_id' => 102, 'mac_address' => 'aabbccdde999', 'vlan' => 20, 'port' => $allowedTrunkPort, 'updated_at' => '2026-12-01 10:00:00'],
+        (object) ['ports_fdb_id' => 5, 'device_id' => 10, 'port_id' => 103, 'mac_address' => 'aabbccdde003', 'vlan' => 99, 'port' => $hiddenOnlyPort, 'updated_at' => '2026-12-01 10:00:00'],
     ];
 
     $restrictedViewer = new User(2, 'one-port-user', false, [102]);
@@ -1475,11 +1509,11 @@ namespace {
         if (str_ends_with($url, '/graph/sankey')) {
             $dims = $p['dimensions'] ?? [];
             $filter = (string) ($p['filter'] ?? '');
-            if ($dims === ['SrcAddr', 'DstAddr'] && str_contains($filter, 'DstPort IN')) {
+            if ($dims === ['SrcAddr', 'DstAddr'] && (str_contains($filter, 'DstPort = ') || str_contains($filter, 'DstPort IN'))) {
                 // prev_ot_flows
                 return new Response(200, ['rows' => [['10.10.1.5', '10.65.20.1']], 'xps' => [3_000_000], 'axis' => [1]]);
             }
-            if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'] && str_contains($filter, 'DstPort IN')) {
+            if ($dims === ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'] && (str_contains($filter, 'DstPort = ') || str_contains($filter, 'DstPort IN'))) {
                 // ot_flows
                 return new Response(200, [
                     'rows' => [
@@ -1518,7 +1552,7 @@ namespace {
         if ($m === 'POST' && str_ends_with($url, '/graph/line') && ($p['dimensions'] ?? []) === [] && str_contains((string) ($p['filter'] ?? ''), 'SrcAddr =')) {
             return new Response(500, ['error' => 'targeted history check failed']);
         }
-        if ($m === 'POST' && str_ends_with($url, '/graph/sankey') && ($p['dimensions'] ?? []) === ['SrcAddr', 'DstAddr'] && str_contains((string) ($p['filter'] ?? ''), 'DstPort IN')) {
+        if ($m === 'POST' && str_ends_with($url, '/graph/sankey') && ($p['dimensions'] ?? []) === ['SrcAddr', 'DstAddr'] && (str_contains((string) ($p['filter'] ?? ''), 'DstPort = ') || str_contains((string) ($p['filter'] ?? ''), 'DstPort IN'))) {
             return new Response(200, ['rows' => [], 'xps' => [], 'axis' => []]);
         }
         return null;

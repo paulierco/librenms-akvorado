@@ -19,6 +19,13 @@ use Illuminate\Support\Facades\Log;
  * Resolve flow IP addresses against authorized LibreNMS devices and ports,
  * with optional bounded & cached reverse DNS (PTR) fallback for non-LibreNMS hosts.
  */
+if (! class_exists(OptionalDbLookup::class, false) && is_file(__DIR__.'/OptionalDbLookup.php')) {
+    require_once __DIR__.'/OptionalDbLookup.php';
+}
+if (! class_exists(EndpointLocator::class, false) && is_file(__DIR__.'/EndpointLocator.php')) {
+    require_once __DIR__.'/EndpointLocator.php';
+}
+
 final class IpEnricher
 {
     public const MAX_IPS = 120;
@@ -393,16 +400,17 @@ final class IpEnricher
                 return [];
             }
 
-            // 2. FDB lookup specifically on THIS switch ($deviceId).
-            $fdbRows = PortsFdb::query()
-                ->where('device_id', $deviceId)
-                ->whereIn('mac_address', array_slice(array_keys($macLookup), 0, 400))
-                ->with([
-                    'port' => static fn ($pq) => $pq->where('deleted', 0)->select(['port_id', 'device_id', 'ifName', 'ifDescr', 'ifAlias']),
-                    'vlan' => static fn ($vq) => $vq->select(['vlan_id', 'vlan_vlan']),
-                ])
-                ->limit(400)
-                ->get(['ports_fdb_id', 'port_id', 'mac_address', 'vlan_id', 'device_id']);
+            // 2. FDB lookup specifically on THIS switch ($deviceId) using real `ports_fdb.vlan` column (A3).
+            $fdbRes = OptionalDbLookup::run('ip_enricher.ports_fdb', static function () use ($deviceId, $macLookup) {
+                return PortsFdb::query()
+                    ->where('device_id', $deviceId)
+                    ->whereIn('mac_address', array_keys($macLookup))
+                    ->with([
+                        'port' => static fn ($pq) => $pq->where('deleted', 0)->select(['port_id', 'device_id', 'ifName', 'ifDescr', 'ifAlias', 'ifType']),
+                    ])
+                    ->get(['ports_fdb_id', 'port_id', 'mac_address', 'vlan', 'device_id', 'updated_at']);
+            });
+            $fdbRows = $fdbRes['ok'] && $fdbRes['data'] !== null ? $fdbRes['data'] : [];
 
             $macCandidates = [];
             $candidatePortIds = [];
@@ -418,12 +426,15 @@ final class IpEnricher
                 if ($ifName === '' || $portId <= 0 || strlen($hex) !== 12) {
                     continue;
                 }
-                $vlanVal = $row->vlan->vlan_vlan ?? null;
+                $vlanVal = $row->vlan ?? null;
+                $updatedAt = isset($row->updated_at) && $row->updated_at !== null ? (string) $row->updated_at : null;
                 $macCandidates[$hex][$portId] = [
                     'port_id' => $portId,
                     'ifName' => $ifName,
-                    'ifAlias' => trim((string) ($port->ifAlias ?? '')) !== '' ? trim((string) $port->ifAlias) : null,
-                    'vlan' => is_numeric($vlanVal) ? (int) $vlanVal : null,
+                    'ifAlias' => trim((string) ($port->ifAlias ?? '')) !== '' ? trim((string) ($port->ifAlias)) : null,
+                    'vlan' => is_numeric($vlanVal) && (int) $vlanVal > 0 ? (int) $vlanVal : null,
+                    'last_seen_ts' => $updatedAt !== null ? (strtotime($updatedAt) ?: 0) : 0,
+                    'ifType' => strtolower(trim((string) ($port->ifType ?? ''))),
                     'source' => 'fdb',
                 ];
                 $candidatePortIds[$portId] = true;
@@ -434,9 +445,10 @@ final class IpEnricher
                 return [];
             }
 
-            // 3. When a MAC appears on multiple ports of this switch, prefer the port with the fewest MACs (access port).
-            // Rank across all FDB ports first so a hidden access port never falls back to a visible trunk/uplink.
+            // 3. Exclude LAGs, LAG members, and LLDP/CDP uplinks; prefer fewest MACs then newest updated_at.
             $portMacCounts = [];
+            $lagOrMemberIds = [];
+            $infraNeighborIds = [];
             $needsTieBreak = false;
             foreach ($macCandidates as $portsById) {
                 if (count($portsById) > 1) {
@@ -445,18 +457,58 @@ final class IpEnricher
                 }
             }
             if ($needsTieBreak && $candidatePortIds !== []) {
-                try {
-                    $counts = PortsFdb::query()
+                $pidList = array_keys($candidatePortIds);
+                $cntRes = OptionalDbLookup::run('ip_enricher.fdb_counts', static function () use ($deviceId, $pidList) {
+                    return PortsFdb::query()
                         ->where('device_id', $deviceId)
-                        ->whereIn('port_id', array_keys($candidatePortIds))
+                        ->whereIn('port_id', $pidList)
                         ->selectRaw('port_id, COUNT(DISTINCT mac_address) as mac_cnt')
                         ->groupBy('port_id')
                         ->pluck('mac_cnt', 'port_id');
-                    foreach ($counts as $pid => $cnt) {
+                });
+                if ($cntRes['ok'] && $cntRes['data'] !== null) {
+                    foreach ($cntRes['data'] as $pid => $cnt) {
                         $portMacCounts[(int) $pid] = (int) $cnt;
                     }
-                } catch (\Throwable) {
-                    $portMacCounts = [];
+                }
+                if (class_exists(\Illuminate\Support\Facades\DB::class)) {
+                    $stackRes = OptionalDbLookup::run('ip_enricher.ports_stack', static function () use ($pidList): array {
+                        return \Illuminate\Support\Facades\DB::table('ports_stack')
+                            ->where('ifStackStatus', 'active')
+                            ->where(static function ($q) use ($pidList): void {
+                                $q->whereIn('low_port_id', $pidList)->orWhereIn('high_port_id', $pidList);
+                            })
+                            ->get(['low_port_id', 'high_port_id'])
+                            ->all();
+                    });
+                    if ($stackRes['ok']) {
+                        foreach (($stackRes['data'] ?? []) as $st) {
+                            $low = (int) ($st->low_port_id ?? 0);
+                            $high = (int) ($st->high_port_id ?? 0);
+                            if ($low > 0 && $low !== $high) {
+                                $lagOrMemberIds[$low] = true;
+                                $lagOrMemberIds[$high] = true;
+                            }
+                        }
+                    }
+                    $linkRes = OptionalDbLookup::run('ip_enricher.links', static function () use ($pidList): array {
+                        return \Illuminate\Support\Facades\DB::table('links')
+                            ->leftJoin('devices as rd', 'links.remote_device_id', '=', 'rd.device_id')
+                            ->whereIn('links.local_port_id', $pidList)
+                            ->where('links.active', 1)
+                            ->get(['links.local_port_id', 'links.remote_platform', 'rd.type as remote_type'])
+                            ->all();
+                    });
+                    if ($linkRes['ok']) {
+                        foreach (($linkRes['data'] ?? []) as $lnk) {
+                            if (EndpointLocator::isInfraNeighbor(
+                                (string) ($lnk->remote_type ?? ''),
+                                (string) ($lnk->remote_platform ?? '')
+                            )) {
+                                $infraNeighborIds[(int) $lnk->local_port_id] = true;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -473,13 +525,36 @@ final class IpEnricher
                     continue;
                 }
                 $list = array_values($choices);
+                $eligible = array_values(array_filter(
+                    $list,
+                    static fn (array $e): bool => ($e['ifType'] ?? '') !== 'ieee8023adlag'
+                        && ! isset($lagOrMemberIds[$e['port_id']])
+                        && ! isset($infraNeighborIds[$e['port_id']])
+                ));
+                if ($eligible !== []) {
+                    $list = $eligible;
+                }
                 usort($list, static function (array $a, array $b) use ($portMacCounts): int {
                     $ca = $portMacCounts[$a['port_id']] ?? PHP_INT_MAX;
                     $cb = $portMacCounts[$b['port_id']] ?? PHP_INT_MAX;
+                    if ($ca !== $cb) {
+                        return $ca <=> $cb;
+                    }
+                    $ta = (int) ($a['last_seen_ts'] ?? 0);
+                    $tb = (int) ($b['last_seen_ts'] ?? 0);
+                    if ($ta !== $tb) {
+                        return $tb <=> $ta;
+                    }
 
-                    return ($ca <=> $cb) ?: strnatcasecmp($a['ifName'], $b['ifName']);
+                    return strnatcasecmp($a['ifName'], $b['ifName']);
                 });
-                $bestByIp[$ip] = $list[0];
+                $bestByIp[$ip] = [
+                    'port_id' => $list[0]['port_id'],
+                    'ifName' => $list[0]['ifName'],
+                    'ifAlias' => $list[0]['ifAlias'],
+                    'vlan' => $list[0]['vlan'],
+                    'source' => 'fdb',
+                ];
                 $winningPortIds[$list[0]['port_id']] = true;
             }
 

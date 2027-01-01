@@ -25,6 +25,13 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
+    require_once __DIR__.'/CacheTtl.php';
+}
+if (! class_exists(EndpointLocator::class, false) && is_file(__DIR__.'/EndpointLocator.php')) {
+    require_once __DIR__.'/EndpointLocator.php';
+}
+
 final class PathInvestigationService
 {
     public const EVIDENCE_OBSERVED_EXPORTER = 'observed_exporter';
@@ -369,7 +376,7 @@ final class PathInvestigationService
         ]));
 
         try {
-            $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $fwdFilter, $revFilter, $hopLimit): array {
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $fwdFilter, $revFilter, $hopLimit): array {
                 $responses = $this->client->postPool([
                     'forward' => [
                         'endpoint' => 'graph/sankey',
@@ -393,7 +400,7 @@ final class PathInvestigationService
                     'forward' => $responses['forward']['ok'] ? $responses['forward']['data'] : null,
                     'reverse' => $responses['reverse']['ok'] ? $responses['reverse']['data'] : null,
                 ];
-            });
+            }, static fn (array $r): bool => CacheTtl::allResponsesOk($r, ['forward', 'reverse']));
         } catch (\Throwable $e) {
             Log::warning('Akvorado plugin: path investigation query failed', ['exception_type' => get_class($e)]);
 
@@ -486,18 +493,13 @@ final class PathInvestigationService
 
     private function findAttachmentSwitchId(string $ip, User $viewer): ?int
     {
-        try {
-            if (class_exists(Ipv4Mac::class) && ! str_contains($ip, ':')) {
-                $arp = Ipv4Mac::query()->where('ipv4_address', $ip)->first(['device_id', 'mac_address']);
-                if ($arp !== null && ! empty($arp->mac_address) && class_exists(PortsFdb::class)) {
-                    $fdb = PortsFdb::query()->where('mac_address', $arp->mac_address)->with('device')->first(['device_id']);
-                    if ($fdb !== null && $fdb->device !== null && Gate::forUser($viewer)->allows('view', $fdb->device)) {
-                        return (int) $fdb->device_id;
-                    }
-                }
-            }
-        } catch (\Throwable) {
-            return null;
+        $located = (new EndpointLocator())->locate($ip, $viewer);
+        if (
+            in_array($located['status'], [EndpointLocator::STATUS_FOUND, EndpointLocator::STATUS_AMBIGUOUS], true)
+            && is_array($located['primary'])
+            && ! empty($located['primary']['device_id'])
+        ) {
+            return (int) $located['primary']['device_id'];
         }
 
         return null;

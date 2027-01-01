@@ -25,6 +25,13 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
+    require_once __DIR__.'/CacheTtl.php';
+}
+if (! class_exists(PortHealth::class, false) && is_file(__DIR__.'/PortHealth.php')) {
+    require_once __DIR__.'/PortHealth.php';
+}
+
 final class LagAnalysisService
 {
     public const STATUS_UP = 'up';
@@ -45,10 +52,7 @@ final class LagAnalysisService
      */
     public static function normalizeOperStatus(mixed $raw): string
     {
-        if (! is_string($raw)) {
-            return self::STATUS_UNKNOWN;
-        }
-        $val = strtolower(trim($raw));
+        $val = PortHealth::operStatus($raw);
         if ($val === '' || in_array($val, ['unknown', 'notpresent', 'testing', 'dormant'], true)) {
             return self::STATUS_UNKNOWN;
         }
@@ -532,10 +536,10 @@ final class LagAnalysisService
             $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
             $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
         } else {
-            $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-            $endTs = $now->getTimestamp();
-            $startTs = $now->sub(new \DateInterval('PT'.$minutes.'M'))->getTimestamp();
-            $endIso = $now->format('Y-m-d\TH:i:s\Z');
+            // B10: round live time windows to the minute so cache keys hit instead of churning every second.
+            $endTs = CacheTtl::roundToMinute((new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->getTimestamp());
+            $startTs = $endTs - ($minutes * 60);
+            $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
             $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
         }
 
@@ -567,7 +571,7 @@ final class LagAnalysisService
             $cacheKey = 'akvorado-flow-v0272-lag:'.hash('sha256', json_encode($cacheKeyData));
 
             try {
-                $raw = Cache::remember($cacheKey, $cacheTtl, function () use ($exporterIp, $logicalIf, $discovered, $startIso, $endIso, $recordMode, $lagScope): array {
+                $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($exporterIp, $logicalIf, $discovered, $startIso, $endIso, $recordMode, $lagScope): array {
                     $requests = [];
                     if ($logicalIf !== null) {
                         $logicalIn = $lagScope['inInterfaces'] ?? $logicalIf;
@@ -619,7 +623,7 @@ final class LagAnalysisService
                     }
 
                     return $out;
-                });
+                }, static fn (array $r): bool => CacheTtl::allResponsesOk($r));
 
                 if (is_array($raw['logical'] ?? null)) {
                     $logicalBps = (float) (FlowFormatter::line($raw['logical'], 'l3bps', $minutes, $isHistorical, $endTs, $startTs)['avg'] ?? 0.0);
@@ -698,8 +702,10 @@ final class LagAnalysisService
             }
 
             $errorsRate = $isHistorical ? 0.0 : (max(0.0, (float) ($model->ifInErrors_rate ?? 0)) + max(0.0, (float) ($model->ifOutErrors_rate ?? 0)));
-            $stats = $model !== null ? ($model->statistics ?? null) : null;
-            $discardsRate = $isHistorical ? 0.0 : (max(0.0, (float) ($stats->ifInDiscards_rate ?? $model->ifInDiscards_rate ?? 0)) + max(0.0, (float) ($stats->ifOutDiscards_rate ?? $model->ifOutDiscards_rate ?? 0)));
+            $discardStats = ($isHistorical || $model === null) ? null : PortHealth::discards($model);
+            $discardsRate = $discardStats !== null
+                ? ((float) ($discardStats['inRate'] ?? 0.0) + (float) ($discardStats['outRate'] ?? 0.0))
+                : 0.0;
 
             $memberRows[] = [
                 'port_id' => $m['port_id'],

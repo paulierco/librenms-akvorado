@@ -1,5 +1,10 @@
 <div class="panel panel-default">
-    <div class="panel-heading"><strong>Flow diagnostics</strong></div>
+    <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <strong>Flow diagnostics</strong>
+        @can('plugin.admin')
+            <a href="{{ route('akvorado.plugin-check') }}" class="btn btn-default btn-xs">Plugin check</a>
+        @endcan
+    </div>
     <div class="panel-body">
         @if($diagnostics['state'] === 'unmapped')
             @if(!empty($diagnostics['mapInvalid']))

@@ -250,6 +250,9 @@
                         </div>
                     </div>
 
+                    @if(!empty($ctx['location']['message']))
+                        <div data-akv-location style="margin-top:10px;font-size:13px">{{ $ctx['location']['message'] }}</div>
+                    @endif
                     @if(!empty($ctx['arp']) || !empty($ctx['fdb']))
                         <details style="margin-top:10px">
                             <summary style="cursor:pointer;font-size:12px;font-weight:600">
@@ -327,6 +330,9 @@
                                 {{ $result['uniquePeers'] }}
                                 @if(!empty($result['hasPrevWindow']) && ($result['newPeersCount'] ?? 0) > 0)
                                     <span class="akv-inv-new">+{{ $result['newPeersCount'] }} new</span>
+                                @endif
+                                @if(!empty($result['hasPrevWindow']) && !empty($result['unverifiedPeers']))
+                                    <small class="text-muted">{{ count($result['unverifiedPeers']) }} not verified</small>
                                 @endif
                             </div>
                             <div class="akv-inv-kpi-sub">

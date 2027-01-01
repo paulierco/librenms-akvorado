@@ -31,6 +31,11 @@ final class CheckExporterHealthCommand extends Command
 
     public function handle(ExporterHealthService $service): int
     {
+        if (! \LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider::isEnabled()) {
+            $this->line('UNKNOWN - Akvorado Flow plugin is disabled.');
+
+            return 3;
+        }
         if ((string) config('akvorado-flow.url', '') === '') {
             $this->line('UNKNOWN - Akvorado Console URL is not configured.');
 
@@ -65,6 +70,12 @@ final class CheckExporterHealthCommand extends Command
             default => 'OK',
         };
 
+        $lagRaw = $health['collectorLagSeconds'] ?? null;
+        $lagKnown = is_int($lagRaw) || is_float($lagRaw);
+        $lagText = $health['collectorReachable']
+            ? ($lagKnown ? ('lag '.(int) $lagRaw.'s') : 'lag unknown')
+            : 'UNREACHABLE';
+
         $summary = sprintf(
             '%s - %.1f%% healthy (%d healthy, %d delayed/degraded, %d no flows, %d idle, %d down; collector %s)',
             $stateLabel,
@@ -74,19 +85,20 @@ final class CheckExporterHealthCommand extends Command
             $counts['no_flows'],
             $counts['idle'],
             $counts['device_down'],
-            $health['collectorReachable'] ? ('lag '.($health['collectorLagSeconds'] ?? 0).'s') : 'UNREACHABLE'
+            $lagText
         );
 
         if ($this->option('nagios')) {
-            $perf = sprintf(
-                'healthy_pct=%.1f%%;90;80;0;100 healthy=%d delayed=%d no_flows=%d collector_lag=%ds',
-                (float) $health['healthyPct'],
-                $counts['healthy'],
-                $counts['delayed'],
-                $counts['no_flows'],
-                (int) ($health['collectorLagSeconds'] ?? 0)
-            );
-            $this->line($summary.' | '.$perf);
+            $perfParts = [
+                sprintf('healthy_pct=%.1f%%;90;80;0;100', (float) $health['healthyPct']),
+                sprintf('healthy=%d', $counts['healthy']),
+                sprintf('delayed=%d', $counts['delayed']),
+                sprintf('no_flows=%d', $counts['no_flows']),
+            ];
+            if ($lagKnown) {
+                $perfParts[] = sprintf('collector_lag=%ds', (int) $lagRaw);
+            }
+            $this->line($summary.' | '.implode(' ', $perfParts));
 
             return $exitCode;
         }

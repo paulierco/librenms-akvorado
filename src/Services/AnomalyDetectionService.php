@@ -1163,6 +1163,45 @@ final class AnomalyDetectionService
                     ];
                 }
 
+                $portCapacityBpsCheck = ($port !== null && is_numeric($port->ifSpeed ?? null) && (float) $port->ifSpeed > 0.0);
+                if ($portCapacityBpsCheck && $portScope['outAvailable']) {
+                    // B1: fetch incoming and outgoing separately so utilization uses max(in, out), never in + out.
+                    $inFilterDir = FlowQuery::filter($exporterIp, $inScope, 'in', [], $recordMode);
+                    $outFilterDir = FlowQuery::filter($exporterIp, $portScope['outInterfaces'], 'out', [], $recordMode);
+                    $requests['bps_in_base'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $baseStartIso, 'end' => $obsStartIso,
+                            'filter' => $inFilterDir, 'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => $basePoints,
+                        ],
+                    ];
+                    $requests['bps_in_obs'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $obsStartIso, 'end' => $endIso,
+                            'filter' => $inFilterDir, 'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => $spec['obsPoints'],
+                        ],
+                    ];
+                    $requests['bps_out_base'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $baseStartIso, 'end' => $obsStartIso,
+                            'filter' => $outFilterDir, 'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => $basePoints,
+                        ],
+                    ];
+                    $requests['bps_out_obs'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $obsStartIso, 'end' => $endIso,
+                            'filter' => $outFilterDir, 'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => $spec['obsPoints'],
+                        ],
+                    ];
+                }
+
                 $responses = $this->client->postPool($requests);
                 $raw = [];
                 foreach ($responses as $k => $res) {
@@ -1202,9 +1241,30 @@ final class AnomalyDetectionService
             ? (float) $port->ifSpeed
             : null;
 
+        $onlyIncomingUsed = false;
+        if (isset($raw['bps_in_base'], $raw['bps_in_obs']) && $raw['bps_in_base'] !== null && $raw['bps_in_obs'] !== null) {
+            $basePts = IncidentTimelineService::maxDirectionalPoints(
+                self::extractLinePoints($raw['bps_in_base'], $obsStartTs, $baseStartTs),
+                ($raw['bps_out_base'] ?? null) !== null ? self::extractLinePoints($raw['bps_out_base'], $obsStartTs, $baseStartTs) : []
+            );
+            $obsPts = IncidentTimelineService::maxDirectionalPoints(
+                self::extractLinePoints($raw['bps_in_obs'], $endTs, $obsStartTs),
+                ($raw['bps_out_obs'] ?? null) !== null ? self::extractLinePoints($raw['bps_out_obs'], $endTs, $obsStartTs) : []
+            );
+            if (($raw['bps_out_obs'] ?? null) === null || ($raw['bps_out_base'] ?? null) === null) {
+                $onlyIncomingUsed = true;
+            }
+        } else {
+            $basePts = self::extractLinePoints($raw['bps_base'], $obsStartTs, $baseStartTs);
+            $obsPts = self::extractLinePoints($raw['bps_obs'], $endTs, $obsStartTs);
+            if ($portCapacityBps !== null && ! $portScope['outAvailable']) {
+                $onlyIncomingUsed = true;
+            }
+        }
+
         $bpsResult = self::detectSeriesAnomalies(
-            self::extractLinePoints($raw['bps_base'], $obsStartTs, $baseStartTs),
-            self::extractLinePoints($raw['bps_obs'], $endTs, $obsStartTs),
+            $basePts,
+            $obsPts,
             $minBps,
             $zThreshold,
             $schedule,
@@ -1403,9 +1463,59 @@ final class AnomalyDetectionService
             }
         }
 
+        // B8: verify each candidate unexpected destination port with a targeted baseline check
+        // so ports ranked outside the top-N baseline list are never falsely flagged as new.
+        $portVerifyKeys = [];
+        foreach ($newPorts as $idx => $np) {
+            if (count($portVerifyKeys) >= self::MAX_TARGETED_CONV_CHECKS) {
+                break;
+            }
+            $pNum = (string) ($np['extra']['port'] ?? '');
+            $prNum = (string) ($np['extra']['proto'] ?? '');
+            if (! ctype_digit($pNum) || (int) $pNum < 1 || (int) $pNum > 65535) {
+                continue;
+            }
+            $clause = ($prNum !== '' && ctype_digit($prNum) && (int) $prNum <= 255)
+                ? 'Proto = '.$prNum.' AND DstPort = '.$pNum
+                : 'DstPort = '.$pNum;
+            $reqKey = 'port::'.$idx;
+            $portVerifyKeys[$reqKey] = $idx;
+            $verifyReqs[$reqKey] = [
+                'endpoint' => 'graph/line',
+                'payload' => [
+                    'start' => $baseStartIso,
+                    'end' => $obsStartIso,
+                    'filter' => '('.$baseFilter.') AND '.$clause,
+                    'dimensions' => [],
+                    'limit' => 1,
+                    'limitType' => 'avg',
+                    'units' => 'l3bps',
+                    'points' => 5,
+                ],
+            ];
+        }
+
         if ($verifyReqs !== []) {
             try {
                 $verifyRes = $this->client->postPool($verifyReqs);
+                foreach ($portVerifyKeys as $reqKey => $idx) {
+                    $pRes = $verifyRes[$reqKey] ?? null;
+                    if (! is_array($pRes) || empty($pRes['ok']) || ! is_array($pRes['data'] ?? null)) {
+                        $newPorts[$idx]['verified'] = false;
+                        $newPorts[$idx]['verificationStatus'] = 'not_verified';
+                        continue;
+                    }
+                    $pts = self::extractLinePoints($pRes['data']);
+                    $seenBefore = false;
+                    foreach ($pts as $pt) {
+                        if ($pt['value'] > 0.0) {
+                            $seenBefore = true;
+                            break;
+                        }
+                    }
+                    $newPorts[$idx]['verified'] = true;
+                    $newPorts[$idx]['verificationStatus'] = $seenBefore ? 'seen_before' : 'confirmed_new';
+                }
                 foreach ($convVerifyKeys as $reqKey => $convKey) {
                     $res = $verifyRes[$reqKey] ?? null;
                     if (! is_array($res) || empty($res['ok']) || ! is_array($res['data'] ?? null)) {
@@ -1455,11 +1565,21 @@ final class AnomalyDetectionService
             }
         }
 
+        $verifiedNewPorts = [];
         foreach ($newPorts as $idx => $np) {
-            $newPorts[$idx]['interfaces'] = $ifName !== null
+            if (($np['verificationStatus'] ?? '') === 'seen_before') {
+                continue;
+            }
+            if (! isset($np['verificationStatus'])) {
+                $np['verified'] = false;
+                $np['verificationStatus'] = 'not_verified';
+            }
+            $np['interfaces'] = $ifName !== null
                 ? [['in' => $ifName, 'out' => $ifName, 'bps' => (float) ($np['bps'] ?? 0.0)]]
                 : ($portIfMap[$np['key']] ?? []);
+            $verifiedNewPorts[] = $np;
         }
+        $newPorts = $verifiedNewPorts;
 
         $convNovelty = self::classifyConversationNovelty(
             $convCurrent,
@@ -1528,6 +1648,8 @@ final class AnomalyDetectionService
             'baselineCompletenessPct' => $bpsResult['baselineCompletenessPct'],
             'baselineQuality' => $bpsResult['baselineQuality'],
             'portCapacityBps' => $portCapacityBps,
+            'onlyIncomingUsed' => $onlyIncomingUsed,
+            'utilizationNote' => $onlyIncomingUsed ? 'Only incoming traffic was used (outgoing direction unavailable).' : null,
             'ppsAnomalies' => $ppsResult['anomalies'],
             'ppsStatus' => $ppsStatus,
             'newConversations' => $newConversations,
