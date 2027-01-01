@@ -52,6 +52,9 @@ final class IpInvestigatorController
             $role = null;
         }
 
+        $rawSwitch = is_string($request->query('switch')) ? trim($request->query('switch')) : '';
+        $switchChoice = ($rawSwitch === 'all' || ctype_digit($rawSwitch)) ? $rawSwitch : null;
+
         $rawTarget = is_string($request->query('target')) ? trim($request->query('target')) : '';
         $result = null;
         $targetError = null;
@@ -59,7 +62,7 @@ final class IpInvestigatorController
         if ($rawTarget !== '') {
             try {
                 $parsed = IpInvestigatorService::parseTarget($rawTarget);
-                $result = $service->investigate($request->user(), $parsed, $minutes, $metric, $locationId, $groupId, $os, $role);
+                $result = $service->investigate($request->user(), $parsed, $minutes, $metric, $locationId, $groupId, $os, $role, $switchChoice);
             } catch (InvalidArgumentException $e) {
                 $targetError = $e->getMessage();
             }
@@ -71,6 +74,7 @@ final class IpInvestigatorController
             'result' => $result,
             'period' => $minutes,
             'metric' => $metric,
+            'switchChoice' => $switchChoice ?? 'auto',
             'locationId' => $locationId,
             'groupId' => $groupId,
             'os' => $os,

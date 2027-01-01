@@ -1,5 +1,41 @@
 # Changelog
 
+## v0.42.1
+
+- **A1 — Single-switch measurement in IP Investigator & Dependencies:**
+  - Measured single hosts at one authorized switch (`EndpointLocator` confirmed switch when sending flows, otherwise the busiest authorized switch), while keeping all observing switches listed.
+  - Added optional `switch` selector (`auto`, device ID, or `all`) across the page, REST API, and MCP `investigate_ip` (`measurement_mode`, `measured_at`, `measured_at_label`); warned when summing subnets (`cidr_sum`) or `switch=all`.
+  - Fixed a PHP `TypeError` on all-digit MAC addresses (for example `52:54:00:00:00:50`) in `EndpointLocator` and `IpInvestigatorService` where numeric array keys became integers.
+  - Strictly ignored non-IP or unauthorized `ExporterAddress` labels in `IpInvestigatorService` and `DependencyMapService` exporter probes.
+- **A2 — Exporter Health SNMP comparison:**
+  - Compared single-counted flow bitrate against `SNMP traffic (in + out) / 2` so leaving/entering switches align near 1.0x and double-counting switches flag near 2.0x.
+  - Excluded vendor-certain inter-unit/stacking links (such as `VFL`, `StackPort`, `vcp-*`) in both `fetchDeviceSnmpBps()` and `fetchDeviceSnmpBpsViaEloquent()`.
+  - Renamed column to `SNMP traffic (in + out)`.
+- **A3 & A4 — Spike Report accuracy and wording:**
+  - Excluded `Other` rows from top contributors, new pairs, and change attribution (`otherIncrease` tracked separately).
+  - Verified candidate new pairs against the previous period (`points: 5`, cap 10) and marked unverified pairs as `Not verified`.
+  - Sorted contributors by size (bitrate descending), removed `led by ...`, and reported `No spike in this period: traffic is about the same as before` when traffic did not spike.
+- **A5 — Double-counting overview clarity:**
+  - Attached shared `FleetSnapshot` sending/no-flows status without extra Akvorado queries, sorted sending devices first, grouped confirmed `no_flows` + `no_data` devices into one collapsible section, and changed default reason to `Not checked yet.`.
+- **B1 — LAG member FDB fallback:**
+  - On `LAN port` investigations, when a LAG member has no local `ports_fdb` rows, loaded MACs from its parent LAG via `LagMembers::parentLagForPort()` and noted that they were learned on the LAG.
+- **B2 — Port role & LAG wording:**
+  - Only labeled multi-MAC ports as uplinks when an LLDP/CDP neighbor exists; otherwise described them as `Port with N MAC addresses, for example a server with virtual machines`.
+  - Formatted `EndpointLocator` LAG locations as `Connected to <switch>, LAG <name> (ports <m1> and <m2>).`.
+- **B3 — Consistent UTC timestamps:**
+  - Added `FlowFormatter::formatUtcTimestamp()` and applied it to `EndpointLocator`, `IpInvestigatorService`, and `LanPortInvestigationService` FDB timestamps.
+- **B4 — Anomaly chart label margin:**
+  - Computed left padding dynamically in `AnomalyDetectionService::chartGeometry()` so wide labels such as `999.99 Mbps` are never clipped.
+- **B5 & B6 — Maintenance vs Alerts off:**
+  - Stopped `ExporterInventory::partitionRows()` from hiding or counting `maintenance`/`alerts_off` devices as `not_configured`.
+  - Separated `maintenance` from `alerts_off` across `DeviceMaintenance`, `ExporterHealthService`, `ExporterInventoryController`, `SiteRegionalOverviewService`, `CheckExporterHealthCommand`, and Blade views (`alertsOffExporters` / `alerts_off`).
+- **B7–B11 — UI & label fixes:**
+  - Removed repeated `Traffic may be counted twice — ` prefix in `RecordMode::doubleCountNotice()`.
+  - Changed confirmed management-IP inventory label to `Matched by management address`.
+  - Showed `less than 0.1 fps` instead of `0.0 fps` for tiny non-zero flow rates in `FlowFormatter::flowRate()`.
+  - Updated collector badge to `Active at the last check` / `Lagging at the last check (...)`.
+  - Mapped destination port `0` / `0/...` to `No port` on grouped time-series legends via `FlowFormatter::labelDestinationPortSeries()`.
+
 ## v0.42.0
 
 - **D1 — Shared `FleetSnapshot` & `ExporterGroupScanner`:**

@@ -42,6 +42,7 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
             'group_id' => $schema->integer()->min(1)->description('Optional LibreNMS device group_id filter.'),
             'os' => $schema->string()->max(64)->description('Optional LibreNMS OS slug filter.'),
             'role' => $schema->string()->max(64)->description('Optional LibreNMS device role/type slug filter.'),
+            'switch' => $schema->string()->max(16)->description('Optional switch selection: "auto" (default main switch), "all" (all switches together, may double-count), or a LibreNMS device_id.'),
             'limit' => $schema->integer()
                 ->min(1)
                 ->max(McpInputValidator::MAX_LIMIT)
@@ -53,7 +54,7 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
     protected function execute(User $viewer, array $arguments): Response|ResponseFactory
     {
         McpInputValidator::rejectUnknownArguments($arguments, [
-            'target', 'period', 'metric', 'location_id', 'group_id', 'os', 'role', 'limit',
+            'target', 'period', 'metric', 'location_id', 'group_id', 'os', 'role', 'switch', 'limit',
         ]);
 
         $rawTarget = McpInputValidator::optionalString($arguments, 'target', 64, true) ?? '';
@@ -71,6 +72,8 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
         if ($rawRole !== null && $role === null) {
             return Response::error('Argument "role" contains unsupported characters.');
         }
+        $rawSwitch = McpInputValidator::optionalString($arguments, 'switch', 16, false);
+        $switchChoice = ($rawSwitch === 'all' || ($rawSwitch !== null && ctype_digit($rawSwitch))) ? $rawSwitch : null;
         $limit = McpInputValidator::limit($arguments);
 
         $data = $this->analytics->investigateIp(
@@ -81,7 +84,8 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
             $locationId,
             $groupId,
             $os,
-            $role
+            $role,
+            $switchChoice
         );
 
         $endDt = new DateTimeImmutable('now', new DateTimeZone('UTC'));
@@ -214,7 +218,9 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
         if (empty($data['hasPrevWindow'])) {
             $warnings[] = 'Previous-window conversation baseline was unavailable; new peer detection could not be evaluated.';
         }
-        if ((int) ($data['includedCount'] ?? 0) > 1) {
+        if (! empty($data['multiSwitchNote'])) {
+            $warnings[] = (string) $data['multiSwitchNote'];
+        } elseif ((int) ($data['includedCount'] ?? 0) > 1 && ($data['measurementMode'] ?? '') !== 'single_switch') {
             $warnings[] = sprintf(
                 'Totals sum observations across %d authorized exporters; a flow crossing multiple switches is counted at each hop.',
                 (int) $data['includedCount']
@@ -232,6 +238,9 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
             'end' => McpResponseFormatter::isoUtc($endDt),
             'record_mode' => $rm['record_mode'],
             'record_mode_label' => $rm['record_mode_label'],
+            'measurement_mode' => $data['measurementMode'] ?? 'all_switches',
+            'measured_at' => $data['measuredAt'] ?? null,
+            'measured_at_label' => $data['measuredAtLabel'] ?? null,
             'target' => $data['target'] ?? ['display' => $rawTarget],
             'resolved_via_arp_ip' => $data['resolvedViaArp'] ?? null,
             'metric' => $metric,

@@ -68,6 +68,7 @@ final class CheckExporterHealthCommand extends Command
         $counts = $health['counts'];
         $notChecked = (int) ($counts['not_checked'] ?? 0);
         $maintenance = (int) ($counts['maintenance'] ?? 0);
+        $alertsOff = (int) ($counts['alerts_off'] ?? 0);
         $stateLabel = match ($exitCode) {
             3 => 'UNKNOWN',
             2 => 'CRITICAL',
@@ -82,7 +83,7 @@ final class CheckExporterHealthCommand extends Command
             : 'UNREACHABLE';
 
         $summary = sprintf(
-            '%s - %.1f%% healthy (%d healthy, %d delayed/degraded, %d no flows, %d not checked, %d in maintenance, %d idle, %d down; collector %s)',
+            '%s - %.1f%% healthy (%d healthy, %d delayed/degraded, %d no flows, %d not checked, %d in maintenance, %d alerts off, %d idle, %d down; collector %s)',
             $stateLabel,
             (float) $health['healthyPct'],
             (int) ($counts['healthy'] ?? 0),
@@ -90,6 +91,7 @@ final class CheckExporterHealthCommand extends Command
             (int) ($counts['no_flows'] ?? 0),
             $notChecked,
             $maintenance,
+            $alertsOff,
             (int) ($counts['idle'] ?? 0),
             (int) ($counts['device_down'] ?? 0),
             $lagText
@@ -103,6 +105,7 @@ final class CheckExporterHealthCommand extends Command
                 sprintf('no_flows=%d', (int) ($counts['no_flows'] ?? 0)),
                 sprintf('not_checked=%d', $notChecked),
                 sprintf('maintenance=%d', $maintenance),
+                sprintf('alerts_off=%d', $alertsOff),
             ];
             if ($lagKnown) {
                 $perfParts[] = sprintf('collector_lag=%ds', (int) $lagRaw);

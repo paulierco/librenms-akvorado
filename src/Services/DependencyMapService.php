@@ -357,13 +357,80 @@ final class DependencyMapService
         $modesByIp = RecordMode::modesByExporterIp($selectedEntries);
         $mayDoubleCount = $modesByIp !== [];
         $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
-        $fullFilter = '('.$scopeFilter.') AND SrcAddr = '.$srcFilterValue;
-
+        $isCidrTarget = str_contains($srcFilterValue, '/');
+        $measuredAt = null;
+        $measuredAtLabel = null;
+        $measurementMode = $isCidrTarget ? 'cidr_sum' : 'single_switch';
+        $observingExporters = [];
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $endIso = $now->format('Y-m-d\TH:i:s\Z');
         $recentStartDt = $now->sub(new \DateInterval('PT'.$recentMinutes.'M'));
         $recentStartIso = $recentStartDt->format('Y-m-d\TH:i:s\Z');
         $baseStartIso = $recentStartDt->sub(new \DateInterval('P'.$baselineDays.'D'))->format('Y-m-d\TH:i:s\Z');
+
+        $measureExporterIps = $exporterIps;
+        $measureModesByIp = $modesByIp;
+        if (! $isCidrTarget && count($exporterIps) > 1) {
+            try {
+                $expLimit = $this->client->boundedLimit(25);
+                $probeRes = ExporterBatchQuery::pool($this->client, [
+                    'exps' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $recentStartIso, 'end' => $endIso,
+                            'filter' => '('.$scopeFilter.') AND SrcAddr = '.$srcFilterValue,
+                            'dimensions' => ['ExporterAddress'],
+                            'limit' => $expLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 6,
+                        ],
+                    ],
+                ], $scopeFilter, $exporterIps, $modesByIp);
+                if (! empty($probeRes['exps']['ok']) && is_array($probeRes['exps']['data'] ?? null)) {
+                    $metaByCanon = [];
+                    foreach ($selectedEntries as $se) {
+                        $c = ExporterResolver::canonicalIp((string) $se['ip']);
+                        if ($c !== null) {
+                            $metaByCanon[$c] = $se;
+                        }
+                    }
+                    foreach (FlowFormatter::rankings($probeRes['exps']['data'], 'l3bps', $expLimit, 'ExporterAddress', $now->getTimestamp(), $recentStartDt->getTimestamp()) as $row) {
+                        if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
+                            continue;
+                        }
+                        $c = ExporterResolver::canonicalIp((string) $row['label']);
+                        $m = $c !== null ? ($metaByCanon[$c] ?? null) : null;
+                        if ($c === null || $m === null) {
+                            continue;
+                        }
+                        $observingExporters[] = [
+                            'ip' => $m['ip'],
+                            'value' => (float) $row['value'],
+                            'device_id' => $m['device_id'],
+                        ];
+                    }
+                    usort($observingExporters, static fn (array $a, array $b): int => $b['value'] <=> $a['value']);
+                    if ($observingExporters !== []) {
+                        $topExp = $observingExporters[0];
+                        $chosenIp = (string) $topExp['ip'];
+                        $chosenMode = $modesByIp[$chosenIp] ?? RecordMode::ALL;
+                        $measureExporterIps = [$chosenIp];
+                        $measureModesByIp = $chosenMode !== RecordMode::ALL ? [$chosenIp => $chosenMode] : [];
+                        $mayDoubleCount = $chosenMode === RecordMode::ALL;
+                        $measuredAt = [
+                            'device_id' => $topExp['device_id'],
+                            'ip' => $chosenIp,
+                            'record_mode' => $chosenMode,
+                            'reason' => 'this switch sees the most traffic of this device',
+                        ];
+                        $measuredAtLabel = sprintf('Measured at %s (this switch sees the most traffic of this device)', $chosenIp);
+                    }
+                }
+            } catch (\Throwable) {
+                $measurementMode = 'all_switches';
+            }
+        }
+
+        $measureScopeFilter = FlowQuery::multiExporterFilter($measureExporterIps, [], $measureModesByIp);
+        $fullFilter = '('.$measureScopeFilter.') AND SrcAddr = '.$srcFilterValue;
 
         $depLimit = $this->client->boundedLimit(60);
 
@@ -398,7 +465,7 @@ final class DependencyMapService
                             'limit' => $depLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
-                ], $scopeFilter, $exporterIps, $modesByIp);
+                ], $measureScopeFilter, $measureExporterIps, $measureModesByIp);
                 $raw = [
                     'baseline' => ! empty($res['baseline']['ok']) ? $res['baseline']['data'] : null,
                     'recent' => ! empty($res['recent']['ok']) ? $res['recent']['data'] : null,
@@ -546,6 +613,10 @@ final class DependencyMapService
             'baselineAvailable' => $classified['baselineAvailable'],
             'recentAvailable' => $classified['recentAvailable'],
             'ipDevices' => $ipDevices,
+            'measurementMode' => $measurementMode,
+            'measuredAt' => $measuredAt,
+            'measuredAtLabel' => $measuredAtLabel,
+            'observingExporters' => $observingExporters,
             'mayDoubleCount' => $mayDoubleCount,
             'doubleCountNotice' => $mayDoubleCount ? RecordMode::doubleCountNotice() : null,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',

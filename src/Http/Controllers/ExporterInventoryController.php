@@ -39,7 +39,7 @@ final class ExporterInventoryController
         $sort = in_array($rawSort, ['status', 'hostname', 'traffic', 'ip', 'site'], true) ? $rawSort : 'status';
         $observedOnly = $request->query('observed') === '1';
         $rawState = (string) $request->query('state', 'all');
-        $allowedStates = ['all', 'sending', 'no_flows', 'not_checked', 'maintenance', 'not_configured'];
+        $allowedStates = ['all', 'sending', 'no_flows', 'not_checked', 'maintenance', 'alerts_off', 'not_configured'];
         $stateFilter = in_array($rawState, $allowedStates, true) ? $rawState : 'all';
         $showUnconfigured = in_array((string) $request->query('show_unconfigured', ''), ['1', 'true', 'yes'], true);
         $locationId = DeviceScope::parseId($request->query('location_id'));
@@ -184,6 +184,7 @@ final class ExporterInventoryController
             'no_flows' => 0,
             'not_checked' => 0,
             'maintenance' => 0,
+            'alerts_off' => 0,
             'not_configured' => 0,
         ];
         $countedCanonicals = [];
@@ -195,6 +196,7 @@ final class ExporterInventoryController
             $lid = isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : 0;
             $siteName = $lid > 0 ? (string) ($locationNames[$lid] ?? '') : '';
             $maintReason = DeviceMaintenance::reason($device);
+            $maintStatus = DeviceMaintenance::status($device);
 
             $canon = ! empty($exp['ip']) ? ExporterResolver::canonicalIp((string) $exp['ip']) : null;
             $snapEntry = ($canon !== null && is_array($snapByIp[$canon] ?? null)) ? $snapByIp[$canon] : null;
@@ -237,8 +239,8 @@ final class ExporterInventoryController
             }
 
             $isNotConfigured = ExporterInventory::isNotConfigured($exp, $inventory->hasInvalidMap());
-            if ($maintReason !== DeviceMaintenance::REASON_NONE) {
-                $rowState = 'maintenance';
+            if ($maintStatus !== 'none') {
+                $rowState = $maintStatus;
             } elseif ($isNotConfigured) {
                 $rowState = 'not_configured';
             } elseif (($exp['activity'] ?? '') === 'observed') {
@@ -255,6 +257,7 @@ final class ExporterInventoryController
             $exp['duplicateNote'] = $duplicateNote;
             $exp['duplicateCounted'] = $duplicateCounted;
             $exp['maintenanceReason'] = $maintReason;
+            $exp['alertState'] = $maintStatus !== 'none' ? $maintStatus : null;
 
             if ($duplicateCounted) {
                 $summaryCounts['total']++;
@@ -306,9 +309,10 @@ final class ExporterInventoryController
 
         // Sort across ALL pages (problems-first default).
         $stateRank = static fn (string $st): int => match ($st) {
-            'no_flows' => 5,
-            'not_checked' => 4,
-            'maintenance' => 3,
+            'no_flows' => 6,
+            'not_checked' => 5,
+            'maintenance' => 4,
+            'alerts_off' => 3,
             'sending' => 2,
             'not_configured' => 0,
             default => 1,

@@ -4,7 +4,7 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
     $hostCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::class;
-    $counts = $health['counts'] ?? ['healthy' => 0, 'delayed' => 0, 'no_flows' => 0, 'not_checked' => 0, 'maintenance' => 0, 'idle' => 0, 'device_down' => 0, 'unknown' => 0];
+    $counts = $health['counts'] ?? ['healthy' => 0, 'delayed' => 0, 'no_flows' => 0, 'not_checked' => 0, 'maintenance' => 0, 'alerts_off' => 0, 'idle' => 0, 'device_down' => 0, 'unknown' => 0];
     $eligible = max(1, (int) ($health['eligibleForScore'] ?? 0));
     $greenPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * $counts['healthy'] / $eligible, 2) : 0;
     $amberPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * $counts['delayed'] / $eligible, 2) : 0;
@@ -57,6 +57,7 @@
         .akv-hlth-pill.delayed { background:rgba(245,158,11,.18); color:#b45309; }
         .akv-hlth-pill.not_checked { background:rgba(100,116,139,.20); color:#475569; }
         .akv-hlth-pill.maintenance { background:rgba(59,130,246,.16); color:#1d4ed8; }
+        .akv-hlth-pill.alerts_off { background:rgba(100,116,139,.18); color:#475569; }
         .akv-hlth-pill.no_flows, .akv-hlth-pill.unknown { background:rgba(220,38,38,.16); color:#b91c1c; }
         .akv-hlth-pill.idle, .akv-hlth-pill.device_down { background:rgba(128,128,128,.18); color:var(--akv-h-muted); }
         .akv-hlth-pill.not_configured { background:transparent; border:1px dashed var(--akv-h-border); color:var(--akv-h-muted); font-weight:500; }
@@ -113,14 +114,14 @@
                         </span>
                         <span style="font-size:15px;font-weight:600;margin-left:6px">Healthy exporters</span>
                         <small class="text-muted" style="margin-left:8px">
-                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows @if(($counts['not_checked'] ?? 0) > 0)· {{ $counts['not_checked'] }} not checked @endif @if(($counts['maintenance'] ?? 0) > 0)· {{ $counts['maintenance'] }} in maintenance @endif @if(($counts['unknown'] ?? 0) > 0)· {{ $counts['unknown'] }} unverified @endif· {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down · {{ (int) ($counts['not_configured'] ?? 0) }} not configured)
+                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows @if(($counts['not_checked'] ?? 0) > 0)· {{ $counts['not_checked'] }} not checked @endif @if(($counts['maintenance'] ?? 0) > 0)· {{ $counts['maintenance'] }} in maintenance @endif @if(($counts['alerts_off'] ?? 0) > 0)· {{ $counts['alerts_off'] }} alerts off @endif @if(($counts['unknown'] ?? 0) > 0)· {{ $counts['unknown'] }} unverified @endif· {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down · {{ (int) ($counts['not_configured'] ?? 0) }} not configured)
                         </small>
                     </div>
                     <div style="font-size:12px">
                         <strong>Collector pipeline:</strong>
                         @if($health['collectorReachable'])
                             <span class="akv-hlth-pill {{ ($health['collectorLagSeconds'] ?? 0) > 120 ? 'delayed' : 'healthy' }}">
-                                {{ ($health['collectorLagSeconds'] ?? 0) > 120 ? 'Lagging' : 'Active' }} · {{ $health['collectorLagLabel'] }}
+                                {{ ($health['collectorLagSeconds'] ?? 0) > 120 ? 'Lagging at the last check ('.$health['collectorLagLabel'].')' : 'Active at the last check' }}
                             </span>
                         @else
                             <span class="akv-hlth-pill no_flows">Unreachable</span>
@@ -149,6 +150,7 @@
                         'delayed' => 'Delayed ('.$counts['delayed'].')',
                         'not_checked' => 'Not checked ('.(int) ($counts['not_checked'] ?? 0).')',
                         'maintenance' => 'In maintenance ('.(int) ($counts['maintenance'] ?? 0).')',
+                        'alerts_off' => 'Alerts off ('.(int) ($counts['alerts_off'] ?? 0).')',
                         'unknown' => 'Unknown ('.(int) ($counts['unknown'] ?? 0).')',
                         'healthy' => 'Healthy ('.$counts['healthy'].')',
                         'idle' => 'Idle ('.$counts['idle'].')',
@@ -230,7 +232,7 @@
                         <th style="text-align:right">Flow rate</th>
                         <th style="text-align:right">Avg L3 bitrate</th>
                         <th style="text-align:right">Unknown ingress</th>
-                        <th style="text-align:right">SNMP traffic</th>
+                        <th style="text-align:right">SNMP traffic (in + out)</th>
                         <th>Details</th>
                     </tr>
                 </thead>

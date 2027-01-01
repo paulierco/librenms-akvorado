@@ -40,14 +40,17 @@ must($tl[0]['title'] === 'Configuration changed' && $tl[1]['title'] === 'Traffic
     && $tl[4]['title'] === 'Traffic returned to normal',
     'Timeline events are ordered chronologically across Oxidized, Akvorado, and LibreNMS alerts');
 
-// 2. Exporter Coverage — Flow vs. SNMP disagreement detection (sampling ratio check)
-$aligned = ExporterHealthService::computeFlowSnmpDisagreement(95_000_000.0, 100_000_000.0);
-must($aligned['disagreement'] === false && $aligned['ratio'] === 0.95, 'Aligned 0.95x Flow/SNMP does not flag disagreement');
+// 2. Exporter Coverage — Flow vs. SNMP (in + out) / 2 disagreement detection (A2)
+$aligned = ExporterHealthService::computeFlowSnmpDisagreement(95_000_000.0, 200_000_000.0);
+must($aligned['disagreement'] === false && $aligned['ratio'] === 0.95, 'Aligned 0.95x Flow vs SNMP (in+out)/2 does not flag disagreement');
 
-$mismatch = ExporterHealthService::computeFlowSnmpDisagreement(10_000_000.0, 100_000_000.0);
-must($mismatch['disagreement'] === true && $mismatch['ratio'] === 0.1, '0.10x Flow/SNMP flags sampling ratio disagreement');
+$doubleCount = ExporterHealthService::computeFlowSnmpDisagreement(200_000_000.0, 200_000_000.0);
+must($doubleCount['disagreement'] === true && $doubleCount['ratio'] === 2.0, '2.00x Flow vs SNMP (in+out)/2 flags double-counting disagreement');
 
-$oversampled = ExporterHealthService::computeFlowSnmpDisagreement(400_000_000.0, 100_000_000.0);
-must($oversampled['disagreement'] === true && $oversampled['ratio'] === 4.0, '4.00x Flow/SNMP flags over-counted sampling ratio disagreement');
+$mismatch = ExporterHealthService::computeFlowSnmpDisagreement(10_000_000.0, 200_000_000.0);
+must($mismatch['disagreement'] === true && $mismatch['ratio'] === 0.1, '0.10x Flow vs SNMP (in+out)/2 flags sampling ratio disagreement');
+
+$oversampled = ExporterHealthService::computeFlowSnmpDisagreement(400_000_000.0, 200_000_000.0);
+must($oversampled['disagreement'] === true && $oversampled['ratio'] === 4.0, '4.00x Flow vs SNMP (in+out)/2 flags over-counted sampling ratio disagreement');
 
 echo "ALL v0.32.0 TIMELINE & EXPORTER COVERAGE TESTS PASSED\n";

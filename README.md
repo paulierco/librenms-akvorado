@@ -44,7 +44,7 @@ Each change is tested against the oldest and newest of these versions, with real
 Run these commands in the LibreNMS directory as the `librenms` user, not as root:
 
 ~~~sh
-./lnms plugin:add paulierco/librenms-akvorado 0.42.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add paulierco/librenms-akvorado 0.42.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 Already installed under the old `community/librenms-akvorado` name? Follow the [upgrade guide](docs/upgrade-from-community-name.md) to move without losing your settings.
@@ -65,7 +65,7 @@ If your LibreNMS server cannot reach Packagist, install directly from GitHub usi
 
 ~~~sh
 ./scripts/composer_wrapper.php config --global repositories.akvorado-flow git https://github.com/paulierco/librenms-akvorado.git
-./lnms plugin:add paulierco/librenms-akvorado 0.42.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add paulierco/librenms-akvorado 0.42.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ~~~
 
 If Composer asks for a GitHub token or says `it does not match the constraint`, it is still using an older repository entry. Press `Ctrl + C`, clear the cache and run the commands above again. You don't need a token:

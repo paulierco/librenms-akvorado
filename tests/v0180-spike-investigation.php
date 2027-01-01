@@ -58,9 +58,9 @@ $explainClean = SpikeInvestigationService::buildExplanation([
     'ipDevices' => ['10.65.20.10' => ['name' => 'Backup-SRV'], '10.65.30.12' => ['name' => 'Storage-01']],
 ]);
 expectOk(str_contains($explainClean, 'Backup-SRV → Storage-01')
-    && str_contains($explainClean, 'SMB (TCP/445)')
+    && ! str_contains($explainClean, 'led by')
     && str_contains($explainClean, 'No corresponding increase in SNMP interface errors or discards'),
-    'buildExplanation produces factual summary with device names, top service, and clean error status');
+    'buildExplanation produces factual summary with device names, omits led by (A4), and clean error status');
 
 $explainErrors = SpikeInvestigationService::buildExplanation([
     'currentAvgBps' => 940_000_000.0,
@@ -84,7 +84,7 @@ $tab = (string) file_get_contents(__DIR__.'/../src/Tabs/AkvoradoTab.php');
 expectOk(str_contains($routes, 'akvorado.api.spike') && str_contains($tab, "=== 'spike-report'"),
     'Spike Investigation API route and device tab section=spike-report are registered');
 expectOk(str_contains($alertView, 'Automatic Spike Dossier')
-    && str_contains($spikeView, 'Largest contributing conversations')
+    && str_contains($spikeView, 'Largest conversations')
     && str_contains($spikeView, 'Likely explanation'),
     'alert template and spike dossier view include automatic spike investigation UI');
 

@@ -563,13 +563,15 @@ namespace {
         $byDev[$row['device_id']] = $row;
     }
     // Switch #5 is silent but has 0 SNMP traffic in this stub (idle) — add SNMP check via status assertion:
+    // B6: Maintenance window is counted as 'maintenance' (1); ignore and disable_notify are 'alerts_off' (2). Neither is critical.
     $check(
         in_array(($byDev[5]['status'] ?? ''), ['no_flows', 'idle'], true)
         && ($byDev[6]['status'] ?? '') === 'maintenance'
-        && ($byDev[7]['status'] ?? '') === 'maintenance'
-        && ($byDev[8]['status'] ?? '') === 'maintenance'
-        && ($hAdmin['counts']['maintenance'] ?? 0) === 3,
-        'D7: Maintenance, ignored, and disable_notify switches are counted separately as In maintenance (never critical)'
+        && ($byDev[7]['status'] ?? '') === 'alerts_off'
+        && ($byDev[8]['status'] ?? '') === 'alerts_off'
+        && ($hAdmin['counts']['maintenance'] ?? 0) === 1
+        && ($hAdmin['counts']['alerts_off'] ?? 0) === 2,
+        'D7/B6: Maintenance window is In maintenance; ignored and disable_notify switches are Alerts off (never critical)'
     );
     $check(
         ($byDev[55]['status'] ?? '') === 'not_checked'

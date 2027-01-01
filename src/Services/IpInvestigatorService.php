@@ -248,10 +248,11 @@ final class IpInvestigatorService
 
     /**
      * Assess endpoint identification trustworthiness based on LibreNMS L2/L3 evidence:
-     * access port vs. uplink, MAC count on port, FDB/ARP observations, and NAC status.
+     * access port vs. uplink (only when LLDP/CDP neighbor is present) vs. multi-MAC port
+     * (e.g. server with VMs), FDB/ARP observations, and NAC status.
      *
      * @param array<string,mixed> $ctx
-     * @return array{level:'high'|'medium'|'low',label:string,portRole:'access'|'uplink'|'unknown',macCountOnPort:?int,reasons:list<string>}
+     * @return array{level:'high'|'medium'|'low',label:string,portRole:'access'|'uplink'|'multi_mac'|'unknown',portRoleLabel:string,macCountOnPort:?int,reasons:list<string>}
      */
     public static function assessEndpointConfidence(array $ctx): array
     {
@@ -263,11 +264,18 @@ final class IpInvestigatorService
         $hasLldpNeighbor = ! empty($ctx['portHasLldpNeighbor']);
 
         $portRole = 'unknown';
+        $portRoleLabel = '';
         if ($hasFdb) {
-            if ($hasLldpNeighbor || ($macCount !== null && $macCount > 4)) {
+            if ($hasLldpNeighbor) {
                 $portRole = 'uplink';
+                $macTxt = $macCount !== null ? ' ('.$macCount.' MAC'.($macCount === 1 ? '' : 's').')' : '';
+                $portRoleLabel = 'Uplink'.$macTxt;
+            } elseif ($macCount !== null && $macCount > 4) {
+                $portRole = 'multi_mac';
+                $portRoleLabel = sprintf('Port with %d MAC addresses, for example a server with virtual machines', $macCount);
             } elseif ($macCount !== null && $macCount >= 1 && $macCount <= 4) {
                 $portRole = 'access';
+                $portRoleLabel = sprintf('Access (%d MAC%s)', $macCount, $macCount === 1 ? '' : 's');
             }
         }
 
@@ -278,10 +286,13 @@ final class IpInvestigatorService
             $reasons[] = 'Matched directly to LibreNMS device inventory';
         }
         if ($hasFdb) {
-            $score += ($portRole === 'access') ? 3 : 1;
-            $reasons[] = $portRole === 'access'
-                ? 'Seen on switch access port ('.$macCount.' MAC'.($macCount === 1 ? '' : 's').' learned)'
-                : ($portRole === 'uplink' ? 'Seen on switch uplink/trunk port ('.($macCount ?? '?').' MACs)' : 'Seen in switch FDB');
+            $score += ($portRole === 'access' || $portRole === 'multi_mac') ? 3 : 1;
+            $reasons[] = match ($portRole) {
+                'access' => 'Seen on switch access port ('.$macCount.' MAC'.($macCount === 1 ? '' : 's').' learned)',
+                'multi_mac' => $portRoleLabel,
+                'uplink' => 'Seen on switch uplink/trunk port ('.($macCount ?? '?').' MACs)',
+                default => 'Seen in switch FDB',
+            };
         }
         if ($hasArp) {
             $score += 2;
@@ -310,6 +321,7 @@ final class IpInvestigatorService
             'level' => $level,
             'label' => $label,
             'portRole' => $portRole,
+            'portRoleLabel' => $portRoleLabel,
             'macCountOnPort' => $macCount,
             'reasons' => $reasons,
         ];
@@ -347,7 +359,8 @@ final class IpInvestigatorService
         ?int $locationId = null,
         ?int $groupId = null,
         ?string $os = null,
-        ?string $role = null
+        ?string $role = null,
+        string|int|null $switch = null
     ): array {
         $minutes = FlowQuery::window($minutes);
         $metric = in_array($metric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $metric : 'l3bps';
@@ -448,7 +461,7 @@ final class IpInvestigatorService
         $convLimit = $this->client->boundedLimit(25);
 
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0346-investigate:'.hash('sha256', json_encode([
+        $expCacheKey = 'akvorado-flow-v0421-inv-exps:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,
@@ -456,25 +469,13 @@ final class IpInvestigatorService
             'limit' => $expLimit,
         ]));
 
+        // Step A: discover which authorized switches actually report flows for this target.
+        $expProbeRaw = null;
+        $expProbeStart = $startDt->getTimestamp();
+        $expProbeEnd = $now->getTimestamp();
         try {
-            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $outFilter, $inFilter, $bothFilter, $expLimit, $dstLimit, $portLimit, $convLimit, $scopeFilter, $exporterIps, $modesByIp): array {
-                $requests = [
-                    'outbound' => [
-                        'endpoint' => 'graph/line',
-                        'payload' => [
-                            'start' => $startIso, 'end' => $endIso,
-                            'filter' => $outFilter, 'dimensions' => [],
-                            'limit' => 1, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
-                        ],
-                    ],
-                    'inbound' => [
-                        'endpoint' => 'graph/line',
-                        'payload' => [
-                            'start' => $startIso, 'end' => $endIso,
-                            'filter' => $inFilter, 'dimensions' => [],
-                            'limit' => 1, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
-                        ],
-                    ],
+            $expProbe = CacheTtl::remember($expCacheKey, $cacheTtl, function () use ($startDt, $now, $startIso, $endIso, $bothFilter, $expLimit, $unit, $scopeFilter, $exporterIps, $modesByIp): array {
+                $responses = ExporterBatchQuery::pool($this->client, [
                     'exporters' => [
                         'endpoint' => 'graph/line',
                         'payload' => [
@@ -483,11 +484,161 @@ final class IpInvestigatorService
                             'limit' => $expLimit, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
                         ],
                     ],
+                ], $scopeFilter, $exporterIps, $modesByIp);
+
+                return [
+                    '_queryStart' => $startDt->getTimestamp(),
+                    '_queryEnd' => $now->getTimestamp(),
+                    'exporters' => ! empty($responses['exporters']['ok']) ? $responses['exporters']['data'] : null,
+                ];
+            }, static fn (array $r): bool => ($r['exporters'] ?? null) !== null);
+            $expProbeRaw = $expProbe['exporters'] ?? null;
+            $expProbeStart = $expProbe['_queryStart'];
+            $expProbeEnd = $expProbe['_queryEnd'];
+        } catch (\Throwable $e) {
+            Log::warning('Akvorado plugin: IP investigator exporter probe failed', ['exception_type' => get_class($e)]);
+            return $this->emptyResult($target, $context, $totalMapped, count($selected), 'Could not reach Akvorado for this investigation.', false);
+        }
+
+        $rawExporters = $expProbeRaw !== null ? FlowFormatter::rankings($expProbeRaw, $metric, $expLimit, 'ExporterAddress', $expProbeEnd, $expProbeStart) : [];
+        $observingExporters = [];
+        foreach ($rawExporters as $row) {
+            if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
+                continue;
+            }
+            $canonical = ExporterResolver::canonicalIp((string) $row['label']);
+            $meta = $canonical !== null ? ($exporterMap[$canonical] ?? null) : null;
+            if ($canonical === null || $meta === null) {
+                continue;
+            }
+            $expMode = $modesByIp[$meta['ip']] ?? RecordMode::ALL;
+            $observingExporters[] = [
+                'ip' => $meta['ip'],
+                'value' => (float) $row['value'],
+                'device_id' => $meta['device_id'],
+                'hostname' => $meta['hostname'],
+                'record_mode' => $expMode,
+                'record_mode_label' => RecordMode::label($expMode),
+            ];
+        }
+        usort($observingExporters, static fn (array $a, array $b): int => ($b['value'] <=> $a['value']) ?: strnatcasecmp($a['hostname'], $b['hostname']));
+
+        // A1: Choose ONE main switch for a single host (never sum across switches unless CIDR or switch=all).
+        $switchChoice = is_string($switch) ? strtolower(trim($switch)) : ($switch !== null ? (string) $switch : 'auto');
+        $isCidr = $queryTarget['type'] === 'cidr';
+        $measurementMode = $isCidr ? 'cidr_sum' : ($switchChoice === 'all' ? 'all_switches' : 'single_switch');
+        $measuredAt = null;
+        $measuredAtLabel = null;
+        $measureExporterIps = $exporterIps;
+        $measureModesByIp = $modesByIp;
+
+        if ($measurementMode === 'single_switch') {
+            $chosen = null;
+            $chosenReason = '';
+
+            // 1. Explicit authorized switch requested by user/API/MCP.
+            if ($switchChoice !== '' && $switchChoice !== 'auto' && ctype_digit($switchChoice)) {
+                $reqDevId = (int) $switchChoice;
+                foreach ($observingExporters as $oe) {
+                    if ($oe['device_id'] === $reqDevId) {
+                        $chosen = $oe;
+                        $chosenReason = 'selected switch';
+                        break;
+                    }
+                }
+                if ($chosen === null) {
+                    foreach ($selected as $se) {
+                        if ((int) $se['device_id'] === $reqDevId) {
+                            $chosen = [
+                                'ip' => $se['ip'],
+                                'device_id' => (int) $se['device_id'],
+                                'hostname' => $se['hostname'],
+                                'record_mode' => $modesByIp[$se['ip']] ?? RecordMode::ALL,
+                            ];
+                            $chosenReason = 'selected switch';
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. Switch where EndpointLocator confirmed the device is connected (strictly authorized!).
+            if ($chosen === null && ($context['location']['status'] ?? '') === EndpointLocator::STATUS_FOUND) {
+                $locDevId = (int) ($context['fdb'][0]['device_id'] ?? 0);
+                if ($locDevId > 0) {
+                    foreach ($observingExporters as $oe) {
+                        if ($oe['device_id'] === $locDevId && $oe['value'] > 0.0) {
+                            $chosen = $oe;
+                            $chosenReason = 'the device is connected here';
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 3. Otherwise the authorized switch that reports the most traffic for this host.
+            if ($chosen === null && $observingExporters !== []) {
+                $chosen = $observingExporters[0];
+                $chosenReason = 'this switch sees the most traffic of this device';
+            }
+
+            if ($chosen !== null && ! empty($chosen['ip'])) {
+                $chosenIp = (string) $chosen['ip'];
+                $chosenMode = $chosen['record_mode'];
+                $measureExporterIps = [$chosenIp];
+                $measureModesByIp = $chosenMode !== RecordMode::ALL ? [$chosenIp => $chosenMode] : [];
+                $measuredAt = [
+                    'device_id' => $chosen['device_id'],
+                    'hostname' => $chosen['hostname'],
+                    'ip' => $chosenIp,
+                    'record_mode' => $chosenMode,
+                    'record_mode_label' => RecordMode::label($chosenMode),
+                    'reason' => $chosenReason,
+                ];
+                $measuredAtLabel = sprintf('Measured at %s (%s)', $measuredAt['hostname'], $chosenReason);
+            } else {
+                $measurementMode = 'all_switches';
+            }
+        }
+
+        $measureScopeFilter = FlowQuery::multiExporterFilter($measureExporterIps, [], $measureModesByIp);
+        $measureBothFilter = self::buildFilter($measureExporterIps, $queryTarget, 'both', $measureModesByIp);
+        $measureOutFilter = self::buildFilter($measureExporterIps, $queryTarget, 'outbound', $measureModesByIp);
+        $measureInFilter = self::buildFilter($measureExporterIps, $queryTarget, 'inbound', $measureModesByIp);
+
+        $cacheKey = 'akvorado-flow-v0421-investigate:'.hash('sha256', json_encode([
+            'url' => (string) config('akvorado-flow.url', ''),
+            'minutes' => $minutes,
+            'metric' => $metric,
+            'filter' => $measureBothFilter,
+            'mode' => $measurementMode,
+            'limit' => $expLimit,
+        ]));
+
+        try {
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $measureOutFilter, $measureInFilter, $measureBothFilter, $dstLimit, $portLimit, $convLimit, $measureScopeFilter, $measureExporterIps, $measureModesByIp): array {
+                $requests = [
+                    'outbound' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $measureOutFilter, 'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
+                        ],
+                    ],
+                    'inbound' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $measureInFilter, 'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
+                        ],
+                    ],
                     'destinations' => [
                         'endpoint' => 'graph/line',
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
-                            'filter' => $outFilter, 'dimensions' => ['DstAddr'],
+                            'filter' => $measureOutFilter, 'dimensions' => ['DstAddr'],
                             'limit' => $dstLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
                         ],
                     ],
@@ -495,7 +646,7 @@ final class IpInvestigatorService
                         'endpoint' => 'graph/sankey',
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
-                            'filter' => $bothFilter, 'dimensions' => ['Proto', 'DstPort'],
+                            'filter' => $measureBothFilter, 'dimensions' => ['Proto', 'DstPort'],
                             'limit' => $portLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
@@ -503,7 +654,7 @@ final class IpInvestigatorService
                         'endpoint' => 'graph/sankey',
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
-                            'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
+                            'filter' => $measureBothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
                             'limit' => $convLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
@@ -511,7 +662,7 @@ final class IpInvestigatorService
                         'endpoint' => 'graph/sankey',
                         'payload' => [
                             'start' => $startIso, 'end' => $endIso,
-                            'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
+                            'filter' => $measureBothFilter, 'dimensions' => ['SrcAddr', 'DstAddr', 'Proto', 'DstPort'],
                             'limit' => $convLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
@@ -519,12 +670,12 @@ final class IpInvestigatorService
                         'endpoint' => 'graph/sankey',
                         'payload' => [
                             'start' => $prevStartIso, 'end' => $startIso,
-                            'filter' => $bothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
+                            'filter' => $measureBothFilter, 'dimensions' => ['SrcAddr', 'DstAddr'],
                             'limit' => $convLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
                 ];
-                $responses = ExporterBatchQuery::pool($this->client, $requests, $scopeFilter, $exporterIps, $modesByIp);
+                $responses = ExporterBatchQuery::pool($this->client, $requests, $measureScopeFilter, $measureExporterIps, $measureModesByIp);
                 $out = [
                     '_queryStart' => $startDt->getTimestamp(),
                     '_queryEnd' => $now->getTimestamp(),
@@ -541,7 +692,7 @@ final class IpInvestigatorService
             return $this->emptyResult($target, $context, $totalMapped, count($selected), 'Could not reach Akvorado for this investigation.', false);
         }
 
-        if ($raw['outbound'] === null && $raw['inbound'] === null && $raw['exporters'] === null && $raw['conversations'] === null) {
+        if ($raw['outbound'] === null && $raw['inbound'] === null && $expProbeRaw === null && $raw['conversations'] === null) {
             return $this->emptyResult($target, $context, $totalMapped, count($selected), 'Akvorado did not return data for this investigation.', false);
         }
 
@@ -552,20 +703,13 @@ final class IpInvestigatorService
         $inLine = $raw['inbound'] !== null ? FlowFormatter::line($raw['inbound'], $metric, $minutes, false, $qEnd, $qStart) : null;
         $seen = self::firstAndLastSeen($outLine, $inLine);
 
-        $rawExporters = $raw['exporters'] !== null ? FlowFormatter::rankings($raw['exporters'], $metric, $expLimit, 'ExporterAddress', $qEnd, $qStart) : [];
-        $observingExporters = [];
-        foreach ($rawExporters as $row) {
-            if (! empty($row['isOther']) || (float) ($row['value'] ?? 0) <= 0.0) {
-                continue;
-            }
-            $canonical = ExporterResolver::canonicalIp((string) $row['label']);
-            $meta = $canonical !== null ? ($exporterMap[$canonical] ?? null) : null;
-            $observingExporters[] = [
-                'ip' => (string) $row['label'],
-                'value' => (float) $row['value'],
-                'device_id' => $meta['device_id'] ?? null,
-                'hostname' => $meta['hostname'] ?? (string) $row['label'],
-            ];
+        $multiSwitchNote = null;
+        if ($measurementMode === 'cidr_sum') {
+            $multiSwitchNote = 'The same traffic can appear on several switches. Totals for a subnet sum all switches and may count traffic more than once.';
+        } elseif ($measurementMode === 'all_switches' && count($observingExporters) > 1) {
+            $multiSwitchNote = 'The same traffic can appear on several switches. Showing all switches together can count the same traffic several times.';
+        } elseif (count($observingExporters) > 1) {
+            $multiSwitchNote = 'The same traffic can appear on several switches.';
         }
 
         $destinations = [];
@@ -609,7 +753,7 @@ final class IpInvestigatorService
                     'payload' => [
                         'start' => $prevStartIso,
                         'end' => $startIso,
-                        'filter' => '('.$bothFilter.') AND (SrcAddr = '.$peerIp.' OR DstAddr = '.$peerIp.')',
+                        'filter' => '('.$measureBothFilter.') AND (SrcAddr = '.$peerIp.' OR DstAddr = '.$peerIp.')',
                         'dimensions' => [],
                         'limit' => 1,
                         'limitType' => 'avg',
@@ -700,8 +844,15 @@ final class IpInvestigatorService
             'hasPrevWindow' => $raw['prevConversations'] !== null,
             'uniquePeers' => $uniquePeers,
             'ipDevices' => $ipDevices,
-            'filterExpression' => $bothFilter,
-            'recordModesSummary' => $recordModesSummary,
+            'filterExpression' => $measureBothFilter,
+            'measurementMode' => $measurementMode,
+            'measuredAt' => $measuredAt,
+            'measuredAtLabel' => $measuredAtLabel,
+            'multiSwitchNote' => $multiSwitchNote,
+            'switchChoice' => $switchChoice,
+            'recordModesSummary' => $measuredAt !== null
+                ? RecordMode::summarizeModes([$measuredAt['record_mode']])
+                : $recordModesSummary,
             'generatedAt' => $now->format('Y-m-d H:i').' UTC',
         ];
     }
@@ -710,7 +861,7 @@ final class IpInvestigatorService
      * Gather authorized LibreNMS device, ARP, and FDB context for the target.
      *
      * @param array{type:'ip'|'cidr'|'mac',value:string,display:string,macHex?:string} $target
-     * @return array{endpoint:?array<string,mixed>,arp:list<array<string,mixed>>,fdb:list<array<string,mixed>>,arpIps:list<string>}
+     * @return array{endpoint:?array<string,mixed>,arp:list<array<string,mixed>>,fdb:list<array<string,mixed>>,arpIps:list<string>,location?:?array<string,mixed>}
      */
     private function lookupLibreNmsContext(array $target, User $viewer, ?int $locationId): array
     {
@@ -778,7 +929,7 @@ final class IpInvestigatorService
 
         // FDB switch-port sightings (`ports_fdb`) via shared EndpointLocator (A3 + A4).
         $locatorResult = null;
-        $macList = array_keys($macHexes);
+        $macList = array_map('strval', array_keys($macHexes));
         if ($macList !== [] && class_exists(\Illuminate\Support\Facades\DB::class)) {
             $locator = new EndpointLocator();
             $locTarget = $target['type'] === 'ip' ? $target['value'] : EndpointLocator::formatMac($macList[0]);
@@ -919,7 +1070,7 @@ final class IpInvestigatorService
 
         // Optional LibreNMS NAC (`ports_nac`) lookup strictly scoped to devices the viewer is authorized to view.
         $nacRes = OptionalDbLookup::run('ip_investigator.ports_nac', static function () use ($macHexes, $viewer): ?array {
-            $macHexList = array_keys($macHexes);
+            $macHexList = array_map('strval', array_keys($macHexes));
             if ($macHexList === [] || ! class_exists(\Illuminate\Support\Facades\DB::class) || ! class_exists(Device::class)) {
                 return null;
             }
@@ -963,7 +1114,10 @@ final class IpInvestigatorService
         $primaryMac = $primaryFdb['mac'] ?? ($arp[0]['mac'] ?? null);
         $vendor = self::lookupOuiVendor(is_string($primaryMac) ? $primaryMac : null);
         $vrf = $arp[0]['vrf'] ?? null;
-        $lastFdbSeen = is_array($primaryFdb) ? ($primaryFdb['updated_at'] ?? null) : null;
+        $lastFdbSeenRaw = is_array($primaryFdb) ? ($primaryFdb['updated_at'] ?? null) : null;
+        $lastFdbSeen = $lastFdbSeenRaw !== null
+            ? (FlowFormatter::formatUtcTimestamp($lastFdbSeenRaw) ?? (string) $lastFdbSeenRaw)
+            : null;
 
         $confidence = self::assessEndpointConfidence([
             'endpoint' => $endpoint,

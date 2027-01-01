@@ -31,7 +31,7 @@
         ['key' => 'fine', 'label' => 'Fine', 'hint' => 'Confirmed no double counting', 'cls' => 'is-fine'],
         ['key' => 'waiting', 'label' => 'Waiting for a check', 'hint' => 'Queued for 1st or 2nd confirming check', 'cls' => 'is-waiting'],
         ['key' => 'unclear', 'label' => 'Unclear', 'hint' => 'Too quiet, inconclusive, cooldown, or failed check', 'cls' => 'is-unclear'],
-        ['key' => 'no_data', 'label' => 'No data', 'hint' => 'No flows observed in the last 60 minutes', 'cls' => 'is-nodata'],
+        ['key' => 'no_data', 'label' => 'Not checked yet', 'hint' => 'No automatic check has run yet', 'cls' => 'is-nodata'],
     ];
     $fmtPct = static fn (?float $v): string => $v !== null ? number_format($v, 0).'%' : '—';
 @endphp
@@ -319,6 +319,11 @@
                                         @if(!empty($r['ip']))
                                             <code style="font-size:11px;margin-left:4px">{{ $r['ip'] }}</code>
                                         @endif
+                                        @if(($r['snap_state'] ?? '') === 'sending')
+                                            <span class="label label-success" style="margin-left:4px;font-size:10px">Sending</span>
+                                        @elseif(($r['snap_state'] ?? '') === 'no_flows')
+                                            <span class="label label-default" style="margin-left:4px;font-size:10px">No flows</span>
+                                        @endif
                                         @if($metaBits !== [])
                                             <div class="text-muted" style="font-size:11px">{{ implode(' · ', $metaBits) }}</div>
                                         @endif
@@ -368,6 +373,16 @@
                         </tbody>
                     </table>
                 </div>
+                @if(!empty($noFlowRows))
+                    <details style="margin-top:12px;border:1px solid var(--akv-border);border-radius:6px;padding:8px 12px;font-size:12px" data-akv-dc-no-flow-section>
+                        <summary style="cursor:pointer;font-weight:600">
+                            {{ count($noFlowRows) }} {{ count($noFlowRows) === 1 ? 'device' : 'devices' }} without flows in the last 60 minutes
+                        </summary>
+                        <div class="text-muted" style="margin-top:6px">
+                            {{ implode(', ', array_map(static fn (array $nr): string => (string) ($nr['display_name'] ?? ''), array_slice($noFlowRows, 0, 50))) }}@if(count($noFlowRows) > 50) and {{ count($noFlowRows) - 50 }} more.@endif
+                        </div>
+                    </details>
+                @endif
             </form>
 
             {{-- Server-side pagination --}}

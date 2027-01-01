@@ -140,27 +140,13 @@ final class DoubleCountingOverviewService
         usort($mappedRows, $sorter);
         usort($unmappedRows, $sorter);
 
-        $filtered = $showUnmapped
-            ? self::filterRows($unmappedRows, $search, '', '', '')
-            : self::filterRows($mappedRows, $search, $bucketFilter, $modeFilter, $sourceFilter);
-        $totalFiltered = count($filtered);
-        $totalPages = max(1, (int) ceil($totalFiltered / $perPage));
-        $page = min($page, $totalPages);
-        $offset = ($page - 1) * $perPage;
-        $pageRows = array_slice($filtered, $offset, $perPage);
-
-        $lastFinishedAt = isset($runMeta['last_finished_at']) && is_numeric($runMeta['last_finished_at'])
-            ? (int) $runMeta['last_finished_at']
-            : null;
-        $secondsSinceLastRun = $lastFinishedAt !== null ? max(0, $nowTs - $lastFinishedAt) : null;
-        $schedulerStale = $autoDetectEnabled
-            && ($lastFinishedAt === null || $secondsSinceLastRun >= self::STALE_RUN_SECONDS);
-
         $fleetSummary = null;
+        $snapByIp = [];
         if (class_exists(FleetSnapshot::class)) {
             try {
                 $snap = (new FleetSnapshot(new AkvoradoClient(), $this->resolver))->load();
                 if (is_array($snap)) {
+                    $snapByIp = is_array($snap['by_ip'] ?? null) ? $snap['by_ip'] : [];
                     $fleetSummary = [
                         'generated_at' => $snap['generated_at'] ?? null,
                         'checked_label' => $snap['checked_label'] ?? null,
@@ -175,9 +161,63 @@ final class DoubleCountingOverviewService
             }
         }
 
+        // Attach real FleetSnapshot sending status to each mapped row (0 extra Akvorado calls).
+        foreach ($mappedRows as &$mRow) {
+            $ipStr = (string) ($mRow['ip'] ?? '');
+            $canon = $ipStr !== '' ? ExporterResolver::canonicalIp($ipStr) : null;
+            $sEntry = ($canon !== null && is_array($snapByIp[$canon] ?? null)) ? $snapByIp[$canon] : null;
+            $mRow['snap_state'] = $sEntry !== null ? (string) ($sEntry['state'] ?? 'not_checked') : 'not_checked';
+            $mRow['snap_bps'] = ($sEntry !== null && isset($sEntry['total_bps']) && is_numeric($sEntry['total_bps'])) ? (float) $sEntry['total_bps'] : null;
+        }
+        unset($mRow);
+
+        // A5: devices sending flows come first, then alphabetical.
+        $sendSorter = static function (array $a, array $b): int {
+            $sa = ($a['snap_state'] ?? '') === 'sending' ? 0 : (($a['snap_state'] ?? '') === 'no_flows' ? 2 : 1);
+            $sb = ($b['snap_state'] ?? '') === 'sending' ? 0 : (($b['snap_state'] ?? '') === 'no_flows' ? 2 : 1);
+            if ($sa !== $sb) {
+                return $sa <=> $sb;
+            }
+
+            return strnatcasecmp($a['display_name'], $b['display_name']) ?: ($a['device_id'] <=> $b['device_id']);
+        };
+        usort($mappedRows, $sendSorter);
+
+        // Partition confirmed no-flow devices into a closed summary section at the end (when not filtering explicitly).
+        $noFlowRows = [];
+        $activeMappedRows = $mappedRows;
+        if (! $showUnmapped && $search === '' && $bucketFilter === '' && $modeFilter === '' && $sourceFilter === '' && $fleetSummary !== null) {
+            $activeMappedRows = [];
+            foreach ($mappedRows as $mr) {
+                if (($mr['snap_state'] ?? '') === 'no_flows' && $mr['bucket'] === 'no_data') {
+                    $noFlowRows[] = $mr;
+                } else {
+                    $activeMappedRows[] = $mr;
+                }
+            }
+        }
+
+        $filtered = $showUnmapped
+            ? self::filterRows($unmappedRows, $search, '', '', '')
+            : self::filterRows($activeMappedRows, $search, $bucketFilter, $modeFilter, $sourceFilter);
+        $totalFiltered = count($filtered);
+        $totalPages = max(1, (int) ceil($totalFiltered / $perPage));
+        $page = min($page, $totalPages);
+        $offset = ($page - 1) * $perPage;
+        $pageRows = array_slice($filtered, $offset, $perPage);
+
+        $lastFinishedAt = isset($runMeta['last_finished_at']) && is_numeric($runMeta['last_finished_at'])
+            ? (int) $runMeta['last_finished_at']
+            : null;
+        $secondsSinceLastRun = $lastFinishedAt !== null ? max(0, $nowTs - $lastFinishedAt) : null;
+        $schedulerStale = $autoDetectEnabled
+            && ($lastFinishedAt === null || $secondsSinceLastRun >= self::STALE_RUN_SECONDS);
+
         return [
             'autoDetectEnabled' => $autoDetectEnabled,
             'fleetSnapshot' => $fleetSummary,
+            'noFlowRows' => $noFlowRows,
+            'noFlowCount' => count($noFlowRows),
             'limitPerRun' => PluginSettings::autoDetectLimitPerRun(),
             'counts' => $counts,
             'unmappedCount' => count($unmappedRows),
@@ -270,7 +310,7 @@ final class DoubleCountingOverviewService
                     'fine' => 'No double counting observed.',
                     'waiting' => 'Queued for detailed double-counting check.',
                     'unclear' => 'No clear recommendation yet.',
-                    default => 'Not scanned yet or no flows observed.',
+                    default => 'Not checked yet.',
                 };
             }
             if ($storedAuto !== RecordMode::ALL && ! $autoDetectEnabled) {

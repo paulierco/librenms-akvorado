@@ -42,7 +42,11 @@
 
     <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
-            <span class="akv-spk-pill">Automatic Spike Investigation</span>
+            @if(!empty($spike['ok']) && empty($spike['isSpike']))
+                <span class="akv-spk-pill" style="background:rgba(100,116,139,.18);color:var(--akv-s-muted)">Traffic Report</span>
+            @else
+                <span class="akv-spk-pill">Automatic Spike Investigation</span>
+            @endif
             @if(!empty($spike['ok']))
                 <strong style="margin-left:8px">{{ $spike['deviceName'] }} — {{ $spike['ifName'] }}</strong>
                 @if(!empty($spike['ifAlias']))
@@ -108,7 +112,9 @@
                 <div class="akv-spk-kpi">
                     <div class="akv-spk-kpi-lbl">Exporter Attribution Health</div>
                     <div class="akv-spk-kpi-val" style="font-size:18px;margin-top:6px">
-                        @if(($spike['exporterHealth']['unknownIngressPct'] ?? null) !== null)
+                        @if(($spike['recordMode'] ?? 'all') === 'leaving')
+                            <span class="text-muted">Expected (leaving mode)</span>
+                        @elseif(($spike['exporterHealth']['unknownIngressPct'] ?? null) !== null)
                             {{ number_format((float) $spike['exporterHealth']['unknownIngressPct'], 1) }}% unknown in
                         @else
                             Healthy
@@ -150,6 +156,11 @@
                         </tbody>
                     </table></div>
                 @endif
+                @if(!empty($attr['otherIncrease']))
+                    <p class="text-muted" style="font-size:11px;margin:0 0 6px">
+                        Other unranked traffic: +{{ $fmt::bitrate((float) $attr['otherIncrease']['delta_bps']) }} ({{ number_format((float) $attr['otherIncrease']['contribution_pct'], 1) }}% of total increase).
+                    </p>
+                @endif
                 @if(!empty($attr['decreases']))
                     <p class="text-muted" style="font-size:11px;margin:0 0 12px">
                         <strong>Offsetting decreases:</strong> {{ count($attr['decreases']) }} conversation{{ count($attr['decreases']) === 1 ? '' : 's' }} decreased by a combined {{ $fmt::bitrate((float) ($attr['totalDecreaseBps'] ?? 0)) }} (net change: {{ ($attr['netChangeBps'] >= 0 ? '+' : '−').$fmt::bitrate(abs((float) $attr['netChangeBps'])) }}).
@@ -157,7 +168,7 @@
                 @endif
             @endif
 
-            <h4 style="font-size:14px;font-weight:600;margin:16px 0 6px">Largest contributing conversations</h4>
+            <h4 style="font-size:14px;font-weight:600;margin:16px 0 6px">Largest conversations</h4>
             <div class="akv-spk-contrib">
                 @forelse(array_slice($spike['contributors'] ?? [], 0, 6) as $c)
                     <div class="akv-spk-crow">
@@ -166,7 +177,7 @@
                                 <a href="{{ route('akvorado.investigator', ['target' => $c['source']]) }}">{{ $labelFor($c['source']) }}</a>
                                 →
                                 <a href="{{ route('akvorado.investigator', ['target' => $c['destination']]) }}">{{ $labelFor($c['destination']) }}</a>
-                                @if(!empty($c['is_new']))<span class="akv-spk-new">NEW</span>@endif
+                                @if(!empty($c['is_new']) && ($c['verified'] ?? true) !== false)<span class="akv-spk-new">NEW</span>@elseif(($c['verification_note'] ?? '') === 'Not verified')<small class="text-muted">Not verified</small>@endif
                             </span>
                             <span>
                                 <strong>{{ number_format((float) $c['share_pct'], 1) }}%</strong>
@@ -178,6 +189,11 @@
                 @empty
                     <p class="text-muted" style="font-size:12px">No conversation breakdown returned for this interface.</p>
                 @endforelse
+                @if(($spike['otherBps'] ?? 0) > 0)
+                    <div class="text-muted" style="font-size:11px;margin-top:6px">
+                        Other unranked traffic: {{ $fmt::bitrate((float) $spike['otherBps']) }} ({{ number_format((float) ($spike['otherSharePct'] ?? 0), 1) }}%)
+                    </div>
+                @endif
             </div>
 
             <div class="akv-spk-grid">
@@ -217,7 +233,12 @@
                             </tbody>
                         </table>
                     @else
-                        <p class="text-muted" style="font-size:12px">No new communication pairs compared to the previous period.</p>
+                        <p class="text-muted" style="font-size:12px">No verified new communication pairs compared to the previous period.</p>
+                    @endif
+                    @if(!empty($spike['unverifiedNewPairs']))
+                        <p class="text-muted" style="font-size:11px;margin-top:8px">
+                            <strong>Not verified:</strong> {{ count($spike['unverifiedNewPairs']) }} candidate pair(s) could not be checked against the previous period.
+                        </p>
                     @endif
                 </div>
             </div>
