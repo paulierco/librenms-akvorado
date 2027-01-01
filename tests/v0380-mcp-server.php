@@ -79,6 +79,9 @@ namespace App\Models {
             $this->rows = array_values($rows);
         }
 
+        /** The real builder clones its base query; this fake keeps its rows itself. */
+        public function __clone() {}
+
         public function join($table, $first, $operator = null, $second = null, $type = 'inner', $where = false): static
         {
             if ($table === 'devices') {

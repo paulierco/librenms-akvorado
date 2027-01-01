@@ -414,7 +414,7 @@ final class FleetSnapshot
                 continue;
             }
 
-            $failedWaves = array_filter($resMap, static fn (mixed $r): bool => is_array($r) && ! empty($r['ok'])) === [] ? $failedWaves + 1 : 0;
+            $failedWaves = array_filter($resMap, static fn (array $r): bool => ! empty($r['ok'])) === [] ? $failedWaves + 1 : 0;
             foreach ($batchMeta as $key => $item) {
                 $gIdx = $item['g'];
                 $kind = $item['kind'];
@@ -528,7 +528,7 @@ final class FleetSnapshot
                 }
                 continue;
             }
-            $failedWaves = array_filter($resMap, static fn (mixed $r): bool => is_array($r) && ! empty($r['ok'])) === [] ? $failedWaves + 1 : 0;
+            $failedWaves = array_filter($resMap, static fn (array $r): bool => ! empty($r['ok'])) === [] ? $failedWaves + 1 : 0;
             foreach ($batchMeta as $key => $item) {
                 $rIdx = $item['r'];
                 $kind = $item['kind'];
