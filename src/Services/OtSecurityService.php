@@ -425,8 +425,8 @@ final class OtSecurityService
         $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
         $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, []);
 
-        $otPortList = implode(', ', array_keys(self::OT_PORTS));
-        $otPortFilter = $scopeFilter.' AND DstPort IN ('.$otPortList.')';
+        $otPortOrs = array_map(static fn (int|string $p): string => 'DstPort = '.(int) $p, array_keys(self::OT_PORTS));
+        $otPortFilter = $scopeFilter.' AND ('.implode(' OR ', $otPortOrs).')';
 
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
         $endIso = $now->format('Y-m-d\TH:i:s\Z');

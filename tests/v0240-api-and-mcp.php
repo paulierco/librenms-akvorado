@@ -38,7 +38,7 @@ foreach ([
 }
 
 // 2. Controller enforces per-device view authorization and read-only GET handlers.
-okApi(str_contains($ctrl, "Gate::authorize('view', \$device)")
+okApi((str_contains($ctrl, "resolveAuthorizedDeviceStrict(") || str_contains($ctrl, "Gate::authorize('view', \$device)"))
     && str_contains($ctrl, "public const API_VERSION = 'v1'"),
     'AkvoradoApiV1Controller enforces Gate::authorize(view, device)');
 

@@ -620,6 +620,99 @@ final class FirewallMigrationService
         // Only pass successful slices so failed slices are never treated as "no traffic" in X/Y windows.
         $matrix = self::buildReadinessMatrix($slices, $sourceSpecs, $baselineDays, $groupBySubnet, $postFlows);
 
+        // B8: verify candidate "dropped_after" / "new_after" rows against the opposite window
+        // using targeted queries (points >= 5); unverifiable rows are labeled "Not verified".
+        if ($compareAfterMigration && $postMigrationAvailable === true) {
+            $baseStartIso = gmdate('Y-m-d\TH:i:s\Z', $baselineEndTs - ($numSlices * $sliceSeconds));
+            $baseEndIso = gmdate('Y-m-d\TH:i:s\Z', $baselineEndTs);
+            $postStartIso = gmdate('Y-m-d\TH:i:s\Z', $endTs - 86400);
+            $postEndIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
+
+            $verifyReqs = [];
+            $verifyMeta = [];
+            foreach ($matrix['rows'] as $idx => $row) {
+                if (count($verifyReqs) >= 16) {
+                    break;
+                }
+                $mStatus = (string) ($row['migrationStatus'] ?? '');
+                if (! in_array($mStatus, ['dropped_after', 'new_after'], true)) {
+                    continue;
+                }
+                $dstIp = (string) ($row['sampleDstIp'] ?? '');
+                $pNum = (string) ($row['port'] ?? '');
+                $pr = strtoupper((string) ($row['protocol'] ?? ''));
+                if (filter_var($dstIp, FILTER_VALIDATE_IP) === false || ! ctype_digit($pNum)) {
+                    continue;
+                }
+                $prClause = match ($pr) {
+                    'TCP' => ' AND Proto = 6',
+                    'UDP' => ' AND Proto = 17',
+                    default => '',
+                };
+                $rk = 'fw::'.$idx;
+                $verifyMeta[$rk] = ['idx' => $idx, 'status' => $mStatus];
+                $verifyReqs[$rk] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $mStatus === 'dropped_after' ? $postStartIso : $baseStartIso,
+                        'end' => $mStatus === 'dropped_after' ? $postEndIso : $baseEndIso,
+                        'filter' => '('.$filter.') AND DstAddr = '.$dstIp.$prClause.' AND DstPort = '.(int) $pNum,
+                        'dimensions' => [],
+                        'limit' => 1,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 5,
+                    ],
+                ];
+            }
+            if ($verifyReqs !== []) {
+                try {
+                    $vRes = $this->client->postPool($verifyReqs);
+                    foreach ($verifyMeta as $rk => $meta) {
+                        $idx = $meta['idx'];
+                        $r = $vRes[$rk] ?? null;
+                        if (! is_array($r) || empty($r['ok']) || ! is_array($r['data'] ?? null)) {
+                            $matrix['rows'][$idx]['verified'] = false;
+                            $matrix['rows'][$idx]['verification_note'] = 'Not verified';
+                            continue;
+                        }
+                        $seen = false;
+                        foreach (AnomalyDetectionService::extractLinePoints($r['data']) as $pt) {
+                            if ($pt['value'] > 0.0) {
+                                $seen = true;
+                                break;
+                            }
+                        }
+                        $matrix['rows'][$idx]['verified'] = true;
+                        if ($seen) {
+                            $matrix['rows'][$idx]['migrationStatus'] = 'retained';
+                        }
+                    }
+                } catch (\Throwable) {
+                    foreach ($verifyMeta as $meta) {
+                        $matrix['rows'][$meta['idx']]['verified'] = false;
+                        $matrix['rows'][$meta['idx']]['verification_note'] = 'Not verified';
+                    }
+                }
+            }
+            $droppedCnt = 0;
+            $newCnt = 0;
+            foreach ($matrix['rows'] as $idx => $row) {
+                $ms = (string) ($row['migrationStatus'] ?? '');
+                if (in_array($ms, ['dropped_after', 'new_after'], true) && ! isset($row['verified'])) {
+                    $matrix['rows'][$idx]['verified'] = false;
+                    $matrix['rows'][$idx]['verification_note'] = 'Not verified';
+                }
+                if ($ms === 'dropped_after') {
+                    $droppedCnt++;
+                } elseif ($ms === 'new_after') {
+                    $newCnt++;
+                }
+            }
+            $matrix['droppedAfterCount'] = $droppedCnt;
+            $matrix['newAfterCount'] = $newCnt;
+        }
+
         $ips = array_values(array_unique(array_column($matrix['rows'], 'sampleDstIp')));
         $ipDevices = $this->enricher->resolve($ips, $viewer, $locationId);
 

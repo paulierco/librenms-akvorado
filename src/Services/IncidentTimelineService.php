@@ -21,8 +21,86 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(OptionalDbLookup::class, false) && is_file(__DIR__.'/OptionalDbLookup.php')) {
+    require_once __DIR__.'/OptionalDbLookup.php';
+}
+
 final class IncidentTimelineService
 {
+    /**
+     * Resolve the local timezone LibreNMS / MariaDB use for `alert_log.time_logged` and `eventlog.datetime`.
+     * Handles UTC, Europe/Bucharest, America/New_York, and DST transitions.
+     */
+    public static function databaseTimezone(?string $overrideTz = null): \DateTimeZone
+    {
+        if (is_string($overrideTz) && trim($overrideTz) !== '') {
+            try {
+                return new \DateTimeZone(trim($overrideTz));
+            } catch (\Throwable) {
+                // Fall through to app/php defaults.
+            }
+        }
+        try {
+            $appTz = function_exists('config') ? config('app.timezone') : null;
+            if (is_string($appTz) && trim($appTz) !== '') {
+                return new \DateTimeZone(trim($appTz));
+            }
+        } catch (\Throwable) {
+            // Fall through to PHP default timezone.
+        }
+        $phpTz = date_default_timezone_get();
+
+        return new \DateTimeZone($phpTz !== '' ? $phpTz : 'UTC');
+    }
+
+    /** Parse a DB datetime string interpreted in $dbTz (DST-safe via DateTimeImmutable / Carbon). */
+    public static function parseDatabaseTimestamp(string $raw, \DateTimeZone $dbTz): ?int
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+        try {
+            if (preg_match('/(Z|[+-]\d{2}:?\d{2})$/', $trimmed) === 1) {
+                return (new \DateTimeImmutable($trimmed))->getTimestamp();
+            }
+
+            return (new \DateTimeImmutable($trimmed, $dbTz))->getTimestamp();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Merge separate incoming and outgoing flow curves by taking max(in, out) per timestamp
+     * so utilization never sums both directions against one-direction interface speed (B1).
+     *
+     * @param list<array{ts:int,value:float}> $inPoints
+     * @param list<array{ts:int,value:float}> $outPoints
+     * @return list<array{ts:int,value:float}>
+     */
+    public static function maxDirectionalPoints(array $inPoints, array $outPoints): array
+    {
+        $byTs = [];
+        foreach ($inPoints as $pt) {
+            $ts = (int) ($pt['ts'] ?? 0);
+            $val = max(0.0, (float) ($pt['value'] ?? 0.0));
+            $byTs[$ts] = max($byTs[$ts] ?? 0.0, $val);
+        }
+        foreach ($outPoints as $pt) {
+            $ts = (int) ($pt['ts'] ?? 0);
+            $val = max(0.0, (float) ($pt['value'] ?? 0.0));
+            $byTs[$ts] = max($byTs[$ts] ?? 0.0, $val);
+        }
+        ksort($byTs);
+        $out = [];
+        foreach ($byTs as $ts => $val) {
+            $out[] = ['ts' => $ts, 'value' => $val];
+        }
+
+        return $out;
+    }
+
     public function __construct(
         private readonly AkvoradoClient $client,
         private readonly ExporterResolver $resolver,
@@ -148,22 +226,28 @@ final class IncidentTimelineService
             $endTs = time();
             $startTs = $endTs - ($minutes * 60);
         }
-        $startSql = gmdate('Y-m-d H:i:s', $startTs);
-        $endSql = gmdate('Y-m-d H:i:s', $endTs);
+        $dbTz = self::databaseTimezone();
+        $startSql = (new \DateTimeImmutable('@'.$startTs))->setTimezone($dbTz)->format('Y-m-d H:i:s');
+        $endSql = (new \DateTimeImmutable('@'.$endTs))->setTimezone($dbTz)->format('Y-m-d H:i:s');
         $external = [];
+        $warnings = [];
 
-        // 1. LibreNMS Alerts (`alert_log`)
-        try {
-            $alerts = DB::table('alert_log')
+        // 1. LibreNMS Alerts (`alert_log`) queried in LibreNMS/DB local timezone (B3).
+        $alertsRes = OptionalDbLookup::run('timeline.alert_log', static function () use ($device, $startSql, $endSql): array {
+            return DB::table('alert_log')
                 ->leftJoin('alert_rules', 'alert_log.rule_id', '=', 'alert_rules.id')
                 ->where('alert_log.device_id', (int) $device->device_id)
                 ->whereBetween('alert_log.time_logged', [$startSql, $endSql])
                 ->orderBy('alert_log.time_logged')
                 ->limit(25)
-                ->get(['alert_log.time_logged', 'alert_log.state', 'alert_rules.name']);
-            foreach ($alerts as $al) {
-                $ts = strtotime((string) ($al->time_logged ?? '').' UTC');
-                if ($ts === false) {
+                ->get(['alert_log.time_logged', 'alert_log.state', 'alert_rules.name'])
+                ->all();
+        });
+        $alertsAvailable = $alertsRes['ok'];
+        if ($alertsAvailable) {
+            foreach (($alertsRes['data'] ?? []) as $al) {
+                $ts = self::parseDatabaseTimestamp((string) ($al->time_logged ?? ''), $dbTz);
+                if ($ts === null) {
                     continue;
                 }
                 $state = (int) ($al->state ?? 0);
@@ -176,12 +260,12 @@ final class IncidentTimelineService
                     'detail' => $state === 1 ? 'Active alert state logged' : 'Alert returned to OK',
                 ];
             }
-        } catch (\Throwable) {
-            // Optional table / schema-dependent.
+        } else {
+            $warnings[] = 'Alert log: '.(string) $alertsRes['error'];
         }
 
-        // 2. LibreNMS Eventlog (interface state, discards, Oxidized config changes)
-        try {
+        // 2. LibreNMS Eventlog (interface state, discards, Oxidized config changes) in DB local timezone (B3).
+        $eventsRes = OptionalDbLookup::run('timeline.eventlog', static function () use ($device, $port, $startSql, $endSql): array {
             $evQuery = DB::table('eventlog')
                 ->where('device_id', (int) $device->device_id)
                 ->whereBetween('datetime', [$startSql, $endSql])
@@ -195,9 +279,14 @@ final class IncidentTimelineService
                         ->orWhere('type', 'like', '%oxidized%');
                 });
             }
-            foreach ($evQuery->get(['datetime', 'type', 'message']) as $ev) {
-                $ts = strtotime((string) ($ev->datetime ?? '').' UTC');
-                if ($ts === false) {
+
+            return $evQuery->get(['datetime', 'type', 'message'])->all();
+        });
+        $eventsAvailable = $eventsRes['ok'];
+        if ($eventsAvailable) {
+            foreach (($eventsRes['data'] ?? []) as $ev) {
+                $ts = self::parseDatabaseTimestamp((string) ($ev->datetime ?? ''), $dbTz);
+                if ($ts === null) {
                     continue;
                 }
                 $type = strtolower((string) ($ev->type ?? 'system'));
@@ -210,32 +299,69 @@ final class IncidentTimelineService
                     'detail' => 'Type: '.$type,
                 ];
             }
-        } catch (\Throwable) {
-            // Optional table.
+        } else {
+            $warnings[] = 'Event log: '.(string) $eventsRes['error'];
         }
 
-        // 3. Akvorado flow curve milestones
+        // 3. Akvorado flow curve milestones — query incoming and outgoing separately so utilization
+        //    never sums both directions against one-direction interface speed (B1).
         $flowPoints = [];
+        $onlyIncomingUsed = false;
         $recordMode = RecordMode::forDevice($device);
         $resolved = $this->resolver->resolve($device);
         if ($resolved !== null && ! empty($resolved['ip'])) {
             $ifName = ($port !== null && is_string($port->ifName) && trim($port->ifName) !== '') ? trim($port->ifName) : null;
             $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
             $inScope = $portScope['inInterfaces'];
-            $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
-            $dir = ($ifName !== null && ! $portScope['outAvailable']) ? 'in' : 'both';
+            $outScope = $portScope['outInterfaces'];
+            $exporterIp = (string) $resolved['ip'];
+            $startIso = gmdate('Y-m-d\TH:i:s\Z', $startTs);
+            $endIso = gmdate('Y-m-d\TH:i:s\Z', $endTs);
+
+            $requests = [
+                'in' => [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $startIso,
+                        'end' => $endIso,
+                        'filter' => FlowQuery::filter($exporterIp, $inScope, 'in', [], $recordMode),
+                        'dimensions' => [],
+                        'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                    ],
+                ],
+            ];
+            if ($ifName === null || $portScope['outAvailable']) {
+                $requests['out'] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $startIso,
+                        'end' => $endIso,
+                        'filter' => FlowQuery::filter($exporterIp, $outScope, 'out', [], $recordMode),
+                        'dimensions' => [],
+                        'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
+                    ],
+                ];
+            } else {
+                $onlyIncomingUsed = true;
+            }
             try {
-                $res = $this->client->post('graph/line', [
-                    'start' => gmdate('Y-m-d\TH:i:s\Z', $startTs),
-                    'end' => gmdate('Y-m-d\TH:i:s\Z', $endTs),
-                    'filter' => FlowQuery::filter((string) $resolved['ip'], $inScope, $dir, [], $recordMode, $outArg),
-                    'dimensions' => [],
-                    'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
-                ]);
-                $flowPoints = AnomalyDetectionService::extractLinePoints($res, $endTs, $startTs);
+                $res = $this->client->postPool($requests);
+                $inPts = (! empty($res['in']['ok']) && is_array($res['in']['data'] ?? null))
+                    ? AnomalyDetectionService::extractLinePoints($res['in']['data'], $endTs, $startTs)
+                    : [];
+                $outPts = (! empty($res['out']['ok']) && is_array($res['out']['data'] ?? null))
+                    ? AnomalyDetectionService::extractLinePoints($res['out']['data'], $endTs, $startTs)
+                    : [];
+                if (! isset($res['out']) || empty($res['out']['ok'])) {
+                    $onlyIncomingUsed = true;
+                }
+                $flowPoints = self::maxDirectionalPoints($inPts, $outPts);
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: timeline flow query failed', ['exception_type' => get_class($e)]);
             }
+        }
+        if ($onlyIncomingUsed && $resolved !== null && ! empty($resolved['ip'])) {
+            $warnings[] = 'Only incoming traffic was used for utilization (outgoing direction unavailable).';
         }
 
         $capacityBps = ($port !== null) ? SnmpHistory::speedBps($port) : null;
@@ -246,6 +372,10 @@ final class IncidentTimelineService
             'ifName' => $port !== null ? trim((string) ($port->ifName ?: ($port->ifDescr ?? ''))) : null,
             'windowStart' => gmdate('Y-m-d H:i', $startTs).' UTC',
             'windowEnd' => gmdate('Y-m-d H:i', $endTs).' UTC',
+            'timezone' => $dbTz->getName(),
+            'alertsAvailable' => $alertsAvailable,
+            'eventsAvailable' => $eventsAvailable,
+            'warnings' => $warnings,
             'events' => $timeline,
             'recordMode' => $recordMode,
             'recordCountingLabel' => RecordMode::countingLabelForDevice($device, $recordMode),

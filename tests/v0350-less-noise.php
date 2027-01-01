@@ -1189,11 +1189,13 @@ namespace {
                 $t = [];
                 $pts = [];
                 $start = strtotime((string) ($p['start'] ?? '2026-12-29T00:00:00Z'));
+                $filterStr = (string) ($p['filter'] ?? '');
+                $isTargetedNewPort = $dims === [] && str_contains($filterStr, 'DstPort = ');
                 for ($i = 0; $i < 24; $i++) {
                     $t[] = gmdate('Y-m-d\TH:i:s\Z', $start + $i * 3600);
-                    $pts[] = 10_000_000.0;
+                    $pts[] = $isTargetedNewPort ? 0.0 : 10_000_000.0;
                 }
-                return new Response(200, ['t' => $t, 'rows' => [['total']], 'points' => [$pts], 'average' => [10_000_000.0], 'axis' => [1]]);
+                return new Response(200, ['t' => $t, 'rows' => [['total']], 'points' => [$pts], 'average' => [$isTargetedNewPort ? 0.0 : 10_000_000.0], 'axis' => [1]]);
             }
             if (str_ends_with($url, '/graph/sankey') && $dims === ['Proto', 'DstPort']) {
                 $isBase = str_contains((string) ($p['end'] ?? ''), '2026-12-29') || (strtotime((string) ($p['end'] ?? '')) - strtotime((string) ($p['start'] ?? ''))) > 100000;

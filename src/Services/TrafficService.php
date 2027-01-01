@@ -11,6 +11,10 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(PortHealth::class, false) && is_file(__DIR__.'/PortHealth.php')) {
+    require_once __DIR__.'/PortHealth.php';
+}
+
 final class TrafficService
 {
     private const IP_IF_ROWS_PER_IP = 4;

@@ -1863,7 +1863,23 @@ def run_c3_all_pages_phase(args: argparse.Namespace) -> dict[str, Any]:
     for sec in sections:
         for tname, tq in targets:
             path = f"/device/{s2_id}/akvorado?section={sec}{tq}&start={fixed_start}&end={fixed_end}"
-            check_web(f"tab:{sec}:{tname}", path)
+            expected = (404,) if (sec == "historical-overlay" and tname == "switch") else (200,)
+            check_web(f"tab:{sec}:{tname}", path, expected)
+
+    # A8: Verify QoS and OT Security content (not just HTTP 200) on both Akvorado 2.0.0 and 2026.12.0
+    st_qos, body_qos, _ = admin_sess.get(f"/device/{s2_id}/akvorado?section=qos&port={s2_normal_port}&start={fixed_start}&end={fixed_end}")
+    vis_qos = visible_html_text(body_qos)
+    if st_qos != 200 or "Could not reach Akvorado" in vis_qos or "QoS" not in vis_qos:
+        failures.append(f"FAIL A8 qos content check: HTTP {st_qos}, snippet={vis_qos[:240]}")
+    else:
+        passed += 1
+
+    st_ot, body_ot, _ = admin_sess.get("/plugin/akvorado/ot-security")
+    vis_ot = visible_html_text(body_ot)
+    if st_ot != 200 or "All Akvorado queries failed" in vis_ot or "OT" not in vis_ot:
+        failures.append(f"FAIL A8 ot-security content check: HTTP {st_ot}, snippet={vis_ot[:240]}")
+    else:
+        passed += 1
 
     # 2. Every plugin web page + CSV export
     plugin_pages = [
@@ -1879,6 +1895,7 @@ def run_c3_all_pages_phase(args: argparse.Namespace) -> dict[str, Any]:
         ("page:firewall-readiness", "/plugin/akvorado/firewall-readiness"),
         ("page:firewall-readiness-csv", "/plugin/akvorado/firewall-readiness/csv"),
         ("page:double-counting", "/plugin/akvorado/double-counting"),
+        ("page:plugin-check", "/plugin/akvorado/plugin-check"),
         ("page:device-csv-conversations", f"/device/{s2_id}/akvorado/csv/conversations?start={fixed_start}&end={fixed_end}"),
     ]
     for label, path in plugin_pages:
@@ -1916,16 +1933,24 @@ def run_c3_all_pages_phase(args: argparse.Namespace) -> dict[str, Any]:
         else:
             passed += 1
 
+    # Clear throttle counters before MCP checks so earlier main-phase calls do not cause 429
+    docker_exec(args.compose_file, args.project, "librenms", ["php", "/src/e2e/seed_librenms.php", "flush-cache"])
+
+    from datetime import datetime, timezone
+
+    start_iso = datetime.fromtimestamp(fixed_start, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_iso = datetime.fromtimestamp(fixed_end, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     # 4. Every MCP tool
     mcp_calls = [
         ("mcp:find_devices_and_ports", "find_devices_and_ports", {"limit": 25}),
-        ("mcp:get_traffic", "get_traffic", {"device_id": s2_id, "start": fixed_start, "end": fixed_end}),
-        ("mcp:get_top_talkers", "get_top_talkers", {"device_id": s2_id, "start": fixed_start, "end": fixed_end}),
-        ("mcp:get_conversations", "get_conversations", {"device_id": s2_id, "start": fixed_start, "end": fixed_end}),
+        ("mcp:get_traffic", "get_traffic", {"device_id": s2_id, "start": start_iso, "end": end_iso}),
+        ("mcp:get_top_talkers", "get_top_talkers", {"period": 60, "limit": 10}),
+        ("mcp:get_conversations", "get_conversations", {"device_id": s2_id, "start": start_iso, "end": end_iso}),
         ("mcp:get_exporter_health", "get_exporter_health", {}),
         ("mcp:get_traffic_anomalies", "get_traffic_anomalies", {"device_id": s2_id, "port_id": s2_normal_port}),
         ("mcp:investigate_ip", "investigate_ip", {"target": "198.51.100.11", "period": 60}),
-        ("mcp:analyze_traffic_spike", "analyze_traffic_spike", {"device_id": s2_id, "port_id": s2_normal_port, "start": fixed_start, "end": fixed_end}),
+        ("mcp:analyze_traffic_spike", "analyze_traffic_spike", {"device_id": s2_id, "port_id": s2_normal_port, "start": start_iso, "end": end_iso}),
     ]
     for label, tname, targs in mcp_calls:
         off = read_librenms_log_size(args.compose_file, args.project, log_path)
@@ -1942,6 +1967,47 @@ def run_c3_all_pages_phase(args: argparse.Namespace) -> dict[str, Any]:
             failures.append(msg)
         else:
             passed += 1
+
+    # C2: verify Plugin check shows 0 unavailable lookups for admin, and 403 for restricted user
+    st_pc, body_pc, _ = admin_sess.get("/plugin/akvorado/plugin-check")
+    vis_pc = visible_html_text(body_pc)
+    if st_pc != 200 or "0 not available" not in vis_pc.lower() or "not available" in vis_pc.lower().replace("0 not available", ""):
+        failures.append(f"FAIL C2 plugin-check admin content: HTTP {st_pc}, snippet={vis_pc[:260]}")
+    else:
+        passed += 1
+    restr_sess = LibreNmsHttpSession(args.librenms_url)
+    restr_sess.login("e2e-s1only", args.restricted_password)
+    st_pc_r, _, _ = restr_sess.get("/plugin/akvorado/plugin-check")
+    if st_pc_r != 403:
+        failures.append(f"FAIL C2 plugin-check restricted user expected 403, got HTTP {st_pc_r}")
+    else:
+        passed += 1
+
+    # B5 & B6: strict REST port/device handling + uniform 404 for missing vs forbidden device
+    restricted_token = seed["users"]["restricted"]["token"]
+    st_miss_port, _, _ = http_json(f"{args.librenms_url}/api/v1/akvorado/traffic?device_id={s2_id}&ifName=1/1/99", headers={"Authorization": f"Bearer {admin_token}"})
+    st_bad_pid, _, _ = http_json(f"{args.librenms_url}/api/v1/akvorado/traffic?device_id={s2_id}&port_id=abc", headers={"Authorization": f"Bearer {admin_token}"})
+    st_forb_dev, _, raw_forb = http_json(f"{args.librenms_url}/api/v1/akvorado/traffic?device_id={s2_id}", headers={"Authorization": f"Bearer {restricted_token}"})
+    st_no_dev, _, raw_no = http_json(f"{args.librenms_url}/api/v1/akvorado/traffic?device_id=999999", headers={"Authorization": f"Bearer {restricted_token}"})
+    if st_miss_port != 404:
+        failures.append(f"FAIL B5 missing ifName expected 404, got {st_miss_port}")
+    else:
+        passed += 1
+    if st_bad_pid != 422:
+        failures.append(f"FAIL B5 invalid port_id=abc expected 422, got {st_bad_pid}")
+    else:
+        passed += 1
+    if st_forb_dev != 404 or st_no_dev != 404 or raw_forb != raw_no:
+        failures.append(f"FAIL B6 uniform 404: forb={st_forb_dev} ({raw_forb[:80]}) vs missing={st_no_dev} ({raw_no[:80]})")
+    else:
+        passed += 1
+
+    # B7: MCP rejects limit_type=p95 with error
+    st_p95, body_p95, _ = mcp_call(args.librenms_url, admin_token, "tools/call", {"name": "get_top_talkers", "arguments": {"limit_type": "p95"}})
+    if st_p95 != 200 or not (isinstance(body_p95, dict) and body_p95.get("result", {}).get("isError")):
+        failures.append(f"FAIL B7 MCP limit_type=p95 should return isError, got HTTP {st_p95} body={json.dumps(body_p95)[:160]}")
+    else:
+        passed += 1
 
     print(f"=== C3 ALL-PAGES SUMMARY: {passed} passed, {len(failures)} failed ===", flush=True)
     for f in failures:

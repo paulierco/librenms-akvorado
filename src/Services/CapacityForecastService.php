@@ -247,8 +247,9 @@ final class CapacityForecastService
             }
         }
 
-        // 2. Fallback to Akvorado historical line query when RRD samples are unavailable.
+        // 2. Fallback to Akvorado historical line query when RRD samples are unavailable (B1: separate directions, take max).
         $recordMode = RecordMode::forDevice($device);
+        $onlyIncomingUsed = false;
         if (count($samples) < 4) {
             $resolved = $this->resolver->resolve($device);
             if ($resolved !== null && ! empty($resolved['ip']) && is_string($port->ifName) && trim($port->ifName) !== '') {
@@ -257,19 +258,49 @@ final class CapacityForecastService
                 $dataSource = 'akvorado';
                 $portScope = RecordMode::resolvePortScope($device, $port, $recordMode, false);
                 $inScope = $portScope['inInterfaces'];
-                $outArg = ($portScope['outInterfaces'] !== $inScope) ? $portScope['outInterfaces'] : null;
-                $dir = ! $portScope['outAvailable'] ? 'in' : 'both';
+                $outScope = $portScope['outInterfaces'];
+                $akvStart = $now - ($akvDays * 86400);
+                $points = min(240, max(24, $akvDays * 6));
+                $pool = [
+                    'in' => [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => gmdate('Y-m-d\TH:i:s\Z', $akvStart),
+                            'end' => gmdate('Y-m-d\TH:i:s\Z', $now),
+                            'filter' => FlowQuery::filter((string) $resolved['ip'], $inScope, 'in', [], $recordMode),
+                            'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps',
+                            'points' => $points,
+                        ],
+                    ],
+                ];
+                if ($portScope['outAvailable']) {
+                    $pool['out'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => gmdate('Y-m-d\TH:i:s\Z', $akvStart),
+                            'end' => gmdate('Y-m-d\TH:i:s\Z', $now),
+                            'filter' => FlowQuery::filter((string) $resolved['ip'], $outScope, 'out', [], $recordMode),
+                            'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps',
+                            'points' => $points,
+                        ],
+                    ];
+                } else {
+                    $onlyIncomingUsed = true;
+                }
                 try {
-                    $akvStart = $now - ($akvDays * 86400);
-                    $res = $this->client->post('graph/line', [
-                        'start' => gmdate('Y-m-d\TH:i:s\Z', $akvStart),
-                        'end' => gmdate('Y-m-d\TH:i:s\Z', $now),
-                        'filter' => FlowQuery::filter((string) $resolved['ip'], $inScope, $dir, [], $recordMode, $outArg),
-                        'dimensions' => [],
-                        'limit' => 1, 'limitType' => 'avg', 'units' => 'l3bps',
-                        'points' => min(240, max(24, $akvDays * 6)),
-                    ]);
-                    foreach (AnomalyDetectionService::extractLinePoints($res, $now, $akvStart) as $pt) {
+                    $res = $this->client->postPool($pool);
+                    $inPts = (! empty($res['in']['ok']) && is_array($res['in']['data'] ?? null))
+                        ? AnomalyDetectionService::extractLinePoints($res['in']['data'], $now, $akvStart)
+                        : [];
+                    $outPts = (! empty($res['out']['ok']) && is_array($res['out']['data'] ?? null))
+                        ? AnomalyDetectionService::extractLinePoints($res['out']['data'], $now, $akvStart)
+                        : [];
+                    if (! isset($res['out']) || empty($res['out']['ok'])) {
+                        $onlyIncomingUsed = true;
+                    }
+                    foreach (IncidentTimelineService::maxDirectionalPoints($inPts, $outPts) as $pt) {
                         $samples[] = ['ts' => $pt['ts'], 'bps' => $pt['value']];
                     }
                 } catch (\Throwable) {
@@ -287,6 +318,8 @@ final class CapacityForecastService
             'ifAlias' => trim((string) ($port->ifAlias ?? '')),
             'requestedDays' => $days,
             'dataSource' => $dataSource,
+            'onlyIncomingUsed' => $onlyIncomingUsed,
+            'utilizationNote' => ($dataSource === 'akvorado' && $onlyIncomingUsed) ? 'Only incoming traffic was used (outgoing direction unavailable).' : null,
             'recordMode' => $recordMode,
             'recordCountingLabel' => $dataSource === 'akvorado' ? RecordMode::countingLabelForDevice($device, $recordMode) : null,
             'recordCountingTooltip' => $dataSource === 'akvorado' ? RecordMode::countingTooltip($recordMode) : null,

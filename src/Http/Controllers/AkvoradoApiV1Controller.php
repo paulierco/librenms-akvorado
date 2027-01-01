@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
 use LibreNMS\Plugins\AkvoradoFlow\AkvoradoFlowServiceProvider;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoAnalyticsApiService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoLookupException;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AkvoradoClient;
 use LibreNMS\Plugins\AkvoradoFlow\Services\AnomalyDetectionService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\CapacityForecastService;
@@ -50,8 +51,8 @@ final class AkvoradoApiV1Controller
     {
         $this->guardEnabled();
         $scope = $this->parseScope($request);
-        $silentMinutes = max(1, min(60, (int) $request->query('silent_minutes', 15)));
-        $unknownPct = max(1.0, min(100.0, (float) $request->query('unknown_pct', 20.0)));
+        $silentMinutes = max(1, min(60, (int) $request->query('silent_minutes', '15')));
+        $unknownPct = max(1.0, min(100.0, (float) $request->query('unknown_pct', '20.0')));
 
         $data = (new AkvoradoAnalyticsApiService(exporterHealthService: $service))->exporterHealth(
             $request->user(),
@@ -405,37 +406,48 @@ final class AkvoradoApiV1Controller
 
     private function resolveAuthorizedDevice(Request $request): Device
     {
-        $id = DeviceScope::parseId($request->query('device_id'));
-        $hostname = is_string($request->query('hostname')) ? trim($request->query('hostname')) : '';
-        $device = null;
-
-        if ($id !== null) {
-            $device = Device::query()->find($id);
-        } elseif ($hostname !== '' && strlen($hostname) <= 255) {
-            $device = Device::query()->where('hostname', $hostname)->orWhere('sysName', $hostname)->first();
-        } else {
-            abort(422, 'Specify device_id or hostname.');
+        $rawId = $request->query('device_id');
+        $id = null;
+        if ($rawId !== null && $rawId !== '') {
+            $id = DeviceScope::parseId($rawId);
+            abort_if($id === null, 422, 'Invalid device_id.');
         }
+        $hostname = is_string($request->query('hostname')) ? trim($request->query('hostname')) : null;
+        $viewer = $request->user();
+        abort_unless($viewer instanceof \App\Models\User, 401, 'Authentication required.');
 
-        abort_if($device === null, 404, 'Device not found.');
-        Gate::authorize('view', $device);
-
-        return $device;
+        try {
+            return (new AkvoradoAnalyticsApiService())->resolveAuthorizedDeviceStrict($viewer, $id, $hostname);
+        } catch (AkvoradoLookupException $e) {
+            $payload = ['message' => $e->getMessage()];
+            if (is_array($e->matches) && $e->matches !== []) {
+                $payload['matches'] = $e->matches;
+            }
+            throw new \Illuminate\Http\Exceptions\HttpResponseException(response()->json($payload, $e->httpStatus));
+        }
     }
 
     private function resolveOptionalPort(Device $device, Request $request): ?\App\Models\Port
     {
-        $portId = DeviceScope::parseId($request->query('port_id'));
-        if ($portId !== null) {
-            return InvestigationView::authorizedPort($device, (string) $portId);
+        $rawPortId = $request->query('port_id');
+        $portId = null;
+        if ($rawPortId !== null && $rawPortId !== '') {
+            $portId = DeviceScope::parseId($rawPortId);
+            abort_if($portId === null, 422, 'Invalid port_id.');
         }
-        $ifName = is_string($request->query('ifName')) ? trim($request->query('ifName')) : '';
-        if ($ifName !== '' && strlen($ifName) <= 128) {
-            $port = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifName', $ifName)->first();
-            return $port;
-        }
+        $ifName = is_string($request->query('ifName')) ? trim($request->query('ifName')) : null;
+        $viewer = $request->user();
+        abort_unless($viewer instanceof \App\Models\User, 401, 'Authentication required.');
 
-        return null;
+        try {
+            return (new AkvoradoAnalyticsApiService())->resolveAuthorizedPortStrict($viewer, $device, $portId, $ifName, false);
+        } catch (AkvoradoLookupException $e) {
+            $payload = ['message' => $e->getMessage()];
+            if (is_array($e->matches) && $e->matches !== []) {
+                $payload['matches'] = $e->matches;
+            }
+            throw new \Illuminate\Http\Exceptions\HttpResponseException(response()->json($payload, $e->httpStatus));
+        }
     }
 
     private function resolveRequiredPort(Device $device, Request $request): \App\Models\Port

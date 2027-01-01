@@ -1209,6 +1209,21 @@ try {
                 'severity' => 3,
             ]);
 
+            // Enable opt-in pages during C3 so OT Security, Firewall Readiness, and Metadata feed are really tested
+            $plugin = Plugin::query()
+                ->where('plugin_name', AkvoradoFlowServiceProvider::NAME)
+                ->where('version', 2)
+                ->first();
+            if ($plugin !== null) {
+                $ps = is_array($plugin->settings) ? $plugin->settings : [];
+                $ps['ot_security_enabled'] = true;
+                $ps['firewall_readiness_enabled'] = true;
+                $ps['metadata_bridge_enabled'] = true;
+                $plugin->settings = $ps;
+                $plugin->save();
+                Cache::flush();
+            }
+
             echo json_encode([
                 'ok' => true,
                 'fdb_vlan_column' => $fdbVlanCol,

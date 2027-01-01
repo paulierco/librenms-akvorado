@@ -29,7 +29,7 @@ final class GetTopTalkersTool extends AbstractAkvoradoTool
     private const METRICS = ['l3bps', 'l2bps', 'pps', 'fps'];
 
     /** @var list<string> */
-    private const LIMIT_TYPES = ['avg', 'max', 'p95'];
+    private const LIMIT_TYPES = ['avg', 'max', 'last'];
 
     /** @var list<string> */
     private const DIMENSIONS = [
@@ -49,7 +49,7 @@ final class GetTopTalkersTool extends AbstractAkvoradoTool
                 ->default('SrcAddr')
                 ->description('Ranking dimension (default SrcAddr).'),
             'metric' => $schema->string()->enum(self::METRICS)->default('l3bps')->description('Traffic unit: l3bps (default), l2bps, pps, or fps.'),
-            'limit_type' => $schema->string()->enum(self::LIMIT_TYPES)->default('avg')->description('Ranking aggregation: avg (default), max, or p95.'),
+            'limit_type' => $schema->string()->enum(self::LIMIT_TYPES)->default('avg')->description('Ranking aggregation: avg (default), max, or last.'),
             'location_id' => $schema->integer()->min(1)->description('Optional LibreNMS location_id filter.'),
             'group_id' => $schema->integer()->min(1)->description('Optional LibreNMS device group_id filter.'),
             'os' => $schema->string()->max(64)->description('Optional LibreNMS OS slug filter.'),

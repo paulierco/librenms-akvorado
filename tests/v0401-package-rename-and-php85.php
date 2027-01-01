@@ -129,20 +129,23 @@ namespace {
     }
     $check(! array_key_exists('replace', $composer), 'composer.json does NOT have a replace entry for old name');
 
-    // 2. README & release-info.sh agree on paulierco/librenms-akvorado 0.40.1
+    // 2. README & release-info.sh agree with CHANGELOG newest version for paulierco/librenms-akvorado
+    $changelog = (string) file_get_contents($root.'/CHANGELOG.md');
+    preg_match('/^##\s+v([0-9]+\.[0-9]+\.[0-9]+)/m', $changelog, $mVer);
+    $currentVersion = $mVer[1] ?? '0.40.1';
     $readme = (string) file_get_contents($root.'/README.md');
-    $check(str_contains($readme, './lnms plugin:add paulierco/librenms-akvorado 0.40.1'), 'README has new install command');
+    $check(str_contains($readme, './lnms plugin:add paulierco/librenms-akvorado '.$currentVersion), 'README has new install command for '.$currentVersion);
     $check(str_contains($readme, 'docs/upgrade-from-community-name.md'), 'README links upgrade guide');
     $check(str_contains($readme, 'repositories.akvorado-flow git https://github.com/paulierco/librenms-akvorado.git'), 'README keeps git fallback in collapsed section');
     preg_match_all('/paulierco\/librenms-akvorado\s+([0-9]+\.[0-9]+\.[0-9]+)/', $readme, $mReadme);
     $uniqueReadmeVersions = array_values(array_unique($mReadme[1] ?? []));
-    $check($uniqueReadmeVersions === ['0.40.1'], 'README documents single version 0.40.1 for paulierco/librenms-akvorado');
+    $check($uniqueReadmeVersions === [$currentVersion], 'README documents single version '.$currentVersion.' for paulierco/librenms-akvorado');
     $releaseInfo = (string) file_get_contents($root.'/.github/scripts/release-info.sh');
     $check(str_contains($releaseInfo, 'paulierco/librenms-akvorado'), 'release-info.sh matches new package name');
 
-    // 3. MCP server version
+    // 3. MCP server version matches CHANGELOG newest version
     $mcpSrc = (string) file_get_contents($root.'/src/Mcp/AkvoradoMcpServer.php');
-    $check(str_contains($mcpSrc, "#[Version('0.40.1')]") && str_contains($mcpSrc, "protected string \$version = '0.40.1';"), 'AkvoradoMcpServer version is 0.40.1');
+    $check(str_contains($mcpSrc, "#[Version('{$currentVersion}')]") && str_contains($mcpSrc, "protected string \$version = '{$currentVersion}';"), 'AkvoradoMcpServer version is '.$currentVersion);
 
     // 4. Upgrade guide completeness
     $guide = (string) file_get_contents($root.'/docs/upgrade-from-community-name.md');

@@ -19,6 +19,10 @@ if (! class_exists(RecordMode::class, false) && is_file(__DIR__.'/RecordMode.php
     require_once __DIR__.'/RecordMode.php';
 }
 
+if (! class_exists(OptionalDbLookup::class, false) && is_file(__DIR__.'/OptionalDbLookup.php')) {
+    require_once __DIR__.'/OptionalDbLookup.php';
+}
+
 final class BroadcastMulticastService
 {
     public const STORM_WARN_PPS = 1000.0;
@@ -153,33 +157,72 @@ final class BroadcastMulticastService
      */
     public function forDevice(Device $device, ?Port $port = null, int $minutes = 60, ?array $bounds = null): array
     {
-        // 1. Collect LibreNMS SNMP broadcast/multicast/unicast counters.
+        // 1. Collect LibreNMS SNMP broadcast/multicast/unicast counters from `ports_statistics`.
         $portMetrics = [];
-        try {
-            $query = $device->ports()->where('deleted', 0);
+        $snmpRes = OptionalDbLookup::run('bum.ports_statistics', static function () use ($device, $port): array {
+            $query = \Illuminate\Support\Facades\DB::table('ports')
+                ->leftJoin('ports_statistics as ps', 'ports.port_id', '=', 'ps.port_id')
+                ->where('ports.device_id', (int) $device->device_id)
+                ->where('ports.deleted', 0);
             if ($port !== null) {
-                $query->where('port_id', (int) $port->port_id);
+                $query->where('ports.port_id', (int) $port->port_id);
             }
-            $rows = $query->limit(200)->get([
-                'port_id', 'ifName', 'ifDescr', 'ifAlias',
-                'ifInBroadcastPkts_rate', 'ifOutBroadcastPkts_rate',
-                'ifInMulticastPkts_rate', 'ifOutMulticastPkts_rate',
-                'ifInUcastPkts_rate', 'ifOutUcastPkts_rate',
-            ]);
-            foreach ($rows as $p) {
+
+            return $query
+                ->orderByRaw('(COALESCE(ps.ifInBroadcastPkts_rate, 0) + COALESCE(ps.ifOutBroadcastPkts_rate, 0)) DESC')
+                ->get([
+                    'ports.port_id', 'ports.ifName', 'ports.ifDescr', 'ports.ifAlias',
+                    'ps.ifInBroadcastPkts_rate', 'ps.ifOutBroadcastPkts_rate',
+                    'ps.ifInMulticastPkts_rate', 'ps.ifOutMulticastPkts_rate',
+                    'ports.ifInUcastPkts_rate', 'ports.ifOutUcastPkts_rate',
+                ])
+                ->all();
+        });
+
+        $snmpAvailable = $snmpRes['ok'];
+        $snmpError = $snmpRes['error'];
+        $hasAnyCounter = false;
+        if ($snmpAvailable) {
+            foreach (($snmpRes['data'] ?? []) as $p) {
+                $inB = $p->ifInBroadcastPkts_rate ?? null;
+                $outB = $p->ifOutBroadcastPkts_rate ?? null;
+                $inM = $p->ifInMulticastPkts_rate ?? null;
+                $outM = $p->ifOutMulticastPkts_rate ?? null;
+                if ($inB !== null || $outB !== null || $inM !== null || $outM !== null) {
+                    $hasAnyCounter = true;
+                }
                 $portMetrics[] = [
                     'port_id' => (int) $p->port_id,
                     'ifName' => trim((string) ($p->ifName ?: ($p->ifDescr ?? 'Port #'.$p->port_id))),
                     'ifAlias' => trim((string) ($p->ifAlias ?? '')),
-                    'bcast_pps' => max(0.0, (float) ($p->ifInBroadcastPkts_rate ?? 0)) + max(0.0, (float) ($p->ifOutBroadcastPkts_rate ?? 0)),
-                    'mcast_pps' => max(0.0, (float) ($p->ifInMulticastPkts_rate ?? 0)) + max(0.0, (float) ($p->ifOutMulticastPkts_rate ?? 0)),
+                    'bcast_pps' => max(0.0, (float) ($inB ?? 0)) + max(0.0, (float) ($outB ?? 0)),
+                    'mcast_pps' => max(0.0, (float) ($inM ?? 0)) + max(0.0, (float) ($outM ?? 0)),
                     'ucast_pps' => max(0.0, (float) ($p->ifInUcastPkts_rate ?? 0)) + max(0.0, (float) ($p->ifOutUcastPkts_rate ?? 0)),
                 ];
             }
-        } catch (\Throwable) {
-            $portMetrics = [];
         }
-        $snmpBum = self::evaluateSnmpBum($portMetrics);
+
+        if (! $snmpAvailable) {
+            $snmpBum = [
+                'available' => false,
+                'stormLevel' => 'unavailable',
+                'stormPorts' => [],
+                'topBcastPorts' => [],
+                'topMcastPorts' => [],
+                'summary' => 'Not available: could not read broadcast/multicast counters ('.($snmpError ?? 'database error').').',
+            ];
+        } elseif ($portMetrics !== [] && ! $hasAnyCounter) {
+            $snmpBum = [
+                'available' => false,
+                'stormLevel' => 'unavailable',
+                'stormPorts' => [],
+                'topBcastPorts' => [],
+                'topMcastPorts' => [],
+                'summary' => 'Not available: broadcast/multicast packet counters are not polled for these ports.',
+            ];
+        } else {
+            $snmpBum = self::evaluateSnmpBum($portMetrics) + ['available' => true];
+        }
 
         // 2. Query Akvorado for multicast, broadcast, and discovery protocol flows.
         $mcastGroups = [];

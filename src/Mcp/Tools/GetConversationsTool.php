@@ -25,7 +25,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 final class GetConversationsTool extends AbstractAkvoradoTool
 {
     /** @var list<string> */
-    private const LIMIT_TYPES = ['avg', 'max', 'p95'];
+    private const LIMIT_TYPES = ['avg', 'max', 'last'];
 
     public function schema(JsonSchema $schema): array
     {
@@ -46,7 +46,7 @@ final class GetConversationsTool extends AbstractAkvoradoTool
             'proto' => $schema->string()->max(16)->description('Optional protocol filter (TCP, UDP, ICMP, ICMPv6, GRE, ESP, or 0–255).'),
             'hide_non_ip' => $schema->boolean()->default(false)->description('When true, excludes non-IP (::) records.'),
             'include_lag_members' => $schema->boolean()->default(false)->description('When true on a LAG port with known LibreNMS membership, include member interfaces.'),
-            'limit_type' => $schema->string()->enum(self::LIMIT_TYPES)->default('avg')->description('Ranking aggregation: avg (default), max, or p95.'),
+            'limit_type' => $schema->string()->enum(self::LIMIT_TYPES)->default('avg')->description('Ranking aggregation: avg (default), max, or last.'),
             'limit' => $schema->integer()
                 ->min(1)
                 ->max(McpInputValidator::MAX_LIMIT)

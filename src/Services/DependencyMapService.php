@@ -411,6 +411,105 @@ final class DependencyMapService
 
         $classified = self::classifyDependencies($baseRows, $recentRows, 10_000.0, $recentMinutes, $includeEphemeralReplies);
 
+        // B8: verify candidate "newly_observed" (in baseline) and "missing" (in recent) rows with
+        // targeted queries (points >= 5) so top-N rank shifts never cause false positives.
+        if ($baseRows !== null && $recentRows !== null) {
+            $verifyReqs = [];
+            $verifyMeta = [];
+            foreach ($classified['dependencies'] as $idx => $dep) {
+                if (count($verifyReqs) >= 16) {
+                    break;
+                }
+                $cls = $dep['classification'] ?? '';
+                if (! in_array($cls, [self::CLASS_NEW, self::CLASS_MISSING], true)) {
+                    continue;
+                }
+                $dst = (string) ($dep['destination'] ?? '');
+                $pNum = (string) ($dep['port'] ?? '');
+                $pr = strtoupper((string) ($dep['protocol'] ?? ''));
+                if (filter_var($dst, FILTER_VALIDATE_IP) === false || ! ctype_digit($pNum)) {
+                    continue;
+                }
+                $prClause = match ($pr) {
+                    'TCP' => ' AND Proto = 6',
+                    'UDP' => ' AND Proto = 17',
+                    default => '',
+                };
+                $checkStart = $cls === self::CLASS_NEW ? $baseStartIso : $recentStartIso;
+                $checkEnd = $cls === self::CLASS_NEW ? $recentStartIso : $endIso;
+                $rk = 'dep::'.$idx;
+                $verifyMeta[$rk] = ['idx' => $idx, 'cls' => $cls];
+                $verifyReqs[$rk] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $checkStart,
+                        'end' => $checkEnd,
+                        'filter' => '('.$fullFilter.') AND DstAddr = '.$dst.$prClause.' AND DstPort = '.(int) $pNum,
+                        'dimensions' => [],
+                        'limit' => 1,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 5,
+                    ],
+                ];
+            }
+
+            if ($verifyReqs !== []) {
+                try {
+                    $vRes = $this->client->postPool($verifyReqs);
+                    foreach ($verifyMeta as $rk => $meta) {
+                        $idx = $meta['idx'];
+                        $r = $vRes[$rk] ?? null;
+                        if (! is_array($r) || empty($r['ok']) || ! is_array($r['data'] ?? null)) {
+                            $classified['dependencies'][$idx]['verified'] = false;
+                            $classified['dependencies'][$idx]['verification_note'] = 'Not verified';
+                            continue;
+                        }
+                        $seen = false;
+                        foreach (AnomalyDetectionService::extractLinePoints($r['data']) as $pt) {
+                            if ($pt['value'] > 0.0) {
+                                $seen = true;
+                                break;
+                            }
+                        }
+                        $classified['dependencies'][$idx]['verified'] = true;
+                        if ($seen) {
+                            $classified['dependencies'][$idx]['classification'] = self::CLASS_EXPECTED;
+                            $classified['dependencies'][$idx]['classificationLabel'] = self::CLASS_LABELS[self::CLASS_EXPECTED];
+                            $classified['dependencies'][$idx]['lastSeen'] = 'Confirmed via targeted check';
+                        }
+                    }
+                } catch (\Throwable) {
+                    foreach ($verifyMeta as $meta) {
+                        $classified['dependencies'][$meta['idx']]['verified'] = false;
+                        $classified['dependencies'][$meta['idx']]['verification_note'] = 'Not verified';
+                    }
+                }
+            }
+
+            // Recompute counts and mark any unverified new/missing rows beyond cap.
+            $expectedCnt = 0;
+            $newCnt = 0;
+            $missingCnt = 0;
+            foreach ($classified['dependencies'] as $idx => $dep) {
+                $cls = $dep['classification'] ?? '';
+                if (in_array($cls, [self::CLASS_NEW, self::CLASS_MISSING], true) && ! isset($dep['verified'])) {
+                    $classified['dependencies'][$idx]['verified'] = false;
+                    $classified['dependencies'][$idx]['verification_note'] = 'Not verified';
+                }
+                if ($cls === self::CLASS_EXPECTED) {
+                    $expectedCnt++;
+                } elseif ($cls === self::CLASS_NEW) {
+                    $newCnt++;
+                } elseif ($cls === self::CLASS_MISSING) {
+                    $missingCnt++;
+                }
+            }
+            $classified['expectedCount'] = $expectedCnt;
+            $classified['newCount'] = $newCnt;
+            $classified['missingCount'] = $missingCnt;
+        }
+
         $dstIps = array_values(array_unique(array_column($classified['dependencies'], 'destination')));
         $ipDevices = $this->enricher->resolve($dstIps, $viewer, $locationId);
 

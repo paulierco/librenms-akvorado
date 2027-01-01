@@ -114,7 +114,7 @@ final class ExporterInventoryController
             $hiddenUnconfiguredCount = $partition['hiddenCount'];
             $unconfiguredCount = $partition['unconfiguredCount'];
             $showingUnconfigured = $partition['showingUnconfigured'];
-            $page = max(1, (int) $request->query('page', 1));
+            $page = max(1, (int) $request->query('page', '1'));
             $offset = ($page - 1) * self::PER_PAGE;
             // Pass PER_PAGE + 1 items to Paginator so it detects whether a next page exists.
             $slice = array_slice($filtered, $offset, self::PER_PAGE + 1);

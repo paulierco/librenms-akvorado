@@ -555,13 +555,16 @@ final class AkvoradoAnalyticsApiService
         $ipDevices = [];
         $localPorts = [];
         if ($ips !== []) {
+            $enricher = $this->ipEnricher();
+            $locId = isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : null;
             try {
-                $enricher = $this->ipEnricher();
-                $locId = isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : null;
                 $ipDevices = $enricher->resolve($ips, $viewer, $locId);
-                $localPorts = $enricher->resolveLocalSwitchPorts($device, $ips, $viewer);
             } catch (\Throwable) {
                 $ipDevices = [];
+            }
+            try {
+                $localPorts = $enricher->resolveLocalSwitchPorts($ips, (int) $device->device_id, $viewer);
+            } catch (\Throwable) {
                 $localPorts = [];
             }
         }
