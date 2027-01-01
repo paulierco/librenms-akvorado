@@ -194,8 +194,20 @@ Http::$handler = static function (string $m, string $url, array $payload) use (
         if (str_contains($filter, $poisonIp)) {
             return new Response(500, ['error' => 'Simulated bad exporter in scan group: '.$poisonIp]);
         }
-        preg_match_all('/ExporterAddress\s*=\s*([0-9.]+)/', $filter, $matches);
-        $ips = $matches[1] ?? [];
+        $ips = [];
+        if (preg_match_all('/ExporterAddress\s+IN\s*\(([^)]+)\)/i', $filter, $inMatches)) {
+            foreach ($inMatches[1] as $listStr) {
+                foreach (explode(',', $listStr) as $part) {
+                    $cand = trim($part);
+                    if ($cand !== '') {
+                        $ips[] = $cand;
+                    }
+                }
+            }
+        }
+        if (preg_match_all('/ExporterAddress\s*=\s*([0-9.]+)/', $filter, $matches)) {
+            $ips = array_merge($ips, $matches[1]);
+        }
         $series = [];
         $isEnt = str_contains($filter, 'InIfName != ""');
         $isLv = str_contains($filter, 'InIfName = ""');

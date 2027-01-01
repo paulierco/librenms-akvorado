@@ -629,8 +629,9 @@ final class FlowQuery
     }
 
     /**
-     * Scoped filter across a validated list of authorized exporter IPs (capped at 50).
-     * Never emits an unscoped query. Per-exporter record modes are grouped individually
+     * Scoped filter across a validated list of authorized exporter IPs using
+     * `ExporterAddress IN (a, b, c)` grouped per record mode (no silent 50-device cap).
+     * Never emits an unscoped query. Per-exporter record modes are grouped independently
      * inside the exporter OR clause so user, raw, and exclude filters cannot break scoping.
      *
      * @param list<string> $ips
@@ -638,28 +639,44 @@ final class FlowQuery
      */
     public static function multiExporterFilter(array $ips, array $focus = [], array $modesByIp = []): string
     {
-        $valid = [];
+        $byMode = [
+            RecordMode::LEAVING => [],
+            RecordMode::ENTERING => [],
+            RecordMode::ALL => [],
+        ];
+        $seen = [];
         foreach ($ips as $ip) {
             if (! is_string($ip) || ! filter_var($ip, FILTER_VALIDATE_IP)) {
                 throw new InvalidArgumentException('Invalid exporter address');
             }
-            $valid[$ip] = true;
-            if (count($valid) >= 50) {
-                break;
+            if (isset($seen[$ip])) {
+                continue;
             }
+            $seen[$ip] = true;
+            $mode = RecordMode::normalize($modesByIp[$ip] ?? RecordMode::ALL);
+            $byMode[$mode][] = $ip;
         }
-        if ($valid === []) {
+        if ($seen === []) {
             throw new InvalidArgumentException('At least one exporter address is required');
         }
+
+        $formatList = static function (array $addrs): string {
+            return count($addrs) === 1
+                ? 'ExporterAddress = '.$addrs[0]
+                : 'ExporterAddress IN ('.implode(', ', $addrs).')';
+        };
+
         $terms = [];
-        foreach (array_keys($valid) as $addr) {
-            $mode = RecordMode::normalize($modesByIp[$addr] ?? RecordMode::ALL);
-            $terms[] = match ($mode) {
-                RecordMode::LEAVING => '(ExporterAddress = '.$addr.' AND InIfName = "")',
-                RecordMode::ENTERING => '(ExporterAddress = '.$addr.' AND InIfName != "")',
-                default => 'ExporterAddress = '.$addr,
-            };
+        if ($byMode[RecordMode::LEAVING] !== []) {
+            $terms[] = '(InIfName = "" AND '.$formatList($byMode[RecordMode::LEAVING]).')';
         }
+        if ($byMode[RecordMode::ENTERING] !== []) {
+            $terms[] = '(InIfName != "" AND '.$formatList($byMode[RecordMode::ENTERING]).')';
+        }
+        if ($byMode[RecordMode::ALL] !== []) {
+            $terms[] = $formatList($byMode[RecordMode::ALL]);
+        }
+
         $filter = count($terms) === 1 ? $terms[0] : '('.implode(' OR ', $terms).')';
         foreach (self::focusClauses($focus) as $clause) {
             $filter .= ' AND '.$clause;

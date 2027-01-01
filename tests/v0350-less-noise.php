@@ -147,6 +147,7 @@ namespace Illuminate\Database\Eloquent {
             public function whereHas(string $rel, callable $cb): self { return $this; }
             public function with(array $rels): self { return $this; }
             public function orderBy(string $col, string $dir = 'asc'): self { return $this; }
+            public function chunkById(int $count, callable $callback, ?string $column = null): bool { $items = $this->get(); foreach (array_chunk(is_array($items) ? $items : iterator_to_array($items), max(1, $count)) as $c) { if ($callback($c) === false) { return false; } } return true; }
             public function distinct(): self { return $this; }
             public function select(mixed ...$cols): self { return $this; }
             public function groupBy(string $col): self { return $this; }
@@ -1015,17 +1016,17 @@ namespace {
     // ITEM 3: Network-wide Top Talkers useful exporter count
     // =========================================================================
     if (method_exists(GlobalTrafficService::class, 'exporterScopeSummary')) {
-        $s9of92 = GlobalTrafficService::exporterScopeSummary(92, 50, 9, true);
+        $s9of92 = GlobalTrafficService::exporterScopeSummary(92, 92, 9, true);
         $s62of92 = GlobalTrafficService::exporterScopeSummary(92, 50, 62, true);
-        $sUnavail = GlobalTrafficService::exporterScopeSummary(92, 50, 0, false);
+        $sUnavail = GlobalTrafficService::exporterScopeSummary(92, 92, 0, false);
         $check(
             str_contains($s9of92['subtitle'], '9') && str_contains(strtolower($s9of92['subtitle']), 'sending')
             && $s9of92['showLimitWarning'] === false && $s9of92['activityUnavailable'] === false
             && $s62of92['showLimitWarning'] === true
-            && str_contains((string) $s62of92['limitWarning'], '50') && str_contains((string) $s62of92['limitWarning'], '62')
+            && str_contains((string) $s62of92['limitWarning'], '50 of 92 switches included')
             && $sUnavail['activityUnavailable'] === true && $sUnavail['showLimitWarning'] === false
             && str_contains(strtolower((string) $sUnavail['activityNotice']), 'could not be measured'),
-            'Item 3a: GlobalTrafficService::exporterScopeSummary handles 9 of 92 sending, >50 sending warning, and activity unavailable'
+            'Item 3a: GlobalTrafficService::exporterScopeSummary handles full 92-switch scope, partial inclusion warning, and activity unavailable'
         );
     } else {
         $check(false, 'Item 3a: GlobalTrafficService::exporterScopeSummary() exists');
@@ -1034,9 +1035,9 @@ namespace {
     // Render global/index.blade.php for 9 of 92 sending vs >50 sending vs activity unavailable
     $globalBaseSummary = [
         'ok' => true, 'empty' => false, 'message' => '',
-        'totalMapped' => 92, 'includedCount' => 50, 'sendingCount' => 9, 'observedAvailable' => true,
+        'totalMapped' => 92, 'includedCount' => 92, 'sendingCount' => 9, 'observedAvailable' => true,
         'exporterScope' => method_exists(GlobalTrafficService::class, 'exporterScopeSummary')
-            ? GlobalTrafficService::exporterScopeSummary(92, 50, 9, true)
+            ? GlobalTrafficService::exporterScopeSummary(92, 92, 9, true)
             : null,
         'exporterMap' => ['192.0.2.1' => ['ip' => '192.0.2.1', 'device_id' => 1, 'hostname' => 'core-east-01']],
         'rankings' => [['label' => '198.51.100.10', 'value' => 10_000_000.0, 'isOther' => false]],
@@ -1071,11 +1072,10 @@ namespace {
         ! str_contains($globalHtml9, 'Scoped to 50 of 92')
         && ! str_contains($globalHtml9, 'Showing the top 50 observed exporters out of 92')
         && str_contains($globalHtml9, '9 of 92 exporters sending flows')
-        && ! str_contains($globalHtml9, 'Akvorado per-query limit')
-        && str_contains($globalHtml62, 'Akvorado per-query limit')
-        && str_contains($globalHtml62, '62')
+        && ! str_contains($globalHtml9, 'switches included')
+        && str_contains($globalHtml62, '50 of 92 switches included')
         && str_contains(strtolower($globalHtmlUnavail), 'could not be measured'),
-        'Item 3b: global/index.blade.php displays sending exporter count, omits limit banner for 9/92, shows warning for 62/92, and warns when activity unavailable'
+        'Item 3b: global/index.blade.php displays sending exporter count, partial inclusion warning, and warns when activity unavailable'
     );
 
     // End-to-end GlobalTrafficService::summary() test: 9 of 92 sending, 55 of 92 sending, activity unavailable
@@ -1135,10 +1135,10 @@ namespace {
     Http::$handler = $makeGlobalHandler(0, true);
     $sumUnavail = $globalSvc->summary($viewer, 60, 'l3bps', 'SrcAddr', []);
     $check(
-        ($sum9['sendingCount'] ?? -1) === 9 && ($sum9['exporterScope']['showLimitWarning'] ?? true) === false
-        && ($sum55['sendingCount'] ?? -1) === 55 && ($sum55['exporterScope']['showLimitWarning'] ?? false) === true
+        ($sum9['sendingCount'] ?? -1) === 9 && ($sum9['includedCount'] ?? -1) === 92 && ($sum9['exporterScope']['showLimitWarning'] ?? true) === false
+        && ($sum55['sendingCount'] ?? -1) === 55 && ($sum55['includedCount'] ?? -1) === 92 && ($sum55['exporterScope']['showLimitWarning'] ?? true) === false
         && ($sumUnavail['observedAvailable'] ?? true) === false && ($sumUnavail['exporterScope']['activityUnavailable'] ?? false) === true,
-        'Item 3c: GlobalTrafficService::summary() end-to-end reports 9/92 sending (no warning), 55/92 sending (warning), and activity unavailable'
+        'Item 3c: GlobalTrafficService::summary() includes all 92 switches for 9/92 and 55/92 sending (no 50-device cap warning) and warns when activity unavailable'
     );
 
     // =========================================================================

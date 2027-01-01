@@ -14,6 +14,7 @@ use LibreNMS\Interfaces\Plugins\Hooks\SettingsHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\AkvoradoFlow\Console\CheckExporterHealthCommand;
 use LibreNMS\Plugins\AkvoradoFlow\Console\DetectDoubleCountingCommand;
+use LibreNMS\Plugins\AkvoradoFlow\Console\RefreshFleetSnapshotCommand;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoDependenciesMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoFirewallMenu;
 use LibreNMS\Plugins\AkvoradoFlow\Hooks\AkvoradoGlobalMenu;
@@ -120,6 +121,9 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             if (class_exists(DetectDoubleCountingCommand::class)) {
                 $commands[] = DetectDoubleCountingCommand::class;
             }
+            if (class_exists(RefreshFleetSnapshotCommand::class)) {
+                $commands[] = RefreshFleetSnapshotCommand::class;
+            }
             if ($commands !== []) {
                 $this->commands($commands);
             }
@@ -127,15 +131,27 @@ final class AkvoradoFlowServiceProvider extends ServiceProvider
             // Hook into LibreNMS's own Laravel scheduler (`artisan schedule:run`) so no extra
             // cron entry is needed. When automatic detection is OFF, the `when()` guard skips
             // execution with zero Akvorado queries.
-            if (class_exists(\Illuminate\Console\Scheduling\Schedule::class) && class_exists(DetectDoubleCountingCommand::class)) {
+            if (class_exists(\Illuminate\Console\Scheduling\Schedule::class)) {
                 $this->callAfterResolving(\Illuminate\Console\Scheduling\Schedule::class, static function (\Illuminate\Console\Scheduling\Schedule $schedule): void {
-                    $event = $schedule->command('akvorado:detect-double-counting')
-                        ->hourlyAt(23)
-                        ->withoutOverlapping(60)
-                        ->when(static fn (): bool => PluginSettings::isAutoDetectActive());
+                    if (class_exists(RefreshFleetSnapshotCommand::class)) {
+                        $fleetEvent = $schedule->command('akvorado:refresh-fleet')
+                            ->everyFiveMinutes()
+                            ->withoutOverlapping(10)
+                            ->when(static fn (): bool => self::isEnabled() && (string) config('akvorado-flow.url', '') !== '');
 
-                    if (PluginSettings::cacheSupportsOnOneServer()) {
-                        $event->onOneServer();
+                        if (PluginSettings::cacheSupportsOnOneServer()) {
+                            $fleetEvent->onOneServer();
+                        }
+                    }
+                    if (class_exists(DetectDoubleCountingCommand::class)) {
+                        $event = $schedule->command('akvorado:detect-double-counting')
+                            ->hourlyAt(23)
+                            ->withoutOverlapping(60)
+                            ->when(static fn (): bool => PluginSettings::isAutoDetectActive());
+
+                        if (PluginSettings::cacheSupportsOnOneServer()) {
+                            $event->onOneServer();
+                        }
                     }
                 });
             }

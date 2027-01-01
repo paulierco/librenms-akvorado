@@ -71,7 +71,7 @@ $out = IpInvestigatorService::buildFilter(['192.0.2.1'], $ip4, 'outbound');
 $in = IpInvestigatorService::buildFilter(['192.0.2.1'], $ip4, 'inbound');
 $macF = IpInvestigatorService::buildFilter(['192.0.2.1'], IpInvestigatorService::parseTarget('aa:bb:cc:dd:ee:ff'), 'both');
 
-passIf(str_contains($both, '(ExporterAddress = 192.0.2.1 OR ExporterAddress = 192.0.2.2)')
+passIf(str_contains($both, 'ExporterAddress IN (192.0.2.1, 192.0.2.2)')
     && str_contains($both, '(SrcAddr = 10.65.20.45 OR DstAddr = 10.65.20.45)'),
     'buildFilter scopes bidirectional IP query to authorized exporters');
 passIf(str_contains($out, 'SrcAddr = 10.65.20.45') && str_contains($in, 'DstAddr = 10.65.20.45'),

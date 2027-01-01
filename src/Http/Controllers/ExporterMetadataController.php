@@ -48,10 +48,15 @@ final class ExporterMetadataController
 
         // Filter authorized devices in SQL before pagination, and eager-load ports to avoid N+1 queries.
         // Do not exclude temporarily down devices (status = 0), so interface names keep resolving during outages.
-        $devices = Device::query()
+        $baseQuery = Device::query()
             ->hasAccess($user)
             ->where('disabled', 0)
-            ->where('ignore', 0)
+            ->where('ignore', 0);
+        $total = (int) (clone $baseQuery)->count();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $hasMore = $page < $lastPage;
+
+        $devices = $baseQuery
             ->with(['ports' => static function ($query) use ($user): void {
                 // This LibreNMS build has no `ifHighSpeed` ports column (verified), so the
                 // selection must use only columns that exist.
@@ -132,6 +137,9 @@ final class ExporterMetadataController
             'page' => $page,
             'per_page' => $perPage,
             'count' => count($exporters),
+            'total' => $total,
+            'last_page' => $lastPage,
+            'has_more' => $hasMore,
         ], 200, [], JSON_UNESCAPED_SLASHES);
     }
 

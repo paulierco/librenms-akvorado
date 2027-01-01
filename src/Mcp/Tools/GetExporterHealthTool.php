@@ -26,7 +26,7 @@ final class GetExporterHealthTool extends AbstractAkvoradoTool
 {
     /** @var list<string> */
     private const STATUS_FILTERS = [
-        'all', 'attention', 'no_flows', 'delayed', 'unknown', 'healthy', 'idle', 'device_down', 'not_configured',
+        'all', 'attention', 'no_flows', 'delayed', 'not_checked', 'maintenance', 'unknown', 'healthy', 'idle', 'device_down', 'not_configured',
     ];
 
     public function schema(JsonSchema $schema): array
@@ -151,10 +151,12 @@ final class GetExporterHealthTool extends AbstractAkvoradoTool
                 'device_id' => (int) ($row['device_id'] ?? 0),
                 'hostname' => (string) ($row['hostname'] ?? ''),
                 'exporter_ip' => (string) ($row['ip'] ?? ''),
+                'site' => (string) ($row['site'] ?? ''),
                 'os' => (string) ($row['os'] ?? ''),
                 'status' => (string) ($row['status'] ?? 'unknown'),
                 'status_label' => (string) ($row['label'] ?? ''),
                 'reason' => (string) ($row['reason'] ?? ''),
+                'duplicate_note' => $row['duplicate_note'] ?? null,
                 'record_mode' => $mode,
                 'record_mode_label' => RecordMode::label($mode),
                 'suggest_double_count_check' => ! empty($row['suggest_double_count_check']),
@@ -191,7 +193,10 @@ final class GetExporterHealthTool extends AbstractAkvoradoTool
             'record_mode_label' => $rm['record_mode_label'],
             'collector_reachable' => ! empty($data['collectorReachable']),
             'collector_lag_seconds' => isset($data['collectorLagSeconds']) && is_int($data['collectorLagSeconds']) ? $data['collectorLagSeconds'] : null,
+            'checked_label' => (string) ($data['checkedLabel'] ?? ''),
+            'snapshot_stale' => ! empty($data['snapshotStale']),
             'healthy_pct' => isset($data['healthyPct']) && is_numeric($data['healthyPct']) ? (float) $data['healthyPct'] : null,
+            'not_checked_pct' => isset($data['notCheckedPct']) && is_numeric($data['notCheckedPct']) ? (float) $data['notCheckedPct'] : 0.0,
             'total_evaluated_count' => (int) ($data['totalEvaluated'] ?? 0),
             'hidden_not_configured_count' => (int) ($visible['hiddenCount'] ?? 0),
             'counts' => $data['counts'] ?? [],
@@ -199,6 +204,8 @@ final class GetExporterHealthTool extends AbstractAkvoradoTool
                 'expected_exporters' => (int) ($coverage['expectedExporters'] ?? 0),
                 'active_exporters' => (int) ($coverage['activeExporters'] ?? 0),
                 'silent_exporters' => (int) ($coverage['silentExporters'] ?? 0),
+                'not_checked_exporters' => (int) ($coverage['notCheckedExporters'] ?? 0),
+                'maintenance_exporters' => (int) ($coverage['maintenanceExporters'] ?? 0),
                 'unknown_exporters' => (int) ($coverage['unknownExporters'] ?? 0),
                 'not_configured_exporters' => (int) ($coverage['notConfiguredExporters'] ?? 0),
                 'unknown_mapping_count' => (int) ($coverage['unknownMappingCount'] ?? 0),

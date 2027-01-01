@@ -1887,8 +1887,20 @@ namespace {
             if ($failGroupAt !== null && $scanQueryCount >= $failGroupAt) {
                 return new Response(503, ['error' => 'Simulated overload']);
             }
-            preg_match_all('/ExporterAddress\s*=\s*([0-9.]+)/', $filter, $matches);
-            $ips = $matches[1] ?? [];
+            $ips = [];
+            if (preg_match_all('/ExporterAddress\s+IN\s*\(([^)]+)\)/i', $filter, $inMatches)) {
+                foreach ($inMatches[1] as $listStr) {
+                    foreach (explode(',', $listStr) as $part) {
+                        $cand = trim($part);
+                        if ($cand !== '') {
+                            $ips[] = $cand;
+                        }
+                    }
+                }
+            }
+            if (preg_match_all('/ExporterAddress\s*=\s*([0-9.]+)/', $filter, $matches)) {
+                $ips = array_merge($ips, $matches[1]);
+            }
             $series = [];
             foreach ($ips as $ip) {
                 $cls = $ipToClass[$ip] ?? 'no_data';

@@ -128,15 +128,15 @@ namespace {
 
     // 4. Multi-exporter global queries & exporter prioritization.
     $globalExpr = FlowQuery::multiExporterFilter(['192.0.2.10', '192.0.2.11', '192.0.2.10'], ['hide_non_ip' => '1']);
-    ok($globalExpr === '(ExporterAddress = 192.0.2.10 OR ExporterAddress = 192.0.2.11) AND (SrcAddr != :: AND DstAddr != ::)',
+    ok($globalExpr === 'ExporterAddress IN (192.0.2.10, 192.0.2.11) AND (SrcAddr != :: AND DstAddr != ::)',
         'multiExporterFilter deduplicates exporter IPs and appends focus clauses');
 
     $manyIps = [];
     for ($i = 1; $i <= 60; $i++) {
         $manyIps[] = '192.0.2.'.$i;
     }
-    $capped = FlowQuery::multiExporterFilter($manyIps);
-    ok(substr_count($capped, 'ExporterAddress = ') === 50, 'multiExporterFilter caps at 50 exporters');
+    $allIncluded = FlowQuery::multiExporterFilter($manyIps);
+    ok(str_starts_with($allIncluded, 'ExporterAddress IN (') && str_contains($allIncluded, '192.0.2.60'), 'multiExporterFilter includes all 60 exporters via IN (...) without 50-device cap');
 
     $now = new DateTimeImmutable('2026-12-04T18:00:00Z');
     $gLine = FlowQuery::globalLine(['192.0.2.10'], 15, $now, 'l3bps', 'ExporterAddress', 15, ['hide_non_ip' => '1']);

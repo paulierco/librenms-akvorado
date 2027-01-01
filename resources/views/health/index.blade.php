@@ -4,18 +4,25 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
     $hostCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::class;
-    $counts = $health['counts'] ?? ['healthy' => 0, 'delayed' => 0, 'no_flows' => 0, 'idle' => 0, 'device_down' => 0, 'unknown' => 0];
+    $counts = $health['counts'] ?? ['healthy' => 0, 'delayed' => 0, 'no_flows' => 0, 'not_checked' => 0, 'maintenance' => 0, 'idle' => 0, 'device_down' => 0, 'unknown' => 0];
     $eligible = max(1, (int) ($health['eligibleForScore'] ?? 0));
     $greenPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * $counts['healthy'] / $eligible, 2) : 0;
     $amberPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * $counts['delayed'] / $eligible, 2) : 0;
-    $redPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * ($counts['no_flows'] + $counts['unknown']) / $eligible, 2) : 0;
+    $redPct = ($health['eligibleForScore'] ?? 0) > 0 ? round(100 * ($counts['no_flows'] + ($counts['not_checked'] ?? 0) + $counts['unknown']) / $eligible, 2) : 0;
     $showUncfg = !empty($showUnconfigured);
     $hiddenUncfg = isset($hiddenUnconfiguredCount) ? (int) $hiddenUnconfiguredCount : 0;
     $showingUncfg = !empty($showingUnconfigured);
     $totalUncfg = isset($unconfiguredCount) ? (int) $unconfiguredCount : (int) ($counts['not_configured'] ?? 0);
+    $searchTerm = isset($search) ? (string) $search : '';
+    $sortVal = isset($sortBy) ? (string) $sortBy : 'status';
+    $curPage = isset($page) ? (int) $page : 1;
+    $numPages = isset($totalPages) ? (int) $totalPages : 1;
+    $totFiltered = isset($totalFiltered) ? (int) $totalFiltered : count($rows);
 
     $baseParams = array_filter([
         'status' => $statusFilter !== 'all' ? $statusFilter : null,
+        'q' => $searchTerm !== '' ? $searchTerm : null,
+        'sort' => $sortVal !== 'status' ? $sortVal : null,
         'show_unconfigured' => $showUncfg ? '1' : null,
         'location_id' => $locationId,
         'group_id' => $groupId,
@@ -48,6 +55,8 @@
         .akv-hlth-pill { display:inline-block; padding:2px 9px; border-radius:12px; font-size:11px; font-weight:600; }
         .akv-hlth-pill.healthy { background:rgba(22,163,74,.16); color:#15803d; }
         .akv-hlth-pill.delayed { background:rgba(245,158,11,.18); color:#b45309; }
+        .akv-hlth-pill.not_checked { background:rgba(100,116,139,.20); color:#475569; }
+        .akv-hlth-pill.maintenance { background:rgba(59,130,246,.16); color:#1d4ed8; }
         .akv-hlth-pill.no_flows, .akv-hlth-pill.unknown { background:rgba(220,38,38,.16); color:#b91c1c; }
         .akv-hlth-pill.idle, .akv-hlth-pill.device_down { background:rgba(128,128,128,.18); color:var(--akv-h-muted); }
         .akv-hlth-pill.not_configured { background:transparent; border:1px dashed var(--akv-h-border); color:var(--akv-h-muted); font-weight:500; }
@@ -66,9 +75,15 @@
             <div>
                 <strong>Akvorado — Exporter Health Monitoring</strong>
             </div>
-            <small class="text-muted">Updated {{ $health['generatedAt'] }}</small>
+            <small class="text-muted">{{ $health['checkedLabel'] ?? ('Updated '.$health['generatedAt']) }}</small>
         </div>
         <div class="panel-body">
+            @if(!empty($health['snapshotStale']))
+                <div class="alert alert-warning" role="status">
+                    <strong>Showing older snapshot:</strong> {{ $health['checkedLabel'] ?? 'Age unknown' }}.
+                    @if(!empty($health['snapshotError'])) {{ $health['snapshotError'] }} @endif
+                </div>
+            @endif
             @if(!$health['collectorReachable'])
                 <div class="alert alert-danger" role="alert">
                     <strong>Akvorado collector unavailable:</strong> Could not reach the Akvorado Console API. Exporter silence cannot be distinguished from a collector outage.
@@ -98,7 +113,7 @@
                         </span>
                         <span style="font-size:15px;font-weight:600;margin-left:6px">Healthy exporters</span>
                         <small class="text-muted" style="margin-left:8px">
-                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows @if(($counts['unknown'] ?? 0) > 0)· {{ $counts['unknown'] }} unverified @endif· {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down · {{ (int) ($counts['not_configured'] ?? 0) }} not configured)
+                            ({{ $counts['healthy'] }} healthy · {{ $counts['delayed'] }} delayed/degraded · {{ $counts['no_flows'] }} no flows @if(($counts['not_checked'] ?? 0) > 0)· {{ $counts['not_checked'] }} not checked @endif @if(($counts['maintenance'] ?? 0) > 0)· {{ $counts['maintenance'] }} in maintenance @endif @if(($counts['unknown'] ?? 0) > 0)· {{ $counts['unknown'] }} unverified @endif· {{ $counts['idle'] }} idle · {{ $counts['device_down'] }} device down · {{ (int) ($counts['not_configured'] ?? 0) }} not configured)
                         </small>
                     </div>
                     <div style="font-size:12px">
@@ -129,19 +144,30 @@
                 <div class="btn-group btn-group-sm" role="group" aria-label="Filter by health status" style="flex-wrap:wrap">
                     @foreach([
                         'all' => 'All ('.$health['totalEvaluated'].')',
-                        'attention' => 'Needs attention ('.($counts['no_flows'] + $counts['delayed'] + $counts['unknown']).')',
+                        'attention' => 'Needs attention ('.($counts['no_flows'] + $counts['delayed'] + ($counts['not_checked'] ?? 0) + $counts['unknown']).')',
                         'no_flows' => 'No flows ('.$counts['no_flows'].')',
                         'delayed' => 'Delayed ('.$counts['delayed'].')',
+                        'not_checked' => 'Not checked ('.(int) ($counts['not_checked'] ?? 0).')',
+                        'maintenance' => 'In maintenance ('.(int) ($counts['maintenance'] ?? 0).')',
                         'unknown' => 'Unknown ('.(int) ($counts['unknown'] ?? 0).')',
                         'healthy' => 'Healthy ('.$counts['healthy'].')',
                         'idle' => 'Idle ('.$counts['idle'].')',
                         'device_down' => 'Down ('.$counts['device_down'].')',
                         'not_configured' => 'Not configured ('.(int) ($counts['not_configured'] ?? 0).')',
                     ] as $key => $label)
-                        <a href="{{ $hUrl(['status' => $key]) }}" class="btn {{ $statusFilter === $key ? 'btn-primary' : 'btn-default' }}">{{ $label }}</a>
+                        <a href="{{ $hUrl(['status' => $key, 'page' => null]) }}" class="btn {{ $statusFilter === $key ? 'btn-primary' : 'btn-default' }}">{{ $label }}</a>
                     @endforeach
                 </div>
                 <div style="display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center">
+                <input type="search" name="q" maxlength="80" value="{{ $searchTerm }}" class="form-control input-sm" placeholder="Search name, IP, or site" style="width:200px">
+                <select name="sort" class="form-control input-sm" style="max-width:165px">
+                    <option value="status" @selected($sortVal === 'status')>Sort: Problems first</option>
+                    <option value="hostname" @selected($sortVal === 'hostname')>Sort: Name</option>
+                    <option value="ip" @selected($sortVal === 'ip')>Sort: Flow address</option>
+                    <option value="site" @selected($sortVal === 'site')>Sort: Site</option>
+                    <option value="bitrate" @selected($sortVal === 'bitrate')>Sort: Traffic rate</option>
+                    <option value="age" @selected($sortVal === 'age')>Sort: Last flow age</option>
+                </select>
                 @if(!empty($locations))
                     <select name="location_id" class="form-control input-sm" style="max-width:170px">
                         <option value="">All locations</option>
@@ -198,6 +224,7 @@
                 <thead>
                     <tr>
                         <th>Exporter</th>
+                        <th>Site</th>
                         <th>Status</th>
                         <th>Last flow seen</th>
                         <th style="text-align:right">Flow rate</th>
@@ -216,7 +243,11 @@
                         <tr>
                             <td style="max-width:260px">
                                 @include('akvorado-flow::partials.host-cell', ['host' => $expHost])
+                                @if(!empty($row['duplicate_note']))
+                                    <div class="text-warning" style="font-size:11px;margin-top:2px">{{ $row['duplicate_note'] }}</div>
+                                @endif
                             </td>
+                            <td style="white-space:nowrap">{{ ($row['site'] ?? '') !== '' ? $row['site'] : '—' }}</td>
                             <td><span class="akv-hlth-pill {{ $row['status'] }}">{{ $row['label'] }}</span></td>
                             <td style="white-space:nowrap;font-variant-numeric:tabular-nums">{{ $row['age_label'] }}</td>
                             <td style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">{{ $row['flow_rate_fps'] > 0 ? $fmt::flowRate((float) $row['flow_rate_fps']) : '—' }}</td>
@@ -260,10 +291,23 @@
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="8" class="text-muted">{{ $hiddenUncfg > 0 ? 'No configured or active exporters match the current filter.' : 'No mapped exporters match the current filter.' }}</td></tr>
+                        <tr><td colspan="9" class="text-muted">{{ $hiddenUncfg > 0 ? 'No configured or active exporters match the current filter.' : 'No mapped exporters match the current filter.' }}</td></tr>
                     @endforelse
                 </tbody>
             </table></div>
+            @if($numPages > 1)
+                <nav aria-label="Exporter health pagination" style="display:flex;justify-content:space-between;align-items:center;margin:12px 0;font-size:12px;flex-wrap:wrap;gap:8px">
+                    <span class="text-muted">Page {{ $curPage }} of {{ $numPages }} ({{ $totFiltered }} matching switches, 50 per page)</span>
+                    <div class="btn-group btn-group-sm">
+                        @if($curPage > 1)
+                            <a class="btn btn-default" href="{{ $hUrl(['page' => $curPage - 1]) }}">&laquo; Previous</a>
+                        @endif
+                        @if($curPage < $numPages)
+                            <a class="btn btn-default" href="{{ $hUrl(['page' => $curPage + 1]) }}">Next &raquo;</a>
+                        @endif
+                    </div>
+                </nav>
+            @endif
             @if($hiddenUncfg > 0)
                 <div class="akv-unconfigured-bar" data-akv-unconfigured-bar>
                     <span>{{ $hiddenUncfg }} not configured</span>

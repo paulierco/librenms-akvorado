@@ -425,23 +425,33 @@ final class SiteRegionalOverviewService
             }
         }
 
-        // Load authorized active devices in scope (matching ExporterHealthService's disabled=0 filter)
+        // Load ALL authorized active devices in scope via chunkById (no 2,000 limit)
         // with locations and groups for LibreNMS site/regional grouping.
+        $devices = [];
+        $locIds = [];
         $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
-        $devices = $deviceQuery
+        $deviceQuery
             ->with(['groups' => static fn ($q) => $q->select(['device_groups.id', 'device_groups.name'])])
-            ->orderBy('hostname')
-            ->limit(2000)
-            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id', 'os', 'type', 'status']);
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'ip', 'location_id', 'os', 'type', 'status', 'ignore', 'disable_notify'])
+            ->orderBy('device_id')
+            ->chunkById(500, static function ($chunk) use ($viewer, &$devices, &$locIds): void {
+                foreach ($chunk as $device) {
+                    if (! Gate::forUser($viewer)->allows('view', $device)) {
+                        continue;
+                    }
+                    $devices[] = $device;
+                    $lid = is_numeric($device->location_id ?? null) ? (int) $device->location_id : 0;
+                    if ($lid > 0) {
+                        $locIds[$lid] = $lid;
+                    }
+                }
+            }, 'device_id');
 
         $locationNames = [];
         try {
-            if (class_exists(Location::class)) {
-                $locIds = $devices->pluck('location_id')->filter(static fn ($id): bool => is_numeric($id) && (int) $id > 0)->unique()->values()->all();
-                if ($locIds !== []) {
-                    $locationNames = Location::query()->whereIn('id', $locIds)->pluck('location', 'id')->all();
-                }
+            if ($locIds !== [] && class_exists(Location::class)) {
+                $locationNames = Location::query()->whereIn('id', array_values($locIds))->pluck('location', 'id')->all();
             }
         } catch (\Throwable) {
             $locationNames = [];
@@ -453,6 +463,8 @@ final class SiteRegionalOverviewService
         $healthyCount = 0;
         $delayedCount = 0;
         $silentCount = 0;
+        $notCheckedCount = 0;
+        $maintenanceCount = 0;
         $unknownCount = 0;
         $idleCount = 0;
         $downCount = 0;
@@ -462,9 +474,6 @@ final class SiteRegionalOverviewService
         $unavailableActiveCount = 0;
 
         foreach ($devices as $device) {
-            if (! Gate::forUser($viewer)->allows('view', $device)) {
-                continue;
-            }
             $resolved = $this->resolver->resolve($device);
             if ($resolved === null || empty($resolved['ip'])) {
                 continue;
@@ -484,9 +493,9 @@ final class SiteRegionalOverviewService
                 : null;
 
             $isActive = in_array($status, ['healthy', 'delayed'], true);
-            $isUnknown = $status === 'unknown';
+            $isUnknown = in_array($status, ['unknown', 'not_checked'], true);
             $isSilent = $status === 'no_flows';
-            $isExpected = ! in_array($status, ['not_configured', 'unknown'], true);
+            $isExpected = ! in_array($status, ['not_configured', 'unknown', 'maintenance'], true);
 
             if ($status === 'healthy') {
                 $healthyCount++;
@@ -508,6 +517,11 @@ final class SiteRegionalOverviewService
                 }
             } elseif ($status === 'no_flows') {
                 $silentCount++;
+            } elseif ($status === 'not_checked') {
+                $notCheckedCount++;
+                $unknownCount++;
+            } elseif ($status === 'maintenance') {
+                $maintenanceCount++;
             } elseif ($status === 'unknown') {
                 $unknownCount++;
             } elseif ($status === 'idle') {
@@ -576,7 +590,7 @@ final class SiteRegionalOverviewService
         ));
 
         if ($totalMapped > 0) {
-            $selected = GlobalTrafficService::selectExporters($mappedByCanonical, $observedRates, GlobalTrafficService::MAX_EXPORTERS);
+            $selected = GlobalTrafficService::selectExporters($mappedByCanonical, $observedRates);
             $includedExporters = count($selected);
             $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
             $modesByIp = RecordMode::modesByExporterIp($selected);
@@ -704,10 +718,15 @@ final class SiteRegionalOverviewService
             'healthyExporters' => $healthyCount,
             'delayedExporters' => $delayedCount,
             'silentExporters' => $silentCount,
+            'notCheckedExporters' => $notCheckedCount,
+            'maintenanceExporters' => $maintenanceCount,
             'unknownExporters' => $unknownCount,
             'idleExporters' => $idleCount,
             'downExporters' => $downCount,
             'attentionExporters' => $attentionCount,
+            'checkedLabel' => (string) ($health['checkedLabel'] ?? ''),
+            'snapshotStale' => ! empty($health['snapshotStale']),
+            'snapshotError' => $health['snapshotError'] ?? null,
             'knownAvailable' => $knownAvailable,
             'knownMessage' => $knownMessage,
             'collectorReachable' => $collectorReachable,

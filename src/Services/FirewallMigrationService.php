@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 use App\Models\Device;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 
@@ -512,29 +513,36 @@ final class FirewallMigrationService
 
         $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, null, null);
-        $devices = $deviceQuery->limit(500)->get(['device_id', 'hostname', 'ip', 'sysName']);
-
         $exporterIps = [];
         $exporterEntries = [];
-        foreach ($devices as $d) {
-            $res = $this->resolver->resolve($d);
-            if ($res !== null && ! empty($res['ip'])) {
-                $ipStr = (string) $res['ip'];
-                if (! isset($exporterEntries[$ipStr])) {
-                    $exporterIps[] = $ipStr;
-                    $exporterEntries[$ipStr] = ['ip' => $ipStr, 'device_id' => (int) $d->device_id];
+        $deviceQuery
+            ->select(['device_id', 'hostname', 'ip', 'sysName'])
+            ->orderBy('device_id')
+            ->chunkById(500, function ($devices) use ($viewer, &$exporterIps, &$exporterEntries): void {
+                foreach ($devices as $d) {
+                    if (! Gate::forUser($viewer)->allows('view', $d)) {
+                        continue;
+                    }
+                    $res = $this->resolver->resolve($d);
+                    if ($res !== null && ! empty($res['ip'])) {
+                        $ipStr = (string) $res['ip'];
+                        if (! isset($exporterEntries[$ipStr])) {
+                            $exporterIps[] = $ipStr;
+                            $exporterEntries[$ipStr] = ['ip' => $ipStr, 'device_id' => (int) $d->device_id];
+                        }
+                    }
                 }
-            }
-        }
+            }, 'device_id');
         $exporterIps = array_values(array_unique($exporterIps));
         if ($exporterIps === []) {
-            return ['ok' => false, 'message' => 'No mapped Akvorado exporters found in the selected scope.'];
+            return ['ok' => false, 'message' => 'No access to any switch', 'totalExporters' => 0, 'includedExporters' => 0];
         }
 
-        $selectedExporters = array_slice($exporterIps, 0, 50);
-        $selectedEntries = array_slice(array_values($exporterEntries), 0, 50);
-        $mayDoubleCount = RecordMode::modesByExporterIp($selectedEntries) !== [];
-        $scopeFilter = FlowQuery::multiExporterFilter($selectedExporters, []);
+        $selectedExporters = $exporterIps;
+        $selectedEntries = array_values($exporterEntries);
+        $modesByIp = RecordMode::modesByExporterIp($selectedEntries);
+        $mayDoubleCount = $modesByIp !== [];
+        $scopeFilter = FlowQuery::multiExporterFilter($selectedExporters, [], $modesByIp);
         $ipOrCidrClause = static fn (string $field, string $addr): string => $field.(str_contains($addr, '/') ? ' << ' : ' = ').$addr;
         $srcClauses = array_map(static fn (array $s): string => $ipOrCidrClause('SrcAddr', $s['cidr']), $sourceSpecs);
         $filter = '('.$scopeFilter.') AND ('.implode(' OR ', $srcClauses).')';

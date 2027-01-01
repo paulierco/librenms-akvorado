@@ -7,9 +7,15 @@
     $hiddenUncfg = (int) ($hiddenUnconfiguredCount ?? 0);
     $totalUncfg = (int) ($unconfiguredCount ?? $hiddenUncfg);
     $showingUncfg = !empty($showingUnconfigured);
+    $invCounts = is_array($summaryCounts ?? null) ? $summaryCounts : ['total' => 0, 'sending' => 0, 'no_flows' => 0, 'not_checked' => 0, 'maintenance' => 0, 'not_configured' => 0];
+    $stateVal = isset($stateFilter) ? (string) $stateFilter : 'all';
+    $curPage = isset($page) ? (int) $page : 1;
+    $numPages = isset($totalPages) ? (int) $totalPages : 1;
+    $totFiltered = isset($totalFiltered) ? (int) $totalFiltered : count($rows);
     $invParams = array_filter([
         'q' => $search !== '' ? $search : null,
-        'sort' => ($sort ?? 'hostname') !== 'hostname' ? $sort : null,
+        'sort' => ($sort ?? 'status') !== 'status' ? $sort : null,
+        'state' => $stateVal !== 'all' ? $stateVal : null,
         'observed' => !empty($observedOnly) ? '1' : null,
         'show_unconfigured' => $showUncfg ? '1' : null,
         'location_id' => $locationId ?? null,
@@ -32,10 +38,24 @@
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong>Akvorado — Exporter Inventory</strong>
-            <small class="text-muted">40 authorized devices per page</small>
+            <small class="text-muted">{{ $checkedLabel ?? '' }} · 50 authorized devices per page</small>
         </div>
         <div class="panel-body">
-            <p class="text-muted">Showing authorized LibreNMS devices only (40 per page). Two independent facts are reported per device: <strong>known to Akvorado</strong> (its exporter widget lists identities, including historical names and addresses) and <strong>Sending flows now</strong> (the exporter address observed in the last {{ $observedMinutes }} minutes of flow data). Neither fact alone proves the other; absence from both does not prove export is disabled.</p>
+            @if(!empty($snapshotStale))
+                <div class="alert alert-warning" role="status">
+                    <strong>Showing older snapshot:</strong> {{ $checkedLabel ?? 'Age unknown' }}.
+                    @if(!empty($snapshotError)) {{ $snapshotError }} @endif
+                </div>
+            @endif
+            <div style="font-size:12px;margin-bottom:10px" class="text-muted">
+                <strong>{{ (int) $invCounts['total'] }}</strong> total ·
+                <strong>{{ (int) $invCounts['sending'] }}</strong> sending ·
+                <strong>{{ (int) $invCounts['no_flows'] }}</strong> no flows ·
+                <strong>{{ (int) $invCounts['not_checked'] }}</strong> not checked ·
+                <strong>{{ (int) $invCounts['maintenance'] }}</strong> in maintenance ·
+                <strong>{{ (int) $invCounts['not_configured'] }}</strong> not configured
+            </div>
+            <p class="text-muted">Showing authorized LibreNMS devices only (50 per page). Two independent facts are reported per device: <strong>known to Akvorado</strong> (its exporter widget lists identities, including historical names and addresses) and <strong>Sending flows now</strong> (the exporter address observed in the last {{ $observedMinutes }} minutes of flow data). Neither fact alone proves the other; absence from both does not prove export is disabled.</p>
             @unless($available)<div class="alert alert-warning">{{ $notice }} No exporter absence can be inferred.</div>@endunless
             @unless($observedAvailable)<div class="alert alert-warning">{{ $observedNotice }} Flow activity is not described as absent.</div>@endunless
             @if(!empty($unavailableBitrateCount) && $observedAvailable)
@@ -47,11 +67,23 @@
             <form method="GET" action="{{ route('akvorado.exporters') }}" class="form-inline" style="margin-bottom:15px;display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center">
                 @if($showUncfg)<input type="hidden" name="show_unconfigured" value="1">@endif
                 <label class="sr-only" for="akv-search">Device search</label>
-                <input id="akv-search" class="form-control input-sm" type="search" name="q" maxlength="80" value="{{ $search }}" placeholder="Hostname, display, or sysName" style="width:260px;max-width:100%" />
+                <input id="akv-search" class="form-control input-sm" type="search" name="q" maxlength="80" value="{{ $search }}" placeholder="Name, flow address, or site" style="width:240px;max-width:100%" />
+                <label class="sr-only" for="akv-state">State filter</label>
+                <select id="akv-state" class="form-control input-sm" name="state">
+                    <option value="all" @selected($stateVal === 'all')>All states</option>
+                    <option value="no_flows" @selected($stateVal === 'no_flows')>No flows ({{ (int) $invCounts['no_flows'] }})</option>
+                    <option value="not_checked" @selected($stateVal === 'not_checked')>Not checked ({{ (int) $invCounts['not_checked'] }})</option>
+                    <option value="maintenance" @selected($stateVal === 'maintenance')>In maintenance ({{ (int) $invCounts['maintenance'] }})</option>
+                    <option value="sending" @selected($stateVal === 'sending')>Sending ({{ (int) $invCounts['sending'] }})</option>
+                    <option value="not_configured" @selected($stateVal === 'not_configured')>Not configured ({{ (int) $invCounts['not_configured'] }})</option>
+                </select>
                 <label class="sr-only" for="akv-sort">Sort order</label>
                 <select id="akv-sort" class="form-control input-sm" name="sort">
-                    <option value="hostname" @selected(($sort ?? 'hostname') === 'hostname')>Sort: Hostname</option>
-                    <option value="traffic" @selected(($sort ?? 'hostname') === 'traffic')>Sort: Busiest exporters</option>
+                    <option value="status" @selected(($sort ?? 'status') === 'status')>Sort: Problems first</option>
+                    <option value="hostname" @selected(($sort ?? 'status') === 'hostname')>Sort: Hostname</option>
+                    <option value="ip" @selected(($sort ?? 'status') === 'ip')>Sort: Flow address</option>
+                    <option value="site" @selected(($sort ?? 'status') === 'site')>Sort: Site</option>
+                    <option value="traffic" @selected(($sort ?? 'status') === 'traffic')>Sort: Busiest exporters</option>
                 </select>
                 @if(!empty($locations))
                     <label class="sr-only" for="akv-inv-loc">Location</label>
@@ -99,7 +131,7 @@
                 <div class="alert alert-info">Evaluated the first 2,000 authorized devices alphabetically. Narrow the search filter if your inventory is larger.</div>
             @endif
             <div class="table-responsive"><table class="table table-striped table-hover">
-                <thead><tr><th>LibreNMS device</th><th>OS</th><th>Exporter candidate IP</th><th>Mapping</th><th>Known to Akvorado</th><th>Sending flows now</th><th class="text-right">Recent L3 traffic</th></tr></thead>
+                <thead><tr><th>LibreNMS device</th><th>Site</th><th>OS</th><th>Exporter candidate IP</th><th>Mapping</th><th>Known to Akvorado</th><th>Sending flows now</th><th class="text-right">Recent L3 traffic</th></tr></thead>
                 <tbody>
                     @forelse($rows as $row)
                     @php
@@ -111,7 +143,13 @@
                         $devHost = $hostCell::describe($devIp !== '' ? $devIp : $displayName, $displayName, $devUrl);
                     @endphp
                     <tr>
-                        <td style="max-width:260px">@include('akvorado-flow::partials.host-cell', ['host' => $devHost])</td>
+                        <td style="max-width:260px">
+                            @include('akvorado-flow::partials.host-cell', ['host' => $devHost])
+                            @if(!empty($entry['duplicateNote']))
+                                <div class="text-warning" style="font-size:11px;margin-top:2px">{{ $entry['duplicateNote'] }}</div>
+                            @endif
+                        </td>
+                        <td style="white-space:nowrap">{{ ($entry['site'] ?? '') !== '' ? $entry['site'] : '—' }}</td>
                         <td>{{ $dev->os ?: 'Unknown' }}</td>
                         <td><code>{{ $entry['ip'] ?? 'Not mapped' }}</code></td>
                         <td>{{ $entry['mapping'] ?? '—' }}</td>
@@ -129,12 +167,17 @@
                             @endif
                         </td>
                         <td>
-                            @switch($entry['activity'] ?? 'unknown')
-                                @case('observed') <span class="label label-success">Observed sending</span> @break
-                                @case('not_observed') <span class="label label-default">Not observed</span> @break
-                                @case('unmapped') <span class="label label-default">No mapping</span> @break
-                                @default <span class="label label-warning">Unknown</span>
-                            @endswitch
+                            @if(($entry['state'] ?? '') === 'maintenance')
+                                <span class="label label-info">In maintenance</span>
+                            @else
+                                @switch($entry['activity'] ?? 'unknown')
+                                    @case('observed') <span class="label label-success">Observed sending</span> @break
+                                    @case('not_observed') <span class="label label-default">No flows</span> @break
+                                    @case('not_checked') <span class="label label-warning">Not checked</span> @break
+                                    @case('unmapped') <span class="label label-default">No mapping</span> @break
+                                    @default <span class="label label-warning">Not checked</span>
+                                @endswitch
+                            @endif
                         </td>
                         <td class="text-right text-nowrap">
                             @if(!empty($entry['rateUnavailable']))
@@ -153,7 +196,7 @@
                         </td>
                     </tr>
                     @empty
-                    <tr><td colspan="7" class="text-muted">{{ $hiddenUncfg > 0 ? 'No configured or active exporters match the filter.' : 'No authorized devices match the filter.' }}</td></tr>
+                    <tr><td colspan="8" class="text-muted">{{ $hiddenUncfg > 0 ? 'No configured or active exporters match the filter.' : 'No authorized devices match the filter.' }}</td></tr>
                     @endforelse
                 </tbody>
             </table></div>

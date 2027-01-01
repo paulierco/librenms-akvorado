@@ -432,6 +432,12 @@ final class AkvoradoClient
         return $results;
     }
 
+    /** True when an exception represents an HTTP 400, 413, or 414 query-size refusal. */
+    public static function isQuerySizeRefused(\Throwable $e): bool
+    {
+        return preg_match('/HTTP\s+(400|413|414)\b/i', $e->getMessage()) === 1;
+    }
+
     private function timeoutSeconds(): int
     {
         return max(1, min(60, (int) config('akvorado-flow.timeout_seconds', 7)));

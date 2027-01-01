@@ -330,35 +330,38 @@ final class PathInvestigationService
         $mapped = [];
         $deviceQuery = Device::query()->where('disabled', 0)->hasAccess($viewer);
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId);
-        $devices = $deviceQuery->orderBy('hostname')->get(['device_id', 'hostname', 'sysName', 'display', 'ip']);
-
-        foreach ($devices as $device) {
-            if (! Gate::forUser($viewer)->allows('view', $device)) {
-                continue;
-            }
-            $resolved = $this->resolver->resolve($device);
-            if ($resolved === null || empty($resolved['ip'])) {
-                continue;
-            }
-            $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
-            if ($canonical === null || isset($mapped[$canonical])) {
-                continue;
-            }
-            $mapped[$canonical] = [
-                'ip' => (string) $resolved['ip'],
-                'device_id' => (int) $device->device_id,
-                'hostname' => trim((string) ($device->display ?: $device->hostname ?: 'Device #'.$device->device_id)),
-            ];
-        }
+        $deviceQuery
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'ip'])
+            ->orderBy('device_id')
+            ->chunkById(500, function ($devices) use ($viewer, &$mapped): void {
+                foreach ($devices as $device) {
+                    if (! Gate::forUser($viewer)->allows('view', $device)) {
+                        continue;
+                    }
+                    $resolved = $this->resolver->resolve($device);
+                    if ($resolved === null || empty($resolved['ip'])) {
+                        continue;
+                    }
+                    $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
+                    if ($canonical === null || isset($mapped[$canonical])) {
+                        continue;
+                    }
+                    $mapped[$canonical] = [
+                        'ip' => (string) $resolved['ip'],
+                        'device_id' => (int) $device->device_id,
+                        'hostname' => trim((string) ($device->display ?: $device->hostname ?: 'Device #'.$device->device_id)),
+                    ];
+                }
+            }, 'device_id');
 
         if ($mapped === []) {
-            return ['ok' => true, 'empty' => true, 'message' => 'No authorized LibreNMS devices in this scope have an Akvorado exporter mapping.'];
+            return ['ok' => true, 'empty' => true, 'message' => 'No access to any switch', 'includedExporters' => 0, 'totalMapped' => 0];
         }
 
-        $observedProbe = $this->inventory->observedAddresses();
-        $selected = GlobalTrafficService::selectExporters($mapped, $observedProbe['rates'] ?? [], GlobalTrafficService::MAX_EXPORTERS);
+        $selected = GlobalTrafficService::selectExporters($mapped, []);
         $exporterIps = array_values(array_map(static fn (array $e): string => $e['ip'], $selected));
-        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, []);
+        $modesByIp = RecordMode::modesByExporterIp($selected);
+        $scopeFilter = FlowQuery::multiExporterFilter($exporterIps, [], $modesByIp);
         $fwdFilter = $scopeFilter.sprintf(' AND SrcAddr = %s AND DstAddr = %s', $srcIp, $dstIp);
         $revFilter = $scopeFilter.sprintf(' AND SrcAddr = %s AND DstAddr = %s', $dstIp, $srcIp);
 

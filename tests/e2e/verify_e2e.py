@@ -1708,7 +1708,31 @@ def run_auto_fleet_phase(args: argparse.Namespace) -> dict[str, Any]:
         raise CheckFailure(f"Bulk set_auto returned HTTP {st_b2}")
     print("PASS v0.40.0 Admin Overview page (KPIs, 3-page pagination, filters, bulk actions)", flush=True)
 
-    # 7. Akvorado stopped during a run -> ZERO mode changes!
+    # 7b. v0.42.0 120+ switch real-system verification (FleetSnapshot, pagination, API, global)
+    fleet_out = run_lnms(["php", "/opt/librenms/artisan", "akvorado:refresh-fleet"])
+    if "Fleet snapshot refreshed:" not in fleet_out:
+        raise CheckFailure(f"v0.42.0 akvorado:refresh-fleet failed: {fleet_out}")
+    st_hlth, body_hlth, _ = admin_sess.get("/plugin/akvorado/health")
+    vis_hlth = visible_html_text(body_hlth)
+    if st_hlth != 200 or "Checked " not in vis_hlth or "50 per page" not in vis_hlth:
+        raise CheckFailure(f"v0.42.0 Exporter Health missing Checked/pagination on 120+ switches (HTTP {st_hlth})")
+    st_inv, body_inv, _ = admin_sess.get("/plugin/akvorado/exporters")
+    vis_inv = visible_html_text(body_inv)
+    if st_inv != 200 or "Checked " not in vis_inv or "50 authorized devices per page" not in vis_inv:
+        raise CheckFailure(f"v0.42.0 Exporters list missing Checked/50-per-page on 120+ switches (HTTP {st_inv})")
+    st_gl, body_gl, _ = admin_sess.get("/plugin/akvorado/global?period=60")
+    vis_gl = visible_html_text(body_gl)
+    if st_gl != 200 or "Showing the top 50 observed exporters" in vis_gl:
+        raise CheckFailure(f"v0.42.0 Global Top Talkers failed or still capped at 50 (HTTP {st_gl})")
+    st_meta, body_meta, _ = admin_sess.get("/plugin/akvorado/metadata/exporters")
+    if st_meta == 200:
+        meta_json = json.loads(body_meta)
+        for mk in ("total", "last_page", "has_more"):
+            if mk not in meta_json:
+                raise CheckFailure(f"v0.42.0 metadata feed missing {mk}")
+    print(f"PASS v0.42.0 120+ switch real-system check: {fleet_out.strip()}", flush=True)
+
+    # 8. Akvorado stopped during a run -> ZERO mode changes!
     insp_before_outage = json.loads(run_lnms(["php", "/src/e2e/seed_librenms.php", "inspect-auto-fleet"]))
     subprocess.run(["docker", "compose", "-f", args.compose_file, "-p", args.project, "stop", "akvorado-console"], check=True)
     try:

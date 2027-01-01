@@ -79,6 +79,62 @@ namespace App\Models {
             $this->rows = array_values($rows);
         }
 
+        public function join($table, $first, $operator = null, $second = null, $type = 'inner', $where = false): static
+        {
+            if ($table === 'devices') {
+                $devsById = [];
+                foreach (Device::$records as $d) {
+                    $devsById[(int) $d->device_id] = $d;
+                }
+                $joined = [];
+                foreach ($this->rows as $row) {
+                    $d = $devsById[(int) ($row->device_id ?? 0)] ?? null;
+                    if ($d === null) {
+                        continue;
+                    }
+                    $copy = clone $row;
+                    $copy->{'devices.device_id'} = $d->device_id;
+                    $copy->{'devices.disabled'} = $d->disabled ?? 0;
+                    $copy->{'devices.hostname'} = $d->hostname ?? '';
+                    $copy->{'devices.display'} = $d->display ?? '';
+                    $copy->{'devices.sysName'} = $d->sysName ?? '';
+                    $copy->dev_hostname = $d->hostname ?? '';
+                    $copy->dev_display = $d->display ?? '';
+                    $copy->dev_sysName = $d->sysName ?? '';
+                    $joined[] = $copy;
+                }
+                $this->rows = $joined;
+            }
+            return $this;
+        }
+
+        public function whereDoesntHave($relation, ?\Closure $callback = null): static
+        {
+            if ($relation === 'ports') {
+                $hasPorts = [];
+                foreach (Port::$records as $p) {
+                    if (empty($p->deleted)) {
+                        $hasPorts[(int) $p->device_id] = true;
+                    }
+                }
+                $this->rows = array_values(array_filter(
+                    $this->rows,
+                    static fn (object $r): bool => ! isset($hasPorts[(int) ($r->device_id ?? 0)])
+                ));
+            }
+            return $this;
+        }
+
+        public function chunkById($count, callable $callback, $column = null, $alias = null): bool
+        {
+            foreach (array_chunk($this->rows, max(1, (int) $count)) as $c) {
+                if ($callback($c) === false) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         public function where($column, $operator = null, $value = null, $boolean = 'and'): static
         {
             if ($column instanceof \Closure) {
@@ -97,8 +153,13 @@ namespace App\Models {
                 $value = $operator;
                 $operator = '=';
             }
-            $this->rows = array_values(array_filter($this->rows, static function (object $row) use ($column, $operator, $value): bool {
-                $actual = $row->{$column} ?? null;
+            $prop = is_string($column) && str_starts_with($column, 'ports.') ? substr($column, 6) : $column;
+            $this->rows = array_values(array_filter($this->rows, static function (object $row) use ($prop, $operator, $value): bool {
+                $actual = $row->{$prop} ?? null;
+                if (strtolower((string) $operator) === 'like') {
+                    $needle = str_replace(['%', '_'], ['', ''], (string) $value);
+                    return $needle === '' || str_contains(mb_strtolower((string) $actual, 'UTF-8'), mb_strtolower($needle, 'UTF-8'));
+                }
                 return match ($operator) {
                     '!=' => $actual != $value,
                     '>' => $actual > $value,
@@ -153,8 +214,9 @@ namespace App\Models {
 
         public function orderBy($column, $direction = 'asc'): static
         {
-            usort($this->rows, static function (object $a, object $b) use ($column, $direction): int {
-                $cmp = strnatcasecmp((string) ($a->{$column} ?? ''), (string) ($b->{$column} ?? ''));
+            $prop = is_string($column) && str_starts_with($column, 'ports.') ? substr($column, 6) : $column;
+            usort($this->rows, static function (object $a, object $b) use ($prop, $direction): int {
+                $cmp = strnatcasecmp((string) ($a->{$prop} ?? ''), (string) ($b->{$prop} ?? ''));
                 return strtolower((string) $direction) === 'desc' ? -$cmp : $cmp;
             });
             return $this;
@@ -163,6 +225,11 @@ namespace App\Models {
         public function limit($value): static
         {
             $this->rowLimit = (int) $value;
+            return $this;
+        }
+
+        public function select(...$columns): static
+        {
             return $this;
         }
 
@@ -203,18 +270,27 @@ namespace App\Models {
 
         public function __construct(private readonly object $row) {}
 
-        public function where(string $col, mixed $val): self
+        public function where(string $col, mixed $opOrVal, mixed $val = null): self
         {
             $this->hasClause = true;
-            if (($this->row->{$col} ?? null) == $val) {
+            $op = func_num_args() >= 3 ? strtolower((string) $opOrVal) : '=';
+            $target = func_num_args() >= 3 ? $val : $opOrVal;
+            $prop = str_starts_with($col, 'ports.') ? substr($col, 6) : $col;
+            $actual = $this->row->{$prop} ?? null;
+            if ($op === 'like') {
+                $needle = str_replace(['%', '_'], ['', ''], (string) $target);
+                if ($needle === '' || str_contains(mb_strtolower((string) $actual, 'UTF-8'), mb_strtolower($needle, 'UTF-8'))) {
+                    $this->hit = true;
+                }
+            } elseif ($actual == $target) {
                 $this->hit = true;
             }
             return $this;
         }
 
-        public function orWhere(string $col, mixed $val): self
+        public function orWhere(string $col, mixed $opOrVal, mixed $val = null): self
         {
-            return $this->where($col, $val);
+            return func_num_args() >= 3 ? $this->where($col, $opOrVal, $val) : $this->where($col, $opOrVal);
         }
 
         public function matched(): bool
@@ -758,7 +834,7 @@ namespace {
         $dims = is_array($payload['dimensions'] ?? null) ? $payload['dimensions'] : [];
         $units = (string) ($payload['units'] ?? 'l3bps');
 
-        if ($akvState->failUnknownIn && $filter === 'InIfName = ""') {
+        if ($akvState->failUnknownIn && str_contains($filter, 'InIfName = ""')) {
             return $httpFactory::response(['error' => 'upstream query failed'], 500);
         }
 
@@ -1464,6 +1540,7 @@ namespace {
     $setPluginState(true, 1, 'https://akvorado.example.net', '{}');
     $akvState->forceDown = true;
     $cacheRepo->flush();
+    \LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::clearRuntimeCache();
     $downTraffic = $statelessReq('tools/call', ['name' => 'get_traffic', 'arguments' => ['device_id' => 10, 'period' => 60]], 71);
     $downHealth = $statelessReq('tools/call', ['name' => 'get_exporter_health', 'arguments' => []], 72);
     $akvState->forceDown = false;

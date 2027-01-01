@@ -33,6 +33,12 @@ if (! class_exists(DoubleCountingCheckService::class, false) && is_file(__DIR__.
 if (! class_exists(CacheTtl::class, false) && is_file(__DIR__.'/CacheTtl.php')) {
     require_once __DIR__.'/CacheTtl.php';
 }
+if (! class_exists(FleetSnapshot::class, false) && is_file(__DIR__.'/FleetSnapshot.php')) {
+    require_once __DIR__.'/FleetSnapshot.php';
+}
+if (! class_exists(DeviceMaintenance::class, false) && is_file(__DIR__.'/DeviceMaintenance.php')) {
+    require_once __DIR__.'/DeviceMaintenance.php';
+}
 
 final class ExporterHealthService
 {
@@ -45,6 +51,7 @@ final class ExporterHealthService
         private readonly AkvoradoClient $client,
         private readonly ExporterResolver $resolver,
         private readonly ExporterInventory $inventory,
+        private readonly ?FleetSnapshot $fleetSnapshot = null,
     ) {}
 
     /**
@@ -220,7 +227,7 @@ final class ExporterHealthService
                     'status' => 'delayed',
                     'label' => 'Delayed',
                     'severity' => 1,
-                    'reason' => sprintf('Last flow received %s ago.', self::formatAge($ageSeconds)),
+                    'reason' => sprintf('Last flow received %s.', self::formatAge($ageSeconds)),
                     'suggestDoubleCountCheck' => false,
                 ];
             }
@@ -321,18 +328,20 @@ final class ExporterHealthService
     }
 
     /**
-     * Order exporter health rows so actionable issues come first, followed by active Healthy
-     * exporters, then Idle/Down, and Not Configured devices at the very bottom.
+     * Order exporter health rows problems-first:
+     *   No flows -> Delayed -> Not checked -> Unknown -> In maintenance -> Healthy -> Idle -> Device down -> Not configured.
      *
      * @param list<array<string,mixed>> $rows
      * @return list<array<string,mixed>>
      */
-    public static function sortRows(array $rows): array
+    public static function sortRows(array $rows, string $sortBy = 'status'): array
     {
         $rank = static fn (string $status): int => match ($status) {
-            'no_flows' => 6,
+            'no_flows' => 8,
+            'delayed' => 7,
+            'not_checked' => 6,
             'unknown' => 5,
-            'delayed' => 4,
+            'maintenance' => 4,
             'healthy' => 3,
             'idle' => 2,
             'device_down' => 1,
@@ -340,7 +349,29 @@ final class ExporterHealthService
             default => 0,
         };
 
-        usort($rows, static function (array $a, array $b) use ($rank): int {
+        usort($rows, static function (array $a, array $b) use ($rank, $sortBy): int {
+            if ($sortBy === 'hostname') {
+                return strnatcasecmp((string) ($a['hostname'] ?? ''), (string) ($b['hostname'] ?? ''));
+            }
+            if ($sortBy === 'ip') {
+                return strnatcasecmp((string) ($a['ip'] ?? ''), (string) ($b['ip'] ?? ''))
+                    ?: strnatcasecmp((string) ($a['hostname'] ?? ''), (string) ($b['hostname'] ?? ''));
+            }
+            if ($sortBy === 'site') {
+                return strnatcasecmp((string) ($a['site'] ?? ''), (string) ($b['site'] ?? ''))
+                    ?: strnatcasecmp((string) ($a['hostname'] ?? ''), (string) ($b['hostname'] ?? ''));
+            }
+            if ($sortBy === 'bitrate') {
+                $ba = isset($a['bitrate_bps']) && is_numeric($a['bitrate_bps']) ? (float) $a['bitrate_bps'] : -1.0;
+                $bb = isset($b['bitrate_bps']) && is_numeric($b['bitrate_bps']) ? (float) $b['bitrate_bps'] : -1.0;
+                return ($bb <=> $ba) ?: strnatcasecmp((string) ($a['hostname'] ?? ''), (string) ($b['hostname'] ?? ''));
+            }
+            if ($sortBy === 'age') {
+                $aa = isset($a['age_seconds']) && is_numeric($a['age_seconds']) ? (int) $a['age_seconds'] : -1;
+                $ab = isset($b['age_seconds']) && is_numeric($b['age_seconds']) ? (int) $b['age_seconds'] : -1;
+                return ($ab <=> $aa) ?: strnatcasecmp((string) ($a['hostname'] ?? ''), (string) ($b['hostname'] ?? ''));
+            }
+
             $ra = $rank((string) ($a['status'] ?? ''));
             $rb = $rank((string) ($b['status'] ?? ''));
             if ($ra !== $rb) {
@@ -367,14 +398,14 @@ final class ExporterHealthService
     }
 
     /**
-     * Filter exporter health rows by status tab while hiding "not_configured" devices
-     * by default on the "all" view. Unknown, failing, delayed, idle, and down exporters
-     * are never hidden; selecting the explicit "not_configured" status filter always shows them.
+     * Filter exporter health rows by status tab and optional server-side search query
+     * (name, flow address, or site) while hiding "not_configured" devices by default
+     * on the "all" view unless explicitly searching or toggling them visible.
      *
      * @param list<array<string,mixed>> $rows
      * @return array{rows:list<array<string,mixed>>,hiddenCount:int,unconfiguredCount:int,showingUnconfigured:bool}
      */
-    public static function filterVisibleRows(array $rows, string $statusFilter = 'all', bool $showUnconfigured = false): array
+    public static function filterVisibleRows(array $rows, string $statusFilter = 'all', bool $showUnconfigured = false, string $search = '', string $sortBy = 'status'): array
     {
         $unconfiguredCount = 0;
         foreach ($rows as $row) {
@@ -383,14 +414,27 @@ final class ExporterHealthService
             }
         }
 
+        $needle = mb_strtolower(trim($search), 'UTF-8');
+        $matchesSearch = static function (array $row) use ($needle): bool {
+            if ($needle === '') {
+                return true;
+            }
+            $hay = mb_strtolower(
+                (string) ($row['hostname'] ?? '').' '.(string) ($row['ip'] ?? '').' '.(string) ($row['site'] ?? '').' '.(string) ($row['duplicate_note'] ?? ''),
+                'UTF-8'
+            );
+
+            return str_contains($hay, $needle);
+        };
+
         if ($statusFilter === 'not_configured') {
             $matched = array_values(array_filter(
                 $rows,
-                static fn (array $row): bool => ($row['status'] ?? '') === 'not_configured'
+                static fn (array $row): bool => ($row['status'] ?? '') === 'not_configured' && $matchesSearch($row)
             ));
 
             return [
-                'rows' => $matched,
+                'rows' => self::sortRows($matched, $sortBy),
                 'hiddenCount' => 0,
                 'unconfiguredCount' => $unconfiguredCount,
                 'showingUnconfigured' => false,
@@ -398,29 +442,34 @@ final class ExporterHealthService
         }
 
         if ($statusFilter !== 'all') {
-            $matched = array_values(array_filter($rows, static function (array $row) use ($statusFilter): bool {
+            $matched = array_values(array_filter($rows, static function (array $row) use ($statusFilter, $matchesSearch): bool {
+                if (! $matchesSearch($row)) {
+                    return false;
+                }
                 $status = (string) ($row['status'] ?? '');
                 if ($statusFilter === 'attention') {
-                    return in_array($status, ['no_flows', 'delayed', 'unknown'], true);
+                    return in_array($status, ['no_flows', 'delayed', 'not_checked', 'unknown'], true);
                 }
 
                 return $status === $statusFilter;
             }));
 
             return [
-                'rows' => $matched,
+                'rows' => self::sortRows($matched, $sortBy),
                 'hiddenCount' => 0,
                 'unconfiguredCount' => $unconfiguredCount,
                 'showingUnconfigured' => false,
             ];
         }
 
-        if ($showUnconfigured) {
+        if ($showUnconfigured || $needle !== '') {
+            $matched = array_values(array_filter($rows, $matchesSearch));
+
             return [
-                'rows' => array_values($rows),
+                'rows' => self::sortRows($matched, $sortBy),
                 'hiddenCount' => 0,
                 'unconfiguredCount' => $unconfiguredCount,
-                'showingUnconfigured' => $unconfiguredCount > 0,
+                'showingUnconfigured' => $unconfiguredCount > 0 && $showUnconfigured,
             ];
         }
 
@@ -430,7 +479,7 @@ final class ExporterHealthService
         ));
 
         return [
-            'rows' => $visible,
+            'rows' => self::sortRows($visible, $sortBy),
             'hiddenCount' => $unconfiguredCount,
             'unconfiguredCount' => $unconfiguredCount,
             'showingUnconfigured' => false,
@@ -684,179 +733,203 @@ final class ExporterHealthService
         float $unknownPctWarn = self::DEFAULT_UNKNOWN_PCT_WARN
     ): array {
         $now = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
-        $nowTs = $now->getTimestamp();
-        $endIso = $now->format('Y-m-d\TH:i:s\Z');
-        $startDt = $now->sub(new \DateInterval('PT60M'));
-        $startTs = $startDt->getTimestamp();
-        $startIso = $startDt->format('Y-m-d\TH:i:s\Z');
+        $nowTs = FleetSnapshot::$nowOverride ?? $now->getTimestamp();
 
-        // 1. Collector health & per-exporter flow telemetry (3 parallel cached queries).
-        $exporterLimit = $this->client->boundedLimit(250);
-        $cacheTtl = max(15, min(120, (int) config('akvorado-flow.cache_seconds', 60)));
-        $cacheKey = 'akvorado-flow-v0346-health:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
-
-        $collectorLastTs = null;
-        $collectorLag = null;
-        $collectorReachable = false;
-        $bpsStats = [];
-        $fpsStats = [];
-        $unkStats = [];
-        $bpsOk = false;
-        $bpsTruncated = false;
-        $unkOk = false;
-        $unkTruncated = false;
-
-        try {
-            $probe = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($startIso, $endIso, $startTs, $nowTs, $exporterLimit): array {
-                $flowLast = $this->client->flowLastTimestamp();
-                $responses = $this->client->postPool([
-                    'bps' => [
-                        'endpoint' => 'graph/line',
-                        'payload' => [
-                            'start' => $startIso, 'end' => $endIso,
-                            'filter' => '', 'dimensions' => ['ExporterAddress'],
-                            'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
-                        ],
-                    ],
-                    'fps' => [
-                        'endpoint' => 'graph/line',
-                        'payload' => [
-                            'start' => $startIso, 'end' => $endIso,
-                            'filter' => '', 'dimensions' => ['ExporterAddress'],
-                            'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'fps', 'points' => 60,
-                        ],
-                    ],
-                    'unknown_in' => [
-                        'endpoint' => 'graph/line',
-                        'payload' => [
-                            'start' => $startIso, 'end' => $endIso,
-                            'filter' => 'InIfName = ""', 'dimensions' => ['ExporterAddress'],
-                            'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
-                        ],
-                    ],
-                ]);
-
-                return [
-                    'flowLast' => $flowLast,
-                    'queryStart' => $startTs,
-                    'queryEnd' => $nowTs,
-                    'bps' => $responses['bps']['ok'] ? $responses['bps']['data'] : null,
-                    'fps' => $responses['fps']['ok'] ? $responses['fps']['data'] : null,
-                    'unknown_in' => $responses['unknown_in']['ok'] ? $responses['unknown_in']['data'] : null,
-                ];
-            }, static fn (array $r): bool => CacheTtl::allResponsesOk($r, ['bps', 'fps', 'unknown_in']));
-
-            $probeStart = is_int($probe['queryStart'] ?? null) ? $probe['queryStart'] : $startTs;
-            $probeEnd = is_int($probe['queryEnd'] ?? null) ? $probe['queryEnd'] : $nowTs;
-            $collectorLastTs = is_int($probe['flowLast'] ?? null) ? $probe['flowLast'] : null;
-            $collectorLag = $collectorLastTs !== null ? max(0, $nowTs - $collectorLastTs) : null;
-            $bpsOk = is_array($probe['bps'] ?? null);
-            $unkOk = is_array($probe['unknown_in'] ?? null);
-            $collectorReachable = $bpsOk || $collectorLastTs !== null;
-            $bpsStats = $bpsOk ? self::extractExporterSeriesStats($probe['bps'], $probeEnd, $probeStart) : [];
-            $fpsStats = is_array($probe['fps'] ?? null) ? self::extractExporterSeriesStats($probe['fps'], $probeEnd, $probeStart) : [];
-            $unkStats = $unkOk ? self::extractExporterSeriesStats($probe['unknown_in'], $probeEnd, $probeStart) : [];
-            $bpsTruncated = $bpsOk && self::isExporterQueryTruncated($probe['bps'], $exporterLimit);
-            $unkTruncated = $unkOk && self::isExporterQueryTruncated($probe['unknown_in'], $exporterLimit);
-        } catch (\Throwable $e) {
-            Log::warning('Akvorado plugin: exporter health probe failed', ['exception_type' => get_class($e)]);
-            $collectorReachable = false;
-        }
-
-        $known = $this->inventory->known();
-        $knownAvailable = ! empty($known['ok']);
-        $knownMessage = $knownAvailable ? '' : (string) ($known['message'] ?? 'Akvorado exporter inventory unavailable; status is unknown.');
-        $knownAddresses = $knownAvailable ? ($known['addresses'] ?? []) : [];
-
-        // 2. Load authorized LibreNMS devices in scope.
+        // 1. Load ALL authorized LibreNMS devices in scope via chunkById (no 2,000 limit).
+        $devices = [];
         $deviceQuery = Device::query()->where('disabled', 0);
         if ($viewer !== null) {
             $deviceQuery->hasAccess($viewer);
         }
         DeviceScope::applyToDeviceQuery($deviceQuery, $locationId, $groupId, $os, $role);
-        $devices = $deviceQuery
-            ->orderBy('hostname')
-            ->limit(2000)
-            ->get(['device_id', 'hostname', 'sysName', 'display', 'ip', 'status', 'os', 'type', 'location_id']);
+        $deviceQuery
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'ip', 'status', 'os', 'type', 'location_id', 'ignore', 'disable_notify'])
+            ->orderBy('device_id')
+            ->chunkById(500, function ($chunk) use ($viewer, &$devices): void {
+                foreach ($chunk as $device) {
+                    if ($viewer !== null && ! Gate::forUser($viewer)->allows('view', $device)) {
+                        continue;
+                    }
+                    $devices[] = $device;
+                }
+            }, 'device_id');
 
-        // 3. Batch-fetch aggregate SNMP interface bitrate per device in a fixed number of SQL queries,
-        //    excluding aggregate ports whose members are known in ports_stack and non-physical ports.
-        $deviceIds = $devices->pluck('device_id')->map(static fn ($id): int => (int) $id)->all();
+        // Build global canonical-IP -> device-ID map (for duplicate-address detection WITHOUT leaking forbidden names).
+        /** @var array<string,list<int>> $allByCanonical */
+        $allByCanonical = [];
+        if ($viewer !== null) {
+            try {
+                Device::query()
+                    ->where('disabled', 0)
+                    ->select(['device_id', 'hostname', 'ip'])
+                    ->orderBy('device_id')
+                    ->chunkById(500, function ($chunk) use (&$allByCanonical): void {
+                        foreach ($chunk as $d) {
+                            $res = $this->resolver->resolve($d);
+                            if ($res === null || empty($res['ip'])) {
+                                continue;
+                            }
+                            $c = ExporterResolver::canonicalIp((string) $res['ip']);
+                            if ($c !== null) {
+                                $allByCanonical[$c][] = (int) $d->device_id;
+                            }
+                        }
+                    }, 'device_id');
+            } catch (\Throwable) {
+                // Fall back to viewer-visible devices only if unrestricted scan fails in minimal stub.
+                $allByCanonical = [];
+            }
+        }
+
+        // Preload location names for all scoped devices in 1 SQL query.
+        $locationNames = [];
+        $locIds = [];
+        foreach ($devices as $d) {
+            $lid = isset($d->location_id) && is_numeric($d->location_id) ? (int) $d->location_id : 0;
+            if ($lid > 0) {
+                $locIds[$lid] = $lid;
+            }
+        }
+        if ($locIds !== [] && class_exists(\App\Models\Location::class)) {
+            try {
+                $locRows = \App\Models\Location::query()
+                    ->whereIn('id', array_values($locIds))
+                    ->get(['id', 'location']);
+                foreach ($locRows as $lr) {
+                    $locationNames[(int) $lr->id] = trim((string) ($lr->location ?? ''));
+                }
+            } catch (\Throwable) {
+                $locationNames = [];
+            }
+        }
+
+        // Build viewer-scoped canonical-IP map and duplicate-address names (authorized devices only!).
+        /** @var array<string,array{ip:string,mode:string}> $canonicalExporters */
+        $canonicalExporters = [];
+        /** @var array<string,list<array{device_id:int,name:string}>> $visibleByCanonical */
+        $visibleByCanonical = [];
+        $anyUnconfirmed = false;
+
+        foreach ($devices as $device) {
+            $resolved = $this->resolver->resolve($device);
+            if ($resolved === null || empty($resolved['ip'])) {
+                continue;
+            }
+            $ipStr = (string) $resolved['ip'];
+            $canonical = ExporterResolver::canonicalIp($ipStr);
+            if ($canonical === null) {
+                continue;
+            }
+            $mode = RecordMode::forDevice($device);
+            if (! isset($canonicalExporters[$canonical])) {
+                $canonicalExporters[$canonical] = ['ip' => $ipStr, 'mode' => $mode];
+            } elseif ($mode === RecordMode::ENTERING) {
+                $canonicalExporters[$canonical]['mode'] = RecordMode::ENTERING;
+            }
+            if (empty($resolved['confirmed'])) {
+                $anyUnconfirmed = true;
+            }
+            $name = class_exists(HostCell::class)
+                ? HostCell::deviceDisplayName($device)
+                : trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
+            $visibleByCanonical[$canonical][] = ['device_id' => (int) $device->device_id, 'name' => $name];
+        }
+
+        // 2. Read shared FleetSnapshot (non-blocking refresh if missing or >10 min old).
+        $snapshotService = $this->fleetSnapshot ?? new FleetSnapshot($this->client, $this->resolver);
+        $snap = $snapshotService->getOrRefresh($canonicalExporters !== [] ? $canonicalExporters : null);
+        $collectorReachable = ! empty($snap['collector_reachable']);
+        $collectorLastTs = isset($snap['collector_last_ts']) && is_numeric($snap['collector_last_ts'])
+            ? (int) $snap['collector_last_ts']
+            : null;
+        $collectorLag = $collectorLastTs !== null ? max(0, $nowTs - $collectorLastTs) : null;
+        $snapByIp = is_array($snap['by_ip'] ?? null) ? $snap['by_ip'] : [];
+        $snapGenAt = isset($snap['generated_at']) && is_numeric($snap['generated_at']) ? (int) $snap['generated_at'] : null;
+        $snapAge = isset($snap['age_seconds']) && is_numeric($snap['age_seconds']) ? (int) $snap['age_seconds'] : null;
+        $snapStale = ! empty($snap['is_stale']);
+        $snapError = is_string($snap['error_message'] ?? null) ? $snap['error_message'] : null;
+        $checkedLabel = (string) ($snap['checked_label'] ?? FleetSnapshot::checkedAgoLabel($snapGenAt, $nowTs));
+
+        // Fetch widget/exporters ONLY when at least one unconfirmed (auto-match) candidate exists
+        // so confirmed-map small networks stay <= main's query count.
+        $knownAvailable = $collectorReachable;
+        $knownMessage = $collectorReachable ? '' : 'Akvorado collector API could not be reached.';
+        $knownAddresses = [];
+        if ($anyUnconfirmed) {
+            $known = $this->inventory->known();
+            $knownAvailable = ! empty($known['ok']);
+            $knownMessage = $knownAvailable ? '' : (string) ($known['message'] ?? 'Akvorado exporter inventory unavailable; status is unknown.');
+            $knownAddresses = $knownAvailable ? ($known['addresses'] ?? []) : [];
+        }
+
+        // 3. Batch-fetch aggregate SNMP interface bitrate per device (chunked for large fleets).
+        $deviceIds = array_map(static fn (object $d): int => (int) $d->device_id, $devices);
         $snmpRatesByDevice = self::fetchDeviceSnmpBps($deviceIds);
 
-        // 4. Fetch entering-only exporter bitrates ONLY when at least one scoped device uses "entering"
-        // (leaving-only reuses the existing `unknown_in` (InIfName = "") query with zero extra calls).
-        $enteringStats = [];
-        $entOk = false;
-        $entTruncated = false;
-        $needsEnteringProbe = false;
-        foreach ($devices as $dCheck) {
-            if (RecordMode::forDevice($dCheck) === RecordMode::ENTERING) {
-                $needsEnteringProbe = true;
-                break;
-            }
-        }
-        if ($needsEnteringProbe && $collectorReachable) {
-            $enteringKey = 'akvorado-flow-v0370-health-entering:'.hash('sha256', (string) config('akvorado-flow.url', '').':'.$exporterLimit);
-            try {
-                $enteringPayload = CacheTtl::remember($enteringKey, $cacheTtl, function () use ($startIso, $endIso, $exporterLimit): array {
-                    return $this->client->post('graph/line', [
-                        'start' => $startIso, 'end' => $endIso,
-                        'filter' => 'InIfName != ""', 'dimensions' => ['ExporterAddress'],
-                        'limit' => $exporterLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'points' => 60,
-                    ]);
-                }, static fn (mixed $r): bool => is_array($r) && $r !== []);
-                $entOk = is_array($enteringPayload);
-                $enteringStats = $entOk ? self::extractExporterSeriesStats($enteringPayload, $nowTs, $startTs) : [];
-                $entTruncated = $entOk && self::isExporterQueryTruncated($enteringPayload, $exporterLimit);
-            } catch (\Throwable $e) {
-                Log::warning('Akvorado plugin: exporter health entering-mode probe failed', ['exception_type' => get_class($e)]);
-            }
-        }
-
-        // 5. Evaluate each mapped authorized device.
+        // 4. Evaluate each mapped authorized device (showing BOTH devices for duplicate flow addresses).
         $rows = [];
         $counts = [
             'healthy' => 0,
             'delayed' => 0,
             'no_flows' => 0,
+            'not_checked' => 0,
+            'maintenance' => 0,
             'idle' => 0,
             'device_down' => 0,
             'not_configured' => 0,
             'unknown' => 0,
         ];
-        $seenCanonicals = [];
+        $countedCanonicals = [];
 
         foreach ($devices as $device) {
-            if ($viewer !== null && ! Gate::forUser($viewer)->allows('view', $device)) {
-                continue;
-            }
             $resolved = $this->resolver->resolve($device);
             if ($resolved === null || empty($resolved['ip'])) {
                 continue;
             }
             $canonical = ExporterResolver::canonicalIp((string) $resolved['ip']);
-            if ($canonical === null || isset($seenCanonicals[$canonical])) {
+            if ($canonical === null) {
                 continue;
             }
-            $seenCanonicals[$canonical] = true;
+
+            $did = (int) $device->device_id;
+            $isDuplicateCounted = ! isset($countedCanonicals[$canonical]);
+            $countedCanonicals[$canonical] = true;
+
+            // Duplicate flow address detection (D6): never leak forbidden device names.
+            $visiblePeers = array_values(array_filter(
+                $visibleByCanonical[$canonical] ?? [],
+                static fn (array $p): bool => $p['device_id'] !== $did
+            ));
+            $totalSameIp = isset($allByCanonical[$canonical]) ? count($allByCanonical[$canonical]) : (count($visiblePeers) + 1);
+            $isDuplicate = $totalSameIp > 1 || $visiblePeers !== [];
+            $duplicateOf = null;
+            $duplicateHidden = false;
+            $duplicateNote = null;
+            if ($isDuplicate) {
+                if ($visiblePeers !== []) {
+                    $duplicateOf = $visiblePeers[0]['name'];
+                    $duplicateNote = 'Same flow address as '.$duplicateOf;
+                } else {
+                    $duplicateHidden = true;
+                    $duplicateNote = 'Same flow address as another device';
+                }
+            }
 
             $recordMode = RecordMode::forDevice($device);
-            $bpsInfo = $bpsStats[$canonical] ?? null;
-            $fpsInfo = $fpsStats[$canonical] ?? null;
-            $unkInfo = $unkStats[$canonical] ?? null;
-            $entInfo = $enteringStats[$canonical] ?? null;
+            $entry = is_array($snapByIp[$canonical] ?? null) ? $snapByIp[$canonical] : null;
+            $snapState = $entry !== null ? (string) ($entry['state'] ?? FleetSnapshot::STATE_NOT_CHECKED) : FleetSnapshot::STATE_NOT_CHECKED;
+            $lastTs = ($entry !== null && isset($entry['last_ts']) && is_numeric($entry['last_ts'])) ? (int) $entry['last_ts'] : null;
+            $ageSeconds = $lastTs !== null ? max(0, $nowTs - $lastTs) : null;
 
-            $ageSeconds = $bpsInfo['age_seconds'] ?? ($fpsInfo['age_seconds'] ?? null);
-            $allBitrateBps = $bpsInfo !== null
-                ? (float) $bpsInfo['avg']
-                : (($bpsOk && ! $bpsTruncated) ? 0.0 : null);
-            $leavingBitrateBps = $unkInfo !== null
-                ? (float) $unkInfo['avg']
-                : (($unkOk && ! $unkTruncated) ? 0.0 : null);
-            $enteringBitrateBps = $entInfo !== null
-                ? (float) $entInfo['avg']
-                : (($entOk && ! $entTruncated) ? 0.0 : null);
+            $allBitrateBps = ($entry !== null && array_key_exists('total_bps', $entry) && $entry['total_bps'] !== null)
+                ? (float) $entry['total_bps']
+                : null;
+            $leavingBitrateBps = ($entry !== null && array_key_exists('leaving_bps', $entry) && $entry['leaving_bps'] !== null)
+                ? (float) $entry['leaving_bps']
+                : null;
+            $enteringBitrateBps = ($entry !== null && array_key_exists('entering_bps', $entry) && $entry['entering_bps'] !== null)
+                ? (float) $entry['entering_bps']
+                : null;
 
             $bitrateBps = match ($recordMode) {
                 RecordMode::LEAVING => $leavingBitrateBps,
@@ -864,46 +937,101 @@ final class ExporterHealthService
                 default => $allBitrateBps,
             };
             $bitrateUnavailable = $bitrateBps === null;
-            $flowRateFps = (float) ($fpsInfo['avg'] ?? 0.0);
-            $unknownPct = ($allBitrateBps !== null && $allBitrateBps > 0.0 && $unkInfo !== null)
-                ? min(100.0, round(100.0 * (float) $unkInfo['avg'] / $allBitrateBps, 1))
+            $flowRateFps = ($entry !== null && isset($entry['fps']) && is_numeric($entry['fps'])) ? (float) $entry['fps'] : 0.0;
+            $unknownPct = ($entry !== null && isset($entry['unknown_ingress_pct']) && is_numeric($entry['unknown_ingress_pct']))
+                ? (float) $entry['unknown_ingress_pct']
                 : null;
 
-            $snmpBps = $snmpRatesByDevice[(int) $device->device_id] ?? 0.0;
+            $snmpBps = $snmpRatesByDevice[$did] ?? 0.0;
             $deviceUp = (int) ($device->status ?? 1) === 1;
             $knownExporter = $knownAvailable && isset($knownAddresses[$canonical]);
-            // Under IP auto-match (confirmed === false), switches that have never exported to
-            // Akvorado are NOT expected exporters ONLY when known() succeeded. When known() fails,
-            // unconfirmed inactive devices cannot be verified and must be classified as unknown.
             $expectedToExport = ! empty($resolved['confirmed']) || $knownExporter || $ageSeconds !== null;
+            $maintReason = DeviceMaintenance::reason($device);
 
-            $classification = self::classify(
-                $deviceUp,
-                $collectorReachable,
-                $ageSeconds,
-                $bitrateBps,
-                $unknownPct,
-                $snmpBps,
-                $knownExporter,
-                self::DEFAULT_DELAYED_SECONDS,
-                $silentSeconds,
-                $unknownPctWarn,
-                $expectedToExport,
-                $knownAvailable,
-                $recordMode
-            );
+            if ($maintReason !== DeviceMaintenance::REASON_NONE) {
+                $classification = [
+                    'status' => 'maintenance',
+                    'label' => 'In maintenance',
+                    'severity' => 0,
+                    'reason' => DeviceMaintenance::label($maintReason),
+                    'suggestDoubleCountCheck' => false,
+                ];
+            } elseif (! $expectedToExport && ! $knownAvailable) {
+                $classification = self::classify(
+                    $deviceUp,
+                    $collectorReachable,
+                    $ageSeconds,
+                    $bitrateBps,
+                    $unknownPct,
+                    $snmpBps,
+                    $knownExporter,
+                    self::DEFAULT_DELAYED_SECONDS,
+                    $silentSeconds,
+                    $unknownPctWarn,
+                    false,
+                    false,
+                    $recordMode
+                );
+            } elseif (! $expectedToExport) {
+                $classification = [
+                    'status' => 'not_configured',
+                    'label' => 'Not configured',
+                    'severity' => 0,
+                    'reason' => 'Device is not expected to export flows.',
+                    'suggestDoubleCountCheck' => false,
+                ];
+            } elseif (! $deviceUp) {
+                $classification = [
+                    'status' => 'device_down',
+                    'label' => 'Device down',
+                    'severity' => 0,
+                    'reason' => 'Device is reported down by LibreNMS.',
+                    'suggestDoubleCountCheck' => false,
+                ];
+            } elseif ($snapState === FleetSnapshot::STATE_NOT_CHECKED) {
+                $classification = [
+                    'status' => 'not_checked',
+                    'label' => 'Not checked',
+                    'severity' => 1,
+                    'reason' => (string) ($entry['error'] ?? $snapError ?? 'Switch could not be checked in the latest snapshot.'),
+                    'suggestDoubleCountCheck' => false,
+                ];
+            } else {
+                $classification = self::classify(
+                    $deviceUp,
+                    $collectorReachable,
+                    $ageSeconds,
+                    $bitrateBps,
+                    $unknownPct,
+                    $snmpBps,
+                    $knownExporter,
+                    self::DEFAULT_DELAYED_SECONDS,
+                    $silentSeconds,
+                    $unknownPctWarn,
+                    $expectedToExport,
+                    $knownAvailable,
+                    $recordMode
+                );
+            }
 
-            $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
+            // Count traffic and health totals only once per canonical flow address (D6).
+            if ($isDuplicateCounted) {
+                $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
+            }
 
             $disagreement = self::computeFlowSnmpDisagreement($bitrateBps, $snmpBps);
 
             $name = class_exists(HostCell::class)
                 ? HostCell::deviceDisplayName($device)
-                : trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$device->device_id));
+                : trim((string) ($device->display ?: $device->hostname ?: $device->sysName ?: 'Device #'.$did));
+            $lid = isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : 0;
+            $siteName = $lid > 0 ? (string) ($locationNames[$lid] ?? '') : '';
+
             $rows[] = [
-                'device_id' => (int) $device->device_id,
+                'device_id' => $did,
                 'hostname' => $name,
                 'ip' => (string) $resolved['ip'],
+                'site' => $siteName,
                 'os' => (string) ($device->os ?? ''),
                 'status' => $classification['status'],
                 'label' => $classification['label'],
@@ -922,17 +1050,27 @@ final class ExporterHealthService
                 'flow_snmp_ratio' => $disagreement['ratio'],
                 'flow_snmp_disagreement' => $disagreement['disagreement'],
                 'flow_snmp_label' => $disagreement['label'],
+                'is_duplicate' => $isDuplicate,
+                'duplicate_of' => $duplicateOf,
+                'duplicate_hidden' => $duplicateHidden,
+                'duplicate_note' => $duplicateNote,
+                'duplicate_counted' => $isDuplicateCounted,
+                'maintenance_reason' => $maintReason,
             ];
         }
 
         $rows = self::sortRows($rows);
 
-        $totalEvaluated = count($rows);
+        $totalEvaluated = array_sum($counts);
         $expectedCount = max(0, $totalEvaluated - $counts['not_configured'] - $counts['unknown']);
-        $eligibleForScore = max(0, $expectedCount - $counts['device_down'] - $counts['idle']) + $counts['unknown'];
+        $eligibleForScore = max(0, $expectedCount - $counts['device_down'] - $counts['idle'] - $counts['maintenance']) + $counts['unknown'];
         $healthyPct = $eligibleForScore > 0
             ? round(100.0 * $counts['healthy'] / $eligibleForScore, 1)
             : ($expectedCount > 0 ? 100.0 : 0.0);
+        $notCheckedDenom = $eligibleForScore;
+        $notCheckedPct = $notCheckedDenom > 0
+            ? round(100.0 * $counts['not_checked'] / $notCheckedDenom, 1)
+            : 0.0;
 
         $unknownMappingCount = 0;
         $disagreementCount = 0;
@@ -940,16 +1078,19 @@ final class ExporterHealthService
         $freshestAge = null;
         $scopedModes = [];
         foreach ($rows as $r) {
+            if (empty($r['duplicate_counted'])) {
+                continue;
+            }
             if (($r['status'] ?? '') !== 'not_configured') {
                 $scopedModes[] = (string) ($r['record_mode'] ?? RecordMode::ALL);
             }
-            if (! empty($r['bitrate_unavailable']) && ! in_array($r['status'], ['device_down', 'not_configured'], true)) {
+            if (! empty($r['bitrate_unavailable']) && ! in_array($r['status'], ['device_down', 'not_configured', 'maintenance'], true)) {
                 $unavailableBitrateCount++;
             }
             if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn && ($r['record_mode'] ?? RecordMode::ALL) !== RecordMode::LEAVING) {
                 $unknownMappingCount++;
             }
-            if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured', 'unknown'], true)) {
+            if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured', 'unknown', 'maintenance', 'not_checked'], true)) {
                 $disagreementCount++;
             }
             if ($r['age_seconds'] !== null && ($freshestAge === null || $r['age_seconds'] < $freshestAge)) {
@@ -961,11 +1102,12 @@ final class ExporterHealthService
         }
         $recordModesSummary = RecordMode::summarizeModes($scopedModes);
 
-        $exportersTruncated = $bpsTruncated;
         $coverage = [
             'expectedExporters' => $expectedCount,
             'activeExporters' => $counts['healthy'] + $counts['delayed'],
             'silentExporters' => $counts['no_flows'],
+            'notCheckedExporters' => $counts['not_checked'],
+            'maintenanceExporters' => $counts['maintenance'],
             'unknownExporters' => $counts['unknown'],
             'notConfiguredExporters' => $counts['not_configured'],
             'knownAvailable' => $knownAvailable,
@@ -975,15 +1117,21 @@ final class ExporterHealthService
             'modeBitratesIncomplete' => $unavailableBitrateCount > 0,
             'lastSuccessfulCollectionAge' => $freshestAge,
             'lastSuccessfulCollectionLabel' => self::formatAge($freshestAge),
-            'exporterQueryLimit' => $exporterLimit,
-            'exportersTruncated' => $exportersTruncated,
+            'exporterQueryLimit' => 0,
+            'exportersTruncated' => false,
         ];
 
         $overallSeverity = 0;
         if (! $collectorReachable || ($collectorLag !== null && $collectorLag > 600) || $counts['no_flows'] > 0) {
             $overallSeverity = 2;
-        } elseif (($collectorLag !== null && $collectorLag > 120) || $counts['delayed'] > 0 || $counts['unknown'] > 0 || ! $knownAvailable) {
+        } elseif (($collectorLag !== null && $collectorLag > 120) || $counts['delayed'] > 0 || $counts['unknown'] > 0 || $counts['not_checked'] > 0 || ! $knownAvailable) {
             $overallSeverity = 1;
+        }
+
+        // D9: UNKNOWN (exit code 3) when >10% are Not checked and nothing is critical.
+        $checkHealthExitCode = $overallSeverity;
+        if ($overallSeverity < 2 && $notCheckedPct > 10.0) {
+            $checkHealthExitCode = 3;
         }
 
         return [
@@ -996,11 +1144,18 @@ final class ExporterHealthService
             'totalEvaluated' => $totalEvaluated,
             'eligibleForScore' => $eligibleForScore,
             'healthyPct' => $healthyPct,
+            'notCheckedPct' => $notCheckedPct,
             'counts' => $counts,
             'coverage' => $coverage,
             'overallSeverity' => $overallSeverity,
+            'checkHealthExitCode' => $checkHealthExitCode,
             'rows' => $rows,
             'recordModesSummary' => $recordModesSummary,
+            'snapshotGeneratedAt' => $snapGenAt,
+            'snapshotAgeSeconds' => $snapAge,
+            'snapshotStale' => $snapStale,
+            'snapshotError' => $snapError,
+            'checkedLabel' => $checkedLabel,
             'generatedAt' => $now->format('Y-m-d H:i:s').' UTC',
         ];
     }

@@ -15,6 +15,8 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\ExporterHealthService;
  */
 final class ExporterHealthController
 {
+    public const PER_PAGE = 50;
+
     public function index(Request $request, ExporterHealthService $service): mixed
     {
         $this->guardEnabled();
@@ -34,18 +36,38 @@ final class ExporterHealthController
         if ($os !== null && ! isset($osOptions[$os])) { $os = null; }
         if ($role !== null && ! isset($roleOptions[$role])) { $role = null; }
 
-        $allowedFilters = ['all', 'attention', 'no_flows', 'delayed', 'unknown', 'healthy', 'idle', 'device_down', 'not_configured'];
+        $search = $request->query('q', '');
+        abort_unless(is_string($search) && strlen($search) <= 80, 422);
+        $search = trim($search);
+
+        $allowedSorts = ['status', 'hostname', 'ip', 'site', 'bitrate', 'age'];
+        $sortBy = is_string($request->query('sort')) && in_array($request->query('sort'), $allowedSorts, true)
+            ? (string) $request->query('sort')
+            : 'status';
+
+        $allowedFilters = ['all', 'attention', 'no_flows', 'delayed', 'not_checked', 'unknown', 'maintenance', 'healthy', 'idle', 'device_down', 'not_configured'];
         $statusFilter = is_string($request->query('status')) && in_array($request->query('status'), $allowedFilters, true)
             ? $request->query('status')
             : 'all';
         $showUnconfigured = in_array((string) $request->query('show_unconfigured', ''), ['1', 'true', 'yes'], true);
 
         $health = $service->evaluate($request->user(), $locationId, $groupId, $os, $role);
-        $visible = ExporterHealthService::filterVisibleRows($health['rows'], $statusFilter, $showUnconfigured);
+        $visible = ExporterHealthService::filterVisibleRows($health['rows'], $statusFilter, $showUnconfigured, $search, $sortBy);
+
+        $totalFiltered = count($visible['rows']);
+        $totalPages = max(1, (int) ceil($totalFiltered / self::PER_PAGE));
+        $page = max(1, min($totalPages, (int) $request->query('page', '1')));
+        $pageRows = array_slice($visible['rows'], ($page - 1) * self::PER_PAGE, self::PER_PAGE);
 
         return view('akvorado-flow::health.index', [
             'health' => $health,
-            'rows' => $visible['rows'],
+            'rows' => $pageRows,
+            'totalFiltered' => $totalFiltered,
+            'page' => $page,
+            'perPage' => self::PER_PAGE,
+            'totalPages' => $totalPages,
+            'search' => $search,
+            'sortBy' => $sortBy,
             'statusFilter' => $statusFilter,
             'showUnconfigured' => $showUnconfigured,
             'hiddenUnconfiguredCount' => $visible['hiddenCount'],

@@ -109,6 +109,9 @@ final class AkvoradoSettingsController
                 // Non-fatal: AutoDoubleCountingService::run() also reconciles stale records against settings.
             }
         }
+        if (class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::class)) {
+            \LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::invalidate();
+        }
 
         $this->flushConfigCaches((string) ($outcome['url'] ?? ''));
 
@@ -349,6 +352,9 @@ final class AkvoradoSettingsController
                 // Non-fatal: AutoDoubleCountingService::run() also reconciles stale records against settings.
             }
         }
+        if (class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::class)) {
+            \LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::invalidate();
+        }
 
         return $this->portNameResponse(
             $request,
@@ -432,6 +438,9 @@ final class AkvoradoSettingsController
 
     private function flushConfigCaches(string $url): void
     {
+        if (class_exists(\LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::class)) {
+            \LibreNMS\Plugins\AkvoradoFlow\Services\FleetSnapshot::invalidate();
+        }
         if ($url === '') {
             return;
         }

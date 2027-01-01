@@ -242,22 +242,109 @@ final class AkvoradoAnalyticsApiService
         int $limit = 10
     ): array {
         $limit = max(1, min(25, $limit));
-        $needle = $query !== null ? mb_strtolower(trim($query), 'UTF-8') : '';
+        $trimmedQuery = $query !== null ? trim($query) : '';
+        $likeTerm = $trimmedQuery !== ''
+            ? '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $trimmedQuery).'%'
+            : null;
 
+        $restrictedDevice = null;
         if ($deviceId !== null) {
-            $devices = [$this->resolveAuthorizedDeviceStrict($viewer, $deviceId, null)];
-        } else {
-            $rawDevices = Device::query()
-                ->where('disabled', 0)
-                ->hasAccess($viewer)
-                ->orderBy('hostname')
-                ->get(['device_id', 'hostname', 'display', 'sysName', 'ip', 'os', 'location_id']);
+            $restrictedDevice = $this->resolveAuthorizedDeviceStrict($viewer, $deviceId, null);
+        }
 
-            $devices = [];
-            foreach ($rawDevices as $dev) {
-                if (Gate::forUser($viewer)->allows('view', $dev)) {
-                    $devices[] = $dev;
+        // Fast SQL-first search: find matching authorized ports in 1 SQL query (zero N+1 per device).
+        $portQuery = Port::query()
+            ->hasAccess($viewer)
+            ->where('ports.deleted', 0)
+            ->join('devices', 'devices.device_id', '=', 'ports.device_id')
+            ->where('devices.disabled', 0);
+
+        if ($restrictedDevice !== null) {
+            $portQuery->where('ports.device_id', (int) $restrictedDevice->device_id);
+        }
+        if ($likeTerm !== null) {
+            $portQuery->where(static function ($q) use ($likeTerm): void {
+                $q->where('devices.hostname', 'like', $likeTerm)
+                    ->orWhere('devices.display', 'like', $likeTerm)
+                    ->orWhere('devices.sysName', 'like', $likeTerm)
+                    ->orWhere('ports.ifName', 'like', $likeTerm)
+                    ->orWhere('ports.ifAlias', 'like', $likeTerm)
+                    ->orWhere('ports.ifDescr', 'like', $likeTerm);
+            });
+        }
+
+        // Fetch one extra row to detect truncation accurately without counting all rows.
+        $portRows = $portQuery
+            ->orderBy('devices.hostname')
+            ->orderBy('ports.ifIndex')
+            ->limit($limit + 1)
+            ->get([
+                'ports.port_id',
+                'ports.device_id',
+                'ports.ifIndex',
+                'ports.ifName',
+                'ports.ifDescr',
+                'ports.ifAlias',
+                'ports.ifType',
+                'devices.hostname as dev_hostname',
+                'devices.display as dev_display',
+                'devices.sysName as dev_sysName',
+            ]);
+
+        $hasMorePorts = $portRows->count() > $limit;
+        $slicedPorts = $portRows->take($limit);
+
+        $deviceIds = [];
+        foreach ($slicedPorts as $p) {
+            $deviceIds[(int) $p->device_id] = (int) $p->device_id;
+        }
+
+        // Load Device models and LAG membership ONLY for the <= $limit matched devices.
+        $devicesById = [];
+        $lagMapsByDevice = [];
+        $membersByLagByDevice = [];
+        $portsByIfNameByDevice = [];
+
+        if ($deviceIds !== []) {
+            $devModels = $restrictedDevice !== null
+                ? [$restrictedDevice]
+                : Device::query()
+                    ->hasAccess($viewer)
+                    ->whereIn('device_id', array_values($deviceIds))
+                    ->get(['device_id', 'hostname', 'display', 'sysName', 'ip', 'os', 'location_id']);
+
+            foreach ($devModels as $dev) {
+                if (! Gate::forUser($viewer)->allows('view', $dev)) {
+                    continue;
                 }
+                $did = (int) $dev->device_id;
+                $devicesById[$did] = $dev;
+            }
+
+            foreach ($devicesById as $did => $dev) {
+                $devPorts = $dev->ports()
+                    ->hasAccess($viewer)
+                    ->where('deleted', 0)
+                    ->get(['port_id', 'device_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias', 'ifType']);
+                $portList = [];
+                $ifNameMap = [];
+                foreach ($devPorts as $dp) {
+                    $portList[] = $dp;
+                    $n = trim((string) ($dp->ifName ?? ''));
+                    if ($n !== '' && ! isset($ifNameMap[$n])) {
+                        $ifNameMap[$n] = $dp;
+                    }
+                }
+                $lagMap = $portList !== [] ? LagMembers::forDevice($dev, $portList, $viewer) : [];
+                $membersByLag = [];
+                foreach ($lagMap as $ifNameKey => $meta) {
+                    if (empty($meta['isLag']) && empty($meta['isUnit'])) {
+                        $membersByLag[(int) $meta['lagPortId']][] = $ifNameKey;
+                    }
+                }
+                $lagMapsByDevice[$did] = $lagMap;
+                $membersByLagByDevice[$did] = $membersByLag;
+                $portsByIfNameByDevice[$did] = $ifNameMap;
             }
         }
 
@@ -265,114 +352,104 @@ final class AkvoradoAnalyticsApiService
         $warnings = [];
         $unknownLagCount = 0;
 
-        foreach ($devices as $dev) {
-            $devId = (int) $dev->device_id;
-            $hostname = trim((string) ($dev->hostname ?? ''));
+        foreach ($slicedPorts as $p) {
+            $devId = (int) $p->device_id;
+            if (! isset($devicesById[$devId])) {
+                continue;
+            }
+            $dev = $devicesById[$devId];
+            $hostname = trim((string) ($dev->hostname ?? $p->dev_hostname ?? ''));
             $displayName = HostCell::deviceDisplayName($dev);
-            $sysName = trim((string) ($dev->sysName ?? ''));
+            $ifName = trim((string) ($p->ifName ?? ''));
+            $ifAlias = trim((string) ($p->ifAlias ?? ''));
+            $pid = (int) ($p->port_id ?? 0);
+            $isLag = LagMembers::isLagPort($p);
+            $lagMembersOut = null;
+            $lagMembershipKnown = null;
+            $parentLag = null;
 
-            $deviceMatches = $needle === ''
-                || str_contains(mb_strtolower($hostname, 'UTF-8'), $needle)
-                || str_contains(mb_strtolower($displayName, 'UTF-8'), $needle)
-                || ($sysName !== '' && str_contains(mb_strtolower($sysName, 'UTF-8'), $needle));
+            $lagMap = $lagMapsByDevice[$devId] ?? [];
+            $membersByLagPortId = $membersByLagByDevice[$devId] ?? [];
+            $portsByIfName = $portsByIfNameByDevice[$devId] ?? [];
 
-            $ports = $dev->ports()
-                ->hasAccess($viewer)
-                ->where('deleted', 0)
-                ->get(['port_id', 'device_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias', 'ifType']);
-
-            $portList = [];
-            $portsById = [];
-            foreach ($ports as $p) {
-                $portList[] = $p;
-                $portsById[(int) ($p->port_id ?? 0)] = $p;
-            }
-
-            $lagMap = $portList !== [] ? LagMembers::forDevice($dev, $portList, $viewer) : [];
-            $membersByLagPortId = [];
-            foreach ($lagMap as $ifNameKey => $meta) {
-                if (empty($meta['isLag']) && empty($meta['isUnit'])) {
-                    $lagPid = (int) $meta['lagPortId'];
-                    $membersByLagPortId[$lagPid][] = $ifNameKey;
-                }
-            }
-            $portsByIfName = [];
-            foreach ($portList as $p) {
-                $n = trim((string) ($p->ifName ?? ''));
-                if ($n !== '' && ! isset($portsByIfName[$n])) {
-                    $portsByIfName[$n] = $p;
-                }
-            }
-
-            $deviceHadPortMatch = false;
-            foreach ($portList as $p) {
-                $ifName = trim((string) ($p->ifName ?? ''));
-                $ifAlias = trim((string) ($p->ifAlias ?? ''));
-                $ifDescr = trim((string) ($p->ifDescr ?? ''));
-
-                $portMatches = $deviceMatches
-                    || ($ifName !== '' && str_contains(mb_strtolower($ifName, 'UTF-8'), $needle))
-                    || ($ifAlias !== '' && str_contains(mb_strtolower($ifAlias, 'UTF-8'), $needle))
-                    || ($ifDescr !== '' && str_contains(mb_strtolower($ifDescr, 'UTF-8'), $needle));
-
-                if (! $portMatches) {
-                    continue;
-                }
-
-                $deviceHadPortMatch = true;
-                $pid = (int) ($p->port_id ?? 0);
-                $isLag = LagMembers::isLagPort($p);
-                $lagMembersOut = null;
-                $lagMembershipKnown = null;
-                $parentLag = null;
-
-                if ($isLag) {
-                    $memberNames = $membersByLagPortId[$pid] ?? [];
-                    if ($memberNames !== []) {
-                        usort($memberNames, static fn (string $a, string $b): int => strnatcmp($a, $b));
-                        $lagMembershipKnown = true;
-                        $lagMembersOut = [];
-                        foreach ($memberNames as $mName) {
-                            $mp = $portsByIfName[$mName] ?? null;
-                            $lagMembersOut[] = [
-                                'port_id' => $mp !== null ? (int) $mp->port_id : null,
-                                'ifName' => $mName,
-                                'ifAlias' => $mp !== null ? trim((string) ($mp->ifAlias ?? '')) : '',
-                            ];
-                        }
-                    } else {
-                        $lagMembershipKnown = false;
-                        $lagMembersOut = null;
-                        $unknownLagCount++;
+            if ($isLag) {
+                $memberNames = $membersByLagPortId[$pid] ?? [];
+                if ($memberNames !== []) {
+                    usort($memberNames, static fn (string $a, string $b): int => strnatcmp($a, $b));
+                    $lagMembershipKnown = true;
+                    $lagMembersOut = [];
+                    foreach ($memberNames as $mName) {
+                        $mp = $portsByIfName[$mName] ?? null;
+                        $lagMembersOut[] = [
+                            'port_id' => $mp !== null ? (int) $mp->port_id : null,
+                            'ifName' => $mName,
+                            'ifAlias' => $mp !== null ? trim((string) ($mp->ifAlias ?? '')) : '',
+                        ];
                     }
-                } elseif (isset($lagMap[$ifName]) && empty($lagMap[$ifName]['isLag'])) {
-                    $pm = $lagMap[$ifName];
-                    $parentLag = [
-                        'port_id' => (int) $pm['lagPortId'],
-                        'ifName' => (string) $pm['lagIfName'],
-                        'lag_label' => (string) $pm['lagLabel'],
-                    ];
+                } else {
+                    $lagMembershipKnown = false;
+                    $lagMembersOut = null;
+                    $unknownLagCount++;
                 }
-
-                $matched[] = [
-                    'device_id' => $devId,
-                    'hostname' => $hostname,
-                    'display_name' => $displayName,
-                    'port_id' => $pid,
-                    'ifName' => $ifName,
-                    'ifAlias' => $ifAlias,
-                    'is_lag' => $isLag,
-                    'lag_membership_known' => $lagMembershipKnown,
-                    'lag_members' => $lagMembersOut,
-                    'parent_lag' => $parentLag,
+            } elseif (isset($lagMap[$ifName]) && empty($lagMap[$ifName]['isLag'])) {
+                $pm = $lagMap[$ifName];
+                $parentLag = [
+                    'port_id' => (int) $pm['lagPortId'],
+                    'ifName' => (string) $pm['lagIfName'],
+                    'lag_label' => (string) $pm['lagLabel'],
                 ];
             }
 
-            if ($deviceMatches && ! $deviceHadPortMatch && $portList === []) {
+            $matched[] = [
+                'device_id' => $devId,
+                'hostname' => $hostname,
+                'display_name' => $displayName,
+                'port_id' => $pid,
+                'ifName' => $ifName,
+                'ifAlias' => $ifAlias,
+                'is_lag' => $isLag,
+                'lag_membership_known' => $lagMembershipKnown,
+                'lag_members' => $lagMembersOut,
+                'parent_lag' => $parentLag,
+            ];
+        }
+
+        // If fewer than $limit port rows matched, also return matching authorized devices with no ports.
+        $hasMoreDevices = false;
+        if (count($matched) < $limit) {
+            $remaining = $limit - count($matched);
+            $emptyDevQuery = Device::query()
+                ->where('disabled', 0)
+                ->hasAccess($viewer)
+                ->whereDoesntHave('ports', static function ($pq): void {
+                    $pq->where('deleted', 0);
+                });
+            if ($restrictedDevice !== null) {
+                $emptyDevQuery->where('device_id', (int) $restrictedDevice->device_id);
+            }
+            if ($likeTerm !== null) {
+                $emptyDevQuery->where(static function ($q) use ($likeTerm): void {
+                    $q->where('hostname', 'like', $likeTerm)
+                        ->orWhere('display', 'like', $likeTerm)
+                        ->orWhere('sysName', 'like', $likeTerm);
+                });
+            }
+            $emptyDevs = $emptyDevQuery
+                ->orderBy('hostname')
+                ->limit($remaining + 1)
+                ->get(['device_id', 'hostname', 'display', 'sysName', 'ip', 'os', 'location_id']);
+            if ($emptyDevs->count() > $remaining) {
+                $hasMoreDevices = true;
+                $emptyDevs = $emptyDevs->take($remaining);
+            }
+            foreach ($emptyDevs as $ed) {
+                if (! Gate::forUser($viewer)->allows('view', $ed)) {
+                    continue;
+                }
                 $matched[] = [
-                    'device_id' => $devId,
-                    'hostname' => $hostname,
-                    'display_name' => $displayName,
+                    'device_id' => (int) $ed->device_id,
+                    'hostname' => trim((string) ($ed->hostname ?? '')),
+                    'display_name' => HostCell::deviceDisplayName($ed),
                     'port_id' => null,
                     'ifName' => null,
                     'ifAlias' => null,
@@ -391,14 +468,12 @@ final class AkvoradoAnalyticsApiService
             );
         }
 
-        $total = count($matched);
-        $sliced = array_slice($matched, 0, $limit);
-        $removed = max(0, $total - count($sliced));
+        $total = count($matched) + (($hasMorePorts || $hasMoreDevices) ? 1 : 0);
 
         return [
-            'results' => $sliced,
+            'results' => $matched,
             'total_matched' => $total,
-            'removed_rows' => $removed,
+            'removed_rows' => ($hasMorePorts || $hasMoreDevices) ? 1 : 0,
             'warnings' => $warnings,
         ];
     }
