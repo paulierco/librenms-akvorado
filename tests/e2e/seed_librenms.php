@@ -1174,15 +1174,18 @@ try {
             // alert_rules + alert_log
             $ruleId = (int) ($db->table('alert_rules')->where('name', 'E2E C3 Port Utilization')->value('id') ?? 0);
             if ($ruleId === 0) {
-                $ruleId = (int) $db->table('alert_rules')->insertGetId([
-                    'rule' => 'ports.ifOperStatus = "up"',
+                $ruleRow = [
                     'severity' => 'warning',
                     'extra' => '{}',
                     'disabled' => 0,
                     'name' => 'E2E C3 Port Utilization',
                     'query' => '',
                     'builder' => '{}',
-                ]);
+                ];
+                if ($schema::hasColumn('alert_rules', 'rule')) {
+                    $ruleRow['rule'] = 'ports.ifOperStatus = "up"';
+                }
+                $ruleId = (int) $db->table('alert_rules')->insertGetId($ruleRow);
             }
             $tenMinAgo = date('Y-m-d H:i:s', time() - 600);
             $db->table('alert_log')->where('device_id', $s2->device_id)->where('rule_id', $ruleId)->delete();
