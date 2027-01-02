@@ -231,7 +231,7 @@
     ];
 
 @endphp
-<div class="akv-viz" data-akv-initialized="false" data-akv-initial-section="{{ $selectedSection }}" data-akv-sankey-loaded="{{ !empty($panel['sankeyView']) ? 'true' : 'false' }}" data-akv-sankey-view="{{ $sankeyView }}" data-akv-max-span="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::maxRangeSeconds() }}" data-akv-max-ret="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionSeconds() }}" data-akv-base-url="{{ $canDrill ? route('device.akvorado', ['device'=>$panel['deviceId']] + $baseParams) : '' }}">
+<div class="akv-viz"@if(in_array(($layout ?? 'classic'), ['option_a', 'option_b'], true)) data-akv-layout="{{ $layout }}"@endif data-akv-initialized="false" data-akv-initial-section="{{ $selectedSection }}" data-akv-sankey-loaded="{{ !empty($panel['sankeyView']) ? 'true' : 'false' }}" data-akv-sankey-view="{{ $sankeyView }}" data-akv-max-span="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::maxRangeSeconds() }}" data-akv-max-ret="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionSeconds() }}" data-akv-base-url="{{ $canDrill ? route('device.akvorado', ['device'=>$panel['deviceId']] + $baseParams) : '' }}">
     @if(($layout ?? 'classic') === 'option_a' && $isValid && $selectedSection === 'traffic')
         @include('akvorado-flow::device.tabs.layouts.option-a')
     @elseif(($layout ?? 'classic') === 'option_b' && $isValid && $selectedSection === 'traffic')

@@ -22,6 +22,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LagAnalysisService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LanPortInvestigationService;
+use LibreNMS\Plugins\AkvoradoFlow\Services\OptionalDbLookup;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortPageLayout;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortTrafficHistory;
@@ -353,10 +354,44 @@ final class AkvoradoTab implements DeviceTab
         // Limit selector size. Selected port is resolved and authorized independently.
         $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
         $portCols = PortPageLayout::isNewLayout($layout)
-            ? ['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias', 'ifSpeed', 'ifInOctets_rate', 'ifOutOctets_rate', 'ifOperStatus']
+            ? ['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias', 'ifSpeed', 'ifInOctets_rate', 'ifOutOctets_rate', 'ifOperStatus', 'ifAdminStatus', 'ifInErrors_rate', 'ifOutErrors_rate', 'ignore', 'disabled', 'poll_time']
             : ['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias'];
         $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
             ->orderBy('ifName')->limit($max)->get($portCols);
+
+        // Load discard rates in ONE batched query on `ports_statistics` (never on `ports`).
+        $portStatsByPortId = [];
+        if ($csvReport === null && PortPageLayout::isNewLayout($layout) && $ports->isNotEmpty()) {
+            $portIds = [];
+            foreach ($ports as $pt) {
+                $pid = (int) ($pt->port_id ?? 0);
+                if ($pid > 0) {
+                    $portIds[] = $pid;
+                }
+            }
+            if ($portIds !== []) {
+                $statsRes = OptionalDbLookup::run('port_health.device_statistics', static function () use ($portIds): array {
+                    $rows = \Illuminate\Support\Facades\DB::table('ports_statistics')
+                        ->whereIn('port_id', $portIds)
+                        ->get(['port_id', 'ifInDiscards_rate', 'ifOutDiscards_rate']);
+                    $map = [];
+                    foreach ($rows as $row) {
+                        $pid = (int) ($row->port_id ?? 0);
+                        if ($pid > 0) {
+                            $map[$pid] = [
+                                'inDiscardsRate' => isset($row->ifInDiscards_rate) && is_numeric($row->ifInDiscards_rate) && (float) $row->ifInDiscards_rate >= 0 ? (float) $row->ifInDiscards_rate : null,
+                                'outDiscardsRate' => isset($row->ifOutDiscards_rate) && is_numeric($row->ifOutDiscards_rate) && (float) $row->ifOutDiscards_rate >= 0 ? (float) $row->ifOutDiscards_rate : null,
+                            ];
+                        }
+                    }
+
+                    return $map;
+                });
+                if ($statsRes['ok'] && is_array($statsRes['data'])) {
+                    $portStatsByPortId = $statsRes['data'];
+                }
+            }
+        }
 
         // The selected Sankey preset is loaded on demand and allowlisted server-side.
         $showSankey = $request->query('section') === 'sankey';
@@ -409,6 +444,8 @@ final class AkvoradoTab implements DeviceTab
         return [
             'panel' => $panel,
             'snmpOverlay' => $snmpOverlay,
+            'portStatsByPortId' => $portStatsByPortId,
+            'maxPortsLimit' => $max,
             'exporterReady' => true,
             'selectedPort' => $port,
             'ports' => $ports,

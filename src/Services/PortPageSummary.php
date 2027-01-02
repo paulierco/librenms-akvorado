@@ -7,6 +7,9 @@ namespace LibreNMS\Plugins\AkvoradoFlow\Services;
 if (! class_exists(PortHealth::class, false) && is_file(__DIR__.'/PortHealth.php')) {
     require_once __DIR__.'/PortHealth.php';
 }
+if (! class_exists(FlowFormatter::class, false) && is_file(__DIR__.'/FlowFormatter.php')) {
+    require_once __DIR__.'/FlowFormatter.php';
+}
 
 /**
  * Pure, zero-I/O presenter for the v0.43.0 Option A & Option B port/switch layouts.
@@ -37,13 +40,15 @@ final class PortPageSummary
         array $ipDevices,
         string $subjectLabel,
         ?string $connectedDeviceName = null,
-        ?string $connectedDeviceIp = null
+        ?string $connectedDeviceIp = null,
+        ?float $totalOverride = null,
+        bool $totalKnown = true
     ): ?array {
         if (! $available) {
             return null;
         }
 
-        $total = 0.0;
+        $sumRows = 0.0;
         $eligible = [];
         $connMatched = false;
         $connNormIp = $connectedDeviceIp !== null ? IpEnricher::normalizeIp($connectedDeviceIp) : null;
@@ -51,7 +56,7 @@ final class PortPageSummary
 
         foreach ($rankings as $row) {
             $val = max(0.0, (float) $row['value']);
-            $total += $val;
+            $sumRows += $val;
             if ($val <= 0.0 || ! empty($row['isOther'])) {
                 continue;
             }
@@ -74,6 +79,8 @@ final class PortPageSummary
             $eligible[] = ['name' => $display, 'ip' => $label, 'value' => $val];
         }
 
+        $total = $totalOverride !== null ? max(0.0, $totalOverride) : $sumRows;
+
         if ($total <= 0.0 || $eligible === []) {
             if ($total > 0.0 && $connMatched) {
                 return [
@@ -93,13 +100,23 @@ final class PortPageSummary
         usort($eligible, static fn (array $a, array $b): int => $b['value'] <=> $a['value']);
 
         $top3 = array_slice($eligible, 0, 3);
+        $target = trim($subjectLabel) !== '' ? trim($subjectLabel) : 'this port';
+
+        if (! $totalKnown) {
+            $names = self::joinNames(array_column(array_slice($top3, 0, 2), 'name'));
+
+            return [
+                'headline' => sprintf('Top traffic on %s includes %s', $target, $names),
+                'detail' => 'Share unavailable from cached snapshot; refresh for exact percentages.',
+            ];
+        }
+
         $top3Sum = 0.0;
         foreach ($top3 as $t) {
             $top3Sum += $t['value'];
         }
         $top3Pct = (100.0 * $top3Sum) / $total;
         $top1Pct = (100.0 * $eligible[0]['value']) / $total;
-        $target = trim($subjectLabel) !== '' ? trim($subjectLabel) : 'this port';
 
         if ($top3Pct > 50.0 && $top1Pct > 20.0) {
             $names = self::joinNames(array_column($top3, 'name'));
@@ -207,9 +224,15 @@ final class PortPageSummary
             $portNote = is_array($dev) && ! empty($dev['port']) ? trim((string) $dev['port']) : null;
             $devId = is_array($dev) && isset($dev['device_id']) && is_int($dev['device_id']) ? $dev['device_id'] : null;
 
+            $dispAddr = FlowFormatter::displayAddress($label);
+            $isNonIp = $dispAddr === 'Non-IP';
+            $name = $devName !== '' ? $devName : $dispAddr;
+            $showSubIp = ! $isNonIp && $name !== $label;
+
             $out[] = [
-                'name' => $devName !== '' ? $devName : $label,
+                'name' => $name,
                 'ip' => $label,
+                'showIp' => $showSubIp,
                 'deviceId' => $devId,
                 'portNote' => $portNote,
                 'value' => $val,
@@ -227,17 +250,19 @@ final class PortPageSummary
      * Prepare the services breakdown (with "Replies and others" remainder).
      *
      * @param list<array{label:string,service?:?string,value:float,serviceTooltip?:?string}> $portBreakdown
-     * @return list<array{label:string,service:string,value:float,pct:float,isOther:bool,tooltip:?string}>
+     * @return list<array{label:string,service:string,value:float,pct:?float,isOther:bool,tooltip:?string}>
      */
-    public static function services(array $portBreakdown, int $topCount = 2): array
+    public static function services(array $portBreakdown, int $topCount = 2, ?float $totalOverride = null, bool $totalKnown = true): array
     {
-        $total = 0.0;
+        $sumRows = 0.0;
         foreach ($portBreakdown as $s) {
-            $total += max(0.0, (float) $s['value']);
+            $sumRows += max(0.0, (float) $s['value']);
         }
-        if ($total <= 0.0) {
+        $total = $totalOverride !== null ? max(0.0, $totalOverride) : $sumRows;
+        if ($total <= 0.0 && $sumRows <= 0.0) {
             return [];
         }
+        $denom = $total > 0.0 ? $total : $sumRows;
 
         $out = [];
         $used = 0.0;
@@ -247,27 +272,33 @@ final class PortPageSummary
                 continue;
             }
             $used += $val;
+            $rawLabel = trim((string) $s['label']);
             $svc = trim((string) ($s['service'] ?? ''));
+            $serviceName = $svc !== '' ? $svc : $rawLabel;
+            // Avoid duplicated "UDP/17012 UDP/17012" when no friendly service name exists.
+            $secondaryLabel = ($rawLabel !== '' && strcasecmp($serviceName, $rawLabel) !== 0) ? $rawLabel : '';
             $out[] = [
-                'label' => $s['label'],
-                'service' => $svc !== '' ? $svc : $s['label'],
+                'label' => $secondaryLabel,
+                'service' => $serviceName,
                 'value' => $val,
-                'pct' => round((100.0 * $val) / $total, 0),
+                'pct' => $totalKnown ? round((100.0 * $val) / $denom, 0) : null,
                 'isOther' => false,
                 'tooltip' => isset($s['serviceTooltip']) ? $s['serviceTooltip'] : null,
             ];
         }
 
-        $rest = max(0.0, $total - $used);
-        if ($rest > 0.0) {
-            $out[] = [
-                'label' => '',
-                'service' => 'Replies and others',
-                'value' => $rest,
-                'pct' => round((100.0 * $rest) / $total, 0),
-                'isOther' => true,
-                'tooltip' => null,
-            ];
+        if ($totalKnown) {
+            $rest = max(0.0, $denom - $used);
+            if ($rest > 0.0) {
+                $out[] = [
+                    'label' => '',
+                    'service' => 'Replies and others',
+                    'value' => $rest,
+                    'pct' => round((100.0 * $rest) / $denom, 0),
+                    'isOther' => true,
+                    'tooltip' => null,
+                ];
+            }
         }
 
         return $out;
@@ -275,33 +306,176 @@ final class PortPageSummary
 
     /**
      * Build the busiest ports list from already-loaded switch port records (zero extra SQL).
+     * When `$lagMembership` is provided, physical member ports whose parent LAG is also present
+     * are skipped so the same traffic is not shown twice.
      *
      * @param iterable<object> $ports
-     * @return list<array{port_id:int,ifName:string,ifAlias:string,speedBps:float,totalBps:float,status:string}>
+     * @param array<string,array{lagPortId?:int,lagIfName?:string,isLag?:bool,isUnit?:bool}> $lagMembership
+     * @return list<array{port_id:int,ifName:string,ifAlias:string,speedBps:float,totalBps:float,status:string,isLag:bool,memberCount:int}>
      */
-    public static function busiestPorts(iterable $ports, int $limit = 8): array
+    public static function busiestPorts(iterable $ports, int $limit = 8, array $lagMembership = []): array
     {
-        $rows = [];
+        $portList = [];
+        $presentPortIds = [];
         foreach ($ports as $p) {
             $pid = (int) ($p->port_id ?? 0);
             if ($pid <= 0) {
                 continue;
             }
+            $portList[] = $p;
+            $presentPortIds[$pid] = true;
+        }
+
+        $memberCounts = [];
+        $hiddenMembers = [];
+        foreach ($portList as $p) {
+            $pid = (int) ($p->port_id ?? 0);
+            $name = trim((string) ($p->ifName ?? ($p->ifDescr ?? '')));
+            $m = $name !== '' ? ($lagMembership[$name] ?? null) : null;
+            if (! is_array($m)) {
+                continue;
+            }
+            $lagId = (int) ($m['lagPortId'] ?? 0);
+            $isUnit = ! empty($m['isUnit']);
+            $isLagRow = ! empty($m['isLag']);
+            if ($lagId <= 0 || $lagId === $pid || ! isset($presentPortIds[$lagId])) {
+                continue;
+            }
+            // Hide both physical members and logical units (e.g. Juniper ae0.0 / xe-0/0/0.0)
+            // when their parent LAG is present; count ONLY physical members.
+            if (! $isLagRow || $isUnit) {
+                $hiddenMembers[$pid] = true;
+                if (! $isLagRow && ! $isUnit) {
+                    $memberCounts[$lagId] = ($memberCounts[$lagId] ?? 0) + 1;
+                }
+            }
+        }
+
+        $rows = [];
+        foreach ($portList as $p) {
+            $pid = (int) ($p->port_id ?? 0);
+            if (isset($hiddenMembers[$pid])) {
+                continue;
+            }
+            $ifName = trim((string) ($p->ifName ?? ($p->ifDescr ?? 'port '.$pid)));
             $inBps = max(0.0, (float) ($p->ifInOctets_rate ?? 0.0)) * 8.0;
             $outBps = max(0.0, (float) ($p->ifOutOctets_rate ?? 0.0)) * 8.0;
+            $lagMeta = $lagMembership[$ifName] ?? null;
+            $isLag = is_array($lagMeta) && ! empty($lagMeta['isLag']);
             $rows[] = [
                 'port_id' => $pid,
-                'ifName' => trim((string) ($p->ifName ?? ($p->ifDescr ?? 'port '.$pid))),
+                'ifName' => $ifName,
                 'ifAlias' => trim((string) ($p->ifAlias ?? '')),
                 'speedBps' => max(0.0, (float) ($p->ifSpeed ?? 0.0)),
                 'totalBps' => $inBps + $outBps,
                 'status' => PortHealth::operStatus($p->ifOperStatus ?? null),
+                'isLag' => $isLag,
+                'memberCount' => $memberCounts[$pid] ?? 0,
             ];
         }
 
         usort($rows, static fn (array $a, array $b): int => ($b['totalBps'] <=> $a['totalBps']) ?: strnatcasecmp($a['ifName'], $b['ifName']));
 
         return array_slice($rows, 0, max(1, $limit));
+    }
+
+    /**
+     * Evaluate whole-switch port health strictly from already-loaded `ports` rows and a
+     * batched `ports_statistics` discard map. Never reports missing/unpolled counters as healthy.
+     *
+     * @param iterable<object> $ports
+     * @param array<int,array{inDiscardsRate:?float,outDiscardsRate:?float}> $statsByPortId
+     * @return array{
+     *   unhealthy:list<array{port_id:int,ifName:string,ifAlias:string,errRate:float,dropRate:float,totalRate:float}>,
+     *   moreCount:int,
+     *   checkedCount:int,
+     *   healthyCount:int,
+     *   missingCount:int,
+     *   linkDownCount:int,
+     *   truncated:bool,
+     *   statsAvailable:bool
+     * }
+     */
+    public static function switchPortHealth(
+        iterable $ports,
+        array $statsByPortId,
+        int $maxPortsLimit = 1500,
+        int $nowTs = 0,
+        int $maxShow = 5,
+        int $staleAfterSeconds = 3600
+    ): array {
+        $now = $nowTs > 0 ? $nowTs : time();
+        $totalLoaded = 0;
+        $checked = 0;
+        $healthy = 0;
+        $missing = 0;
+        $linkDown = 0;
+        $unhealthy = [];
+        $statsAvailable = $statsByPortId !== [];
+
+        foreach ($ports as $p) {
+            $totalLoaded++;
+            $pid = (int) ($p->port_id ?? 0);
+            if ($pid <= 0) {
+                continue;
+            }
+            if (! empty($p->ignore) || ! empty($p->disabled)) {
+                continue;
+            }
+            $admin = PortHealth::operStatus($p->ifAdminStatus ?? null);
+            if ($admin === 'down') {
+                continue;
+            }
+            $oper = PortHealth::operStatus($p->ifOperStatus ?? null);
+            if (PortHealth::isDown($oper)) {
+                $linkDown++;
+                continue;
+            }
+
+            $checked++;
+            $inErr = isset($p->ifInErrors_rate) && is_numeric($p->ifInErrors_rate) ? max(0.0, (float) $p->ifInErrors_rate) : null;
+            $outErr = isset($p->ifOutErrors_rate) && is_numeric($p->ifOutErrors_rate) ? max(0.0, (float) $p->ifOutErrors_rate) : null;
+            $st = $statsByPortId[$pid] ?? null;
+            $inDrop = is_array($st) && isset($st['inDiscardsRate']) ? max(0.0, (float) $st['inDiscardsRate']) : null;
+            $outDrop = is_array($st) && isset($st['outDiscardsRate']) ? max(0.0, (float) $st['outDiscardsRate']) : null;
+
+            $errRate = ($inErr ?? 0.0) + ($outErr ?? 0.0);
+            $dropRate = ($inDrop ?? 0.0) + ($outDrop ?? 0.0);
+            $hasIssue = $errRate > 0.0 || $dropRate > 0.0;
+
+            $pollTs = isset($p->poll_time) && is_numeric($p->poll_time) ? (int) $p->poll_time : 0;
+            $pollFresh = $pollTs > 0 && ($now - $pollTs) <= $staleAfterSeconds;
+            $countersComplete = $inErr !== null && $outErr !== null && $inDrop !== null && $outDrop !== null && $pollFresh;
+
+            if ($hasIssue) {
+                $unhealthy[] = [
+                    'port_id' => $pid,
+                    'ifName' => trim((string) ($p->ifName ?? ($p->ifDescr ?? 'port '.$pid))),
+                    'ifAlias' => trim((string) ($p->ifAlias ?? '')),
+                    'errRate' => $errRate,
+                    'dropRate' => $dropRate,
+                    'totalRate' => $errRate + $dropRate,
+                ];
+            } elseif ($countersComplete) {
+                $healthy++;
+            } else {
+                $missing++;
+            }
+        }
+
+        usort($unhealthy, static fn (array $a, array $b): int => ($b['totalRate'] <=> $a['totalRate']) ?: strnatcasecmp($a['ifName'], $b['ifName']));
+        $more = max(0, count($unhealthy) - max(1, $maxShow));
+
+        return [
+            'unhealthy' => array_slice($unhealthy, 0, max(1, $maxShow)),
+            'moreCount' => $more,
+            'checkedCount' => $checked,
+            'healthyCount' => $healthy,
+            'missingCount' => $missing,
+            'linkDownCount' => $linkDown,
+            'truncated' => $maxPortsLimit > 0 && $totalLoaded >= $maxPortsLimit,
+            'statsAvailable' => $statsAvailable,
+        ];
     }
 
     /**

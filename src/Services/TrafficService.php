@@ -318,9 +318,11 @@ final class TrafficService
                     }
                 }
                 $protocolPorts = [];
+                $portBreakdownTotal = null;
                 if ($needProtocolPorts) {
                     if ($responses['protocolPorts']['ok']) {
                         $protocolPorts = FlowFormatter::protocolPorts($responses['protocolPorts']['data'], $protoLimit);
+                        $portBreakdownTotal = FlowFormatter::protocolPortsPayloadTotal($responses['protocolPorts']['data']);
                     } else {
                         $partial[] = 'Protocol/port breakdown unavailable';
                     }
@@ -336,10 +338,12 @@ final class TrafficService
                     }
                 }
                 $ranks = [];
+                $rankingsTotal = null;
                 $rankingTimeline = ['labels' => [], 'series' => [], 'unit' => $metric];
                 if ($needRankings) {
                     if ($responses['rankings']['ok']) {
                         $ranks = FlowFormatter::rankings($responses['rankings']['data'], $metric, $rankLimit, $dimension, $rangeEnd, $windowStart);
+                        $rankingsTotal = FlowFormatter::rankingsTotal($responses['rankings']['data'], $metric, $rangeEnd, $windowStart);
                         $rankingTimeline = FlowFormatter::groupedSeries($responses['rankings']['data'], 8, $isHistorical, $rangeEnd, $windowStart);
                         $rankingTimeline['unit'] = $metric;
                     } else {
@@ -387,6 +391,7 @@ final class TrafficService
                 return [
                     'ok' => true, 'exporter' => $ip, 'mapping' => $exporter['method'],
                     'metric' => $metric, 'dimension' => $dimension, 'rankings' => $ranks,
+                    'rankingsTotal' => $rankingsTotal,
                     'rankingTimeline' => $rankingTimeline,
                     'focus' => $focus, 'detailedFlows' => $detailedFlows,
                     'conversationInterfaces' => $conversationInterfaces,
@@ -406,6 +411,7 @@ final class TrafficService
                     // it inside 'Other'. Computed here so the view only formats numbers.
                     'portAttribution' => FlowFormatter::attribution($portTimeline['series'] ?? []),
                     'portBreakdown' => FlowFormatter::portBreakdown($protocolPorts),
+                    'portBreakdownTotal' => $portBreakdownTotal,
                     'partial' => $partial,
                     'generatedAt' => $now->format('Y-m-d H:i').' UTC',
                 ];

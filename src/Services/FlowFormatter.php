@@ -555,6 +555,72 @@ final class FlowFormatter
     }
 
     /**
+     * Sum all positive finite bps rows across the full protocol/port input before
+     * any top-N truncation or placeholder filtering, so UI percentages reflect total traffic.
+     *
+     * @param list<array<string,mixed>> $protocolPorts
+     */
+    public static function protocolPortsTotal(array $protocolPorts): float
+    {
+        $total = 0.0;
+        foreach ($protocolPorts as $row) {
+            $value = (float) ($row['bps'] ?? 0);
+            if ($value > 0 && is_finite($value)) {
+                $total += $value;
+            }
+        }
+
+        return $total;
+    }
+
+    /**
+     * Sum all axis=1 positive finite xps values from a raw Akvorado protocol/port sankey
+     * response before protocolPorts() or aggregatePorts() truncates rows.
+     */
+    public static function protocolPortsPayloadTotal(array $payload): float
+    {
+        $total = 0.0;
+        foreach (($payload['rows'] ?? []) as $i => $row) {
+            if (! is_array($row) || count($row) < 2 || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $bps = $payload['xps'][$i] ?? 0;
+            if (is_numeric($bps) && is_finite((float) $bps) && (float) $bps > 0.0) {
+                $total += (float) $bps;
+            }
+        }
+
+        return $total;
+    }
+
+    /**
+     * Sum all axis=1 ranking rows (including "Other" and rows beyond the top-N limit)
+     * using the same per-row valuation as rankings().
+     */
+    public static function rankingsTotal(
+        array $payload,
+        string $metric = 'l3bps',
+        ?int $rangeEnd = null,
+        ?int $rangeStart = null
+    ): float {
+        $total = 0.0;
+        foreach (($payload['rows'] ?? []) as $i => $row) {
+            if (! is_array($row) || ! isset($row[0]) || (int) ($payload['axis'][$i] ?? 1) !== 1) {
+                continue;
+            }
+            $rowTotal = $payload['total'][$i] ?? null;
+            $value = $metric === 'bytes'
+                ? (is_numeric($rowTotal) ? (float) $rowTotal / 8 : null)
+                : self::seriesAverage($payload, (int) $i, $rangeEnd, $rangeStart);
+            if ($value !== null && is_finite($value) && $value > 0.0) {
+                $total += $value;
+            }
+        }
+
+        return $total;
+    }
+
+    /**
      * Analytical port aggregation without the 12-slice chart visualization cap.
      * @return list<array{
      *   label:string,
