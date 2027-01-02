@@ -3,7 +3,7 @@
 @section('title', 'Akvorado — Plugin check')
 
 @section('content')
-<div class="container-fluid akv-page-shell" style="max-width:1100px;margin:0 auto">
+<div class="container-fluid akv-page">
     @include('akvorado-flow::partials.subnav', ['active' => 'plugin-check'])
 
     <div class="panel panel-default">

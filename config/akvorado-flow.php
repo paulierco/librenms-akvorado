@@ -77,6 +77,10 @@ return [
     'auto_exporter_record_modes' => (string) env('AKVORADO_FLOW_AUTO_EXPORTER_RECORD_MODES', '{}'),
     // Built-in, read-only MCP server (POST /api/v1/akvorado/mcp). Off by default.
     'mcp_enabled' => (bool) env('AKVORADO_FLOW_MCP_ENABLED', false),
+    // Default port/switch page layout: classic (default), option_a, or option_b.
+    'port_page_layout' => in_array(strtolower(trim((string) env('AKVORADO_FLOW_PORT_PAGE_LAYOUT', 'classic'))), ['classic', 'option_a', 'option_b'], true)
+        ? strtolower(trim((string) env('AKVORADO_FLOW_PORT_PAGE_LAYOUT', 'classic')))
+        : 'classic',
     // LAG membership comes from LibreNMS IF-MIB ports_stack only. No scheduled collection
     // exists in this plugin: a mapping written by an ad-hoc CLI run must never be presented
     // as current fact, so there is no persisted discovery file to expire or trust.

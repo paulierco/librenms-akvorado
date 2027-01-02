@@ -25,7 +25,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Mcp\Tools\InvestigateIpTool;
  * names, and LibreNMS device/port permissions as the plugin pages and REST API v1.
  */
 #[Name('LibreNMS Akvorado')]
-#[Version('0.42.1')]
+#[Version('0.43.0')]
 #[Instructions(<<<'MARKDOWN'
 Read-only network traffic analytics server for LibreNMS + Akvorado.
 
@@ -49,7 +49,7 @@ final class AkvoradoMcpServer extends Server
 {
     protected string $name = 'LibreNMS Akvorado';
 
-    protected string $version = '0.42.1';
+    protected string $version = '0.43.0';
 
     /** @var array<string, array<string, bool>> */
     protected array $capabilities = [

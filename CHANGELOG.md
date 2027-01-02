@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.43.0
+
+- **C1 — Selectable Port & Switch Page Layouts (`classic`, `option_a`, `option_b`):**
+  - Added `port_page_layout` setting (`AKVORADO_FLOW_PORT_PAGE_LAYOUT`, default **`classic`**) so upgrading never changes the port page unexpectedly.
+  - Added admin-only `?layout=` preview (`PortPageLayout`) without persisting previews into saved views.
+  - Added **Option A (Summary dashboard)** with plain-English answer sentence (`PortPageSummary`), To/From/Link-used KPIs, always-mirrored chart with optional RRD-only SNMP dashed line (`PortTrafficHistory::snmpSeries()`), top hosts, services bar, connected device / busiest ports (from existing port query), port health, and collapsed "About these numbers".
+  - Added **Option B (Port sidebar + stacked hosts)** with busiest-ports filter sidebar, stacked host chart reusing `rankingTimeline`, and window conversations table.
+  - Extended `chart-script.blade.php` additively with explicit `side`, per-series `lineOnly`, `forceMirror`, and drag-zoom on the `hosts` chart; allowed `charts` section in `InvestigationView::TRAFFIC_SECTIONS`.
+- **C2 — Network Overview Search & Needs Attention:**
+  - Added unified `GET /plugin/akvorado/search` (`NetworkSearchController`) routing IP/CIDR/MAC to the IP Investigator and matching authorized devices (including portless devices) and `<switch> <port>` phrases.
+  - Added `NetworkAttention` card (max 5, severity-sorted, silent switches grouped by site; `"Everything looks normal"` only when collector is reachable, snapshot is fresh, and zero switches are unchecked).
+- **C3 — Find a Device Clarity:**
+  - Added direct Path link and clarified that `"First seen"` outside the selected window is not checked.
+- **C4 — Sectioned Settings & Switch Mapping:**
+  - Added `PluginSettings::SECTIONS`, `applySection()`, `enum` support in `merge()`/`sanitizeInput()`, and `resetLossSummary()` so saving one section never overwrites other sections or bearer token ciphertext across all three token states.
+  - Added `ExporterMapController` (`GET /plugin/akvorado/settings/exporter-map/unmapped`, `POST /plugin/akvorado/settings/exporter-map`) to list unmapped flow-sending addresses with interface-IP suggestions and connect/remove entries under the settings lock (keeping JSON map import/export intact).
+  - Added left-rail/tab section navigation, per-section save button, `Port page layout` selector, and reset loss summary to `settings.blade.php` (rendering all sections cleanly and preserving standalone Blade compilation).
+- **C5 — Shared Design Tokens & Width Consistency:**
+  - Added `.akv-ui-*` design tokens and reusable state partial (`partials/ui-state.blade.php`) scoped to `.akv-page` and `[data-akv-layout^="option_"]`, with dark-mode support, visible keyboard focus, and >=44px mobile touch targets.
+  - Aligned `plugin-check` page width with `.akv-page`.
+
 ## v0.42.1
 
 - **A1 — Single-switch measurement in IP Investigator & Dependencies:**

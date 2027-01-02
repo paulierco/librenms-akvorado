@@ -88,8 +88,9 @@
     };
     $exporterSetup = $setupMessage !== null;
     $baseParams = $panel['queryArgs'] ?? [];
-    $selectedSection = in_array(request()->query('section'), ['traffic','talkers','flows','health','sankey'], true) ? request()->query('section') : 'traffic';
+    $selectedSection = in_array(request()->query('section'), ['traffic','charts','talkers','flows','health','sankey'], true) ? request()->query('section') : 'traffic';
     if ($selectedSection !== 'traffic') { $baseParams['section'] = $selectedSection; }
+    if (!empty($layoutPreview) && isset($layout) && in_array($layout, ['option_a', 'option_b'], true)) { $baseParams['layout'] = $layout; }
     $whoBy = request()->query('who_by') === 'destination' ? 'destination' : 'source';
     if ($whoBy === 'destination') { $baseParams['who_by'] = 'destination'; }
     $sankeyClass = \LibreNMS\Plugins\AkvoradoFlow\Services\SankeyDiagram::class;
@@ -231,6 +232,16 @@
 
 @endphp
 <div class="akv-viz" data-akv-initialized="false" data-akv-initial-section="{{ $selectedSection }}" data-akv-sankey-loaded="{{ !empty($panel['sankeyView']) ? 'true' : 'false' }}" data-akv-sankey-view="{{ $sankeyView }}" data-akv-max-span="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::maxRangeSeconds() }}" data-akv-max-ret="{{ \LibreNMS\Plugins\AkvoradoFlow\Services\FlowQuery::retentionSeconds() }}" data-akv-base-url="{{ $canDrill ? route('device.akvorado', ['device'=>$panel['deviceId']] + $baseParams) : '' }}">
+    @if(($layout ?? 'classic') === 'option_a' && $isValid && $selectedSection === 'traffic')
+        @include('akvorado-flow::device.tabs.layouts.option-a')
+    @elseif(($layout ?? 'classic') === 'option_b' && $isValid && $selectedSection === 'traffic')
+        @include('akvorado-flow::device.tabs.layouts.option-b')
+    @else
+        @if(in_array(($layout ?? 'classic'), ['option_a', 'option_b'], true) && $isValid && $selectedSection !== 'traffic')
+            <div data-akv-layout="{{ $layout }}" style="margin-bottom:8px">
+                @include('akvorado-flow::device.tabs.layouts.controls', ['layout' => $layout])
+            </div>
+        @endif
     <style>
         /* Palette is driven by variables so LibreNMS dark mode can override it wholesale.
            LibreNMS sets class "dark" on <html> (applySiteStyle in librenms.js); its tw_dark.css
@@ -1454,6 +1465,7 @@
         @if($canNamePort)
             @include('akvorado-flow::partials.name-port-modal')
         @endif
+    @endif
     @endif
     @include('akvorado-flow::partials.tooltip')
 </div>

@@ -45,6 +45,19 @@ final class PortTrafficHistory
             ];
     }
 
+    /**
+     * Read ONLY the SNMP RRD series for a port (zero Akvorado queries).
+     * Used by the v0.43.0 Option A Summary chart when no filters are active.
+     *
+     * @return array{timestamps?:list<int>,series?:array<string,array<int,?float>>}
+     */
+    public function snmpSeries(Port $port, int $minutes, ?array $bounds): array
+    {
+        [$start, $end] = self::window($minutes, $bounds);
+
+        return $this->snmp($port, $start->getTimestamp(), $end->getTimestamp());
+    }
+
     public function forComparison(Device $device, Port $first, Port $second, int $minutes, ?array $bounds): array
     {
         [$start, $end] = self::window($minutes, $bounds);

@@ -23,6 +23,7 @@ use LibreNMS\Plugins\AkvoradoFlow\Services\LagAnalysisService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers;
 use LibreNMS\Plugins\AkvoradoFlow\Services\LanPortInvestigationService;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortAlertInvestigation;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PortPageLayout;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortTrafficHistory;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortVisibility;
 use LibreNMS\Plugins\AkvoradoFlow\Services\QosAnalysisService;
@@ -47,7 +48,11 @@ final class AkvoradoTab implements DeviceTab
 
     public function data(Device $device, Request $request): array
     {
-        $data = $this->investigation($device, $request);
+        $layoutInfo = PortPageLayout::resolve(
+            is_string($request->query('layout')) ? $request->query('layout') : null,
+            $request->user()
+        );
+        $data = $this->investigation($device, $request, null, $layoutInfo['layout']);
         $settings = [
             'section' => $request->query('section'), 'period' => $data['period'],
             'port' => $data['selectedPort']->port_id ?? null,
@@ -66,13 +71,16 @@ final class AkvoradoTab implements DeviceTab
         ] + ($data['focus'] ?? []);
 
         return $data + [
+            'layout' => $layoutInfo['layout'],
+            'layoutPreview' => $layoutInfo['preview'],
+            'layoutConfigured' => $layoutInfo['configured'],
             'viewSettings' => InvestigationView::query($settings, $data['bounds']),
             'savedViews' => app(SavedInvestigationViews::class)->forDevice($request->user(), (int)$device->device_id),
             'expiredSavedView' => $data['expiredSavedView'] ?? null,
         ];
     }
 
-    public function investigation(Device $device, Request $request, ?string $csvReport = null): array
+    public function investigation(Device $device, Request $request, ?string $csvReport = null, string $layout = PortPageLayout::CLASSIC): array
     {
         Gate::authorize('view', $device);
         abort_unless($this->visible($device), 404);
@@ -344,8 +352,11 @@ final class AkvoradoTab implements DeviceTab
 
         // Limit selector size. Selected port is resolved and authorized independently.
         $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
+        $portCols = PortPageLayout::isNewLayout($layout)
+            ? ['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias', 'ifSpeed', 'ifInOctets_rate', 'ifOutOctets_rate', 'ifOperStatus']
+            : ['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias'];
         $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
-            ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias']);
+            ->orderBy('ifName')->limit($max)->get($portCols);
 
         // The selected Sankey preset is loaded on demand and allowlisted server-side.
         $showSankey = $request->query('section') === 'sankey';
@@ -383,8 +394,21 @@ final class AkvoradoTab implements DeviceTab
                 $request->user()
             );
         }
+        $snmpOverlay = null;
+        if (
+            $csvReport === null
+            && PortPageLayout::isNewLayout($layout)
+            && $port !== null
+            && $focus === []
+            && in_array($metric, ['l2bps', 'l3bps'], true)
+            && ! LagMembers::isLagPort($port)
+        ) {
+            $snmpOverlay = app(PortTrafficHistory::class)->snmpSeries($port, $minutes, $bounds);
+        }
+
         return [
             'panel' => $panel,
+            'snmpOverlay' => $snmpOverlay,
             'exporterReady' => true,
             'selectedPort' => $port,
             'ports' => $ports,

@@ -33,19 +33,25 @@ final class AkvoradoSettingsController
             return redirect()->back()->with('akv_settings_error', 'Invalid settings payload.');
         }
 
+        $submittedSection = is_string($request->input('settings_section')) ? trim((string) $request->input('settings_section')) : '';
+        if ($submittedSection !== '' && ! array_key_exists($submittedSection, PluginSettings::SECTIONS)) {
+            return redirect()->back()->with('akv_settings_error', 'Unknown settings section.');
+        }
+
         $submittedHash = is_string($request->input('settings_custom_port_names_hash'))
             ? trim((string) $request->input('settings_custom_port_names_hash'))
             : '';
 
         try {
-            $outcome = PluginSettings::withSettingsLock(function () use ($plugins, $rawInput, $submittedHash): array {
+            $outcome = PluginSettings::withSettingsLock(function () use ($plugins, $rawInput, $submittedHash, $submittedSection): array {
                 $existing = PluginSettings::readFreshSettings(AkvoradoFlowServiceProvider::NAME, $plugins);
+                $checkPortHash = ($submittedSection === '' || $submittedSection === 'port_names') && $submittedHash !== '';
                 $currentCustom = array_key_exists('custom_port_names', $existing)
                     ? (string) $existing['custom_port_names']
                     : (string) config('akvorado-flow.custom_port_names', '');
                 $currentHash = PluginSettings::customPortNamesHash($currentCustom);
 
-                if ($submittedHash !== '' && ! hash_equals($currentHash, $submittedHash)) {
+                if ($checkPortHash && ! hash_equals($currentHash, $submittedHash)) {
                     return [
                         'ok' => false,
                         'conflict' => true,
@@ -55,39 +61,37 @@ final class AkvoradoSettingsController
                 }
 
                 try {
-                    $sanitized = PluginSettings::sanitizeInput($rawInput, $existing);
+                    $sanitized = $submittedSection !== ''
+                        ? PluginSettings::applySection($submittedSection, $rawInput, $existing)
+                        : PluginSettings::sanitizeInput($rawInput, $existing);
                 } catch (InvalidArgumentException $e) {
                     return ['ok' => false, 'conflict' => false, 'error' => $e->getMessage()];
                 }
 
-                $oldManual = RecordMode::parseMap((string) ($existing['exporter_record_modes'] ?? config('akvorado-flow.exporter_record_modes', '{}')));
-                $newManual = RecordMode::parseMap((string) ($sanitized['exporter_record_modes'] ?? '{}'));
-                $autoMap = RecordMode::parseAutoMap((string) ($sanitized['auto_exporter_record_modes'] ?? '{}'));
                 $returnedToAuto = [];
-                foreach ($newManual as $mDid => $_mMode) {
-                    unset($autoMap[$mDid]);
-                }
-                foreach ($oldManual as $mDid => $_mMode) {
-                    if (! array_key_exists($mDid, $newManual)) {
+                if ($submittedSection === '' && array_key_exists('exporter_record_modes', $rawInput)) {
+                    $oldManual = RecordMode::parseMap((string) ($existing['exporter_record_modes'] ?? config('akvorado-flow.exporter_record_modes', '{}')));
+                    $newManual = RecordMode::parseMap((string) ($sanitized['exporter_record_modes'] ?? '{}'));
+                    $autoMap = RecordMode::parseAutoMap((string) ($sanitized['auto_exporter_record_modes'] ?? '{}'));
+                    foreach ($newManual as $mDid => $_mMode) {
                         unset($autoMap[$mDid]);
-                        $returnedToAuto[] = (int) $mDid;
                     }
+                    foreach ($oldManual as $mDid => $_mMode) {
+                        if (! array_key_exists($mDid, $newManual)) {
+                            unset($autoMap[$mDid]);
+                            $returnedToAuto[] = (int) $mDid;
+                        }
+                    }
+                    $sanitized['auto_exporter_record_modes'] = RecordMode::encodeAutoMap($autoMap);
                 }
-                $sanitized['auto_exporter_record_modes'] = RecordMode::encodeAutoMap($autoMap);
 
                 PluginSettings::saveFreshSettings(AkvoradoFlowServiceProvider::NAME, $sanitized, $plugins);
-                config([
-                    'akvorado-flow.custom_port_names' => (string) ($sanitized['custom_port_names'] ?? ''),
-                    'akvorado-flow.community_port_names' => (bool) ($sanitized['community_port_names'] ?? false),
-                    'akvorado-flow.exporter_record_modes' => (string) ($sanitized['exporter_record_modes'] ?? '{}'),
-                    'akvorado-flow.auto_detect_double_counting' => (bool) ($sanitized['auto_detect_double_counting'] ?? false),
-                    'akvorado-flow.auto_detect_limit_per_run' => (int) ($sanitized['auto_detect_limit_per_run'] ?? 100),
-                    'akvorado-flow.auto_exporter_record_modes' => (string) ($sanitized['auto_exporter_record_modes'] ?? '{}'),
-                    'akvorado-flow.mcp_enabled' => (bool) ($sanitized['mcp_enabled'] ?? false),
-                ]);
+                $baseCfg = (array) config('akvorado-flow', []);
+                $mergedCfg = PluginSettings::merge($baseCfg, $sanitized);
+                config(['akvorado-flow' => $mergedCfg]);
                 PortNameResolver::resetCache();
 
-                return ['ok' => true, 'url' => (string) ($sanitized['url'] ?? config('akvorado-flow.url', '')), 'returnedToAuto' => $returnedToAuto];
+                return ['ok' => true, 'url' => (string) ($mergedCfg['url'] ?? ''), 'returnedToAuto' => $returnedToAuto];
             });
         } catch (RuntimeException $e) {
             return redirect()->back()->withInput()->with('akv_settings_error', $e->getMessage());
@@ -115,9 +119,16 @@ final class AkvoradoSettingsController
 
         $this->flushConfigCaches((string) ($outcome['url'] ?? ''));
 
+        $redirectParams = ['plugin' => AkvoradoFlowServiceProvider::NAME];
+        if ($submittedSection !== '') {
+            $redirectParams['section'] = $submittedSection;
+        }
+
         return redirect()
-            ->route('plugin.settings', ['plugin' => AkvoradoFlowServiceProvider::NAME])
-            ->with('akv_settings_saved', 'Akvorado settings saved and active immediately.');
+            ->route('plugin.settings', $redirectParams)
+            ->with('akv_settings_saved', $submittedSection !== ''
+                ? PluginSettings::SECTION_LABELS[$submittedSection].' saved and active immediately.'
+                : 'Akvorado settings saved and active immediately.');
     }
 
     /**
