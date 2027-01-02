@@ -38,6 +38,7 @@
     <div class="panel-body">
         <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:12px">
             <input type="hidden" name="section" value="traffic-heatmap">
+            @include('akvorado-flow::partials.layout-input')
             <input type="hidden" name="heatmap_days" value="{{ $trafficHeatmap['lookback'] }}">
             @if($bounds)
                 <input type="hidden" name="start" value="{{ $bounds['start']->getTimestamp() }}">
@@ -112,7 +113,7 @@
                                             <a class="akv-hm-cell" data-level="{{ $level }}" data-utc-start="{{ $cell['start'] }}" data-utc-title="{{ $title }}" title="{{ $title }}" href="{{ route('device.akvorado', [
                                                 'device' => $device->device_id, 'port' => $selectedPort?->port_id, 'metric' => 'l3bps',
                                                 'start' => $cell['start'], 'end' => $cell['start'] + 3600,
-                                            ]) }}"><span class="sr-only">{{ $title }}. Open hour.</span></a>
+                                            ] + (!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => $data['layout']] : [])) }}"><span class="sr-only">{{ $title }}. Open hour.</span></a>
                                         @else
                                             <span class="akv-hm-cell" @if($cell !== null) data-level="{{ $level }}" data-utc-start="{{ $cell['start'] }}" data-utc-title="{{ $title }}" @endif title="{{ $title }}"><span class="sr-only">{{ $title }}</span></span>
                                         @endif

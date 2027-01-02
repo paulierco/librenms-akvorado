@@ -54,6 +54,24 @@ final class AkvoradoTab implements DeviceTab
             $request->user()
         );
         $data = $this->investigation($device, $request, null, $layoutInfo['layout']);
+        if ($layoutInfo['layout'] === PortPageLayout::OPTION_A) {
+            if (! isset($data['ports'])) {
+                $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
+                $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
+                    ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias']);
+                if (method_exists($ports, 'sort')) {
+                    $ports = $ports->sort(static fn ($a, $b): int => strnatcasecmp((string) ($a->ifName ?? ''), (string) ($b->ifName ?? '')))->values();
+                }
+                $data['ports'] = $ports;
+            }
+            if (! isset($data['advertisedDimensions'])) {
+                try {
+                    $data['advertisedDimensions'] = app(AkvoradoClient::class)->investigationDimensions();
+                } catch (\Throwable) {
+                    $data['advertisedDimensions'] = [];
+                }
+            }
+        }
         $settings = [
             'section' => $request->query('section'), 'period' => $data['period'],
             'port' => $data['selectedPort']->port_id ?? null,
@@ -180,8 +198,23 @@ final class AkvoradoTab implements DeviceTab
         }
 
         if ($section === 'bum') {
+            $bum = app(BroadcastMulticastService::class)->forDevice($device, $port, $minutes, $bounds);
+            $bumIps = [];
+            foreach (['multicastFlows', 'broadcastFlows'] as $bk) {
+                foreach (($bum[$bk] ?? []) as $br) {
+                    if (is_string($br['source'] ?? null) && $br['source'] !== '') {
+                        $bumIps[] = $br['source'];
+                    }
+                }
+            }
+            $bumIps = array_values(array_unique($bumIps));
+            $bumIpDevices = $bumIps !== []
+                ? app(IpEnricher::class)->resolve($bumIps, $request->user(), $device->location_id !== null ? (int) $device->location_id : null)
+                : [];
+
             return [
-                'bum' => app(BroadcastMulticastService::class)->forDevice($device, $port, $minutes, $bounds),
+                'bum' => $bum,
+                'ipDevices' => $bumIpDevices,
                 'exporterReady' => false,
                 'selectedPort' => $port,
                 'period' => $minutes,
@@ -251,13 +284,30 @@ final class AkvoradoTab implements DeviceTab
             if ($port === null) {
                 $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
                 $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
-                    ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias']);
+                    ->orderBy('ifName')->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias'])
+                    ->sort(static fn ($a, $b): int => strnatcasecmp((string) ($a->ifName ?? ''), (string) ($b->ifName ?? '')))->values();
                 $switchPortMap = IpEnricher::switchPortMap($ports);
                 $lagMembership = LagMembers::forDevice($device, $ports, $request->user());
             }
 
+            $anomalies = app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh, $showHighPorts);
+            $anomIps = [];
+            foreach (($anomalies['newConversations'] ?? []) as $nc) {
+                foreach (['source', 'destination'] as $ak) {
+                    $av = $nc['extra'][$ak] ?? null;
+                    if (is_string($av) && $av !== '') {
+                        $anomIps[] = $av;
+                    }
+                }
+            }
+            $anomIps = array_values(array_unique($anomIps));
+            $anomIpDevices = $anomIps !== []
+                ? app(IpEnricher::class)->resolve($anomIps, $request->user(), $device->location_id !== null ? (int) $device->location_id : null)
+                : [];
+
             return [
-                'anomalies' => app(AnomalyDetectionService::class)->forDevice($device, $port, $learningDays, $minMbps, $zThreshold, $resolution, $refEnd, $forceRefresh, $showHighPorts),
+                'anomalies' => $anomalies,
+                'ipDevices' => $anomIpDevices,
                 'switchPortMap' => $switchPortMap,
                 'lagMembership' => $lagMembership,
                 'exporterReady' => false,
@@ -272,7 +322,8 @@ final class AkvoradoTab implements DeviceTab
             $direction = $port === null ? 'both' : TrafficHeatmap::direction($request->query('heatmap_direction'));
             $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
             $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->orderBy('ifName')->orderBy('port_id')
-                ->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias']);
+                ->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias'])
+                ->sort(static fn ($a, $b): int => strnatcasecmp((string) ($a->ifName ?? ''), (string) ($b->ifName ?? '')))->values();
 
             return [
                 'trafficHeatmap' => [
@@ -311,14 +362,31 @@ final class AkvoradoTab implements DeviceTab
             $second = InvestigationView::authorizedPort($device, $request->query('compare_port'));
             $max = min(1500, max(20, (int) config('akvorado-flow.max_ports_in_selector', 1500)));
             $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->orderBy('ifName')->orderBy('port_id')
-                ->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias']);
+                ->limit($max)->get(['port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias', 'ifInOctets_rate', 'ifOutOctets_rate'])
+                ->sort(static fn ($a, $b): int => strnatcasecmp((string) ($a->ifName ?? ''), (string) ($b->ifName ?? '')))->values();
+            $suggestedSecondId = null;
+            if ($second === null && $ports->count() >= 2) {
+                $busiestOther = null;
+                $busiestRate = -1.0;
+                foreach ($ports as $candPort) {
+                    if ($port !== null && $port->is($candPort)) {
+                        continue;
+                    }
+                    $rate = max(0.0, (float) ($candPort->ifInOctets_rate ?? 0.0)) + max(0.0, (float) ($candPort->ifOutOctets_rate ?? 0.0));
+                    if ($rate > $busiestRate) {
+                        $busiestRate = $rate;
+                        $busiestOther = (int) $candPort->port_id;
+                    }
+                }
+                $suggestedSecondId = $busiestOther;
+            }
             $same = $port !== null && $second !== null && $port->is($second);
             $history = $port !== null && $second !== null && ! $same
                 ? app(PortTrafficHistory::class)->forComparison($device, $port, $second, $minutes, $bounds)
                 : null;
 
             return [
-                'portComparison' => ['ports' => $ports, 'second' => $second, 'same' => $same, 'history' => $history],
+                'portComparison' => ['ports' => $ports, 'second' => $second, 'suggestedSecondId' => $suggestedSecondId, 'same' => $same, 'history' => $history],
                 'exporterReady' => false,
                 'selectedPort' => $port,
                 'period' => $minutes,
@@ -343,7 +411,8 @@ final class AkvoradoTab implements DeviceTab
         }
 
         $client = app(AkvoradoClient::class);
-        $dimensions = FlowQuery::dimensionOptions($client->investigationDimensions());
+        $advertisedDimensions = $client->investigationDimensions();
+        $dimensions = FlowQuery::dimensionOptions($advertisedDimensions);
         $layer2Options = FlowQuery::layer2Options($dimensions);
         $rawCheck = $client->validateFocusRawFilter($focus);
         abort_unless($rawCheck['valid'], 422, $rawCheck['error'] ?? 'Invalid Akvorado filter expression.');
@@ -357,7 +426,8 @@ final class AkvoradoTab implements DeviceTab
             ? ['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias', 'ifSpeed', 'ifInOctets_rate', 'ifOutOctets_rate', 'ifOperStatus', 'ifAdminStatus', 'ifInErrors_rate', 'ifOutErrors_rate', 'ignore', 'disabled', 'poll_time']
             : ['port_id', 'ifIndex', 'ifName', 'ifType', 'ifDescr', 'ifAlias'];
         $ports = $device->ports()->hasAccess($request->user())->where('deleted', 0)->where('ifIndex', '>', 0)
-            ->orderBy('ifName')->limit($max)->get($portCols);
+            ->orderBy('ifName')->limit($max)->get($portCols)
+            ->sort(static fn ($a, $b): int => strnatcasecmp((string) ($a->ifName ?? ''), (string) ($b->ifName ?? '')))->values();
 
         // Load discard rates in ONE batched query on `ports_statistics` (never on `ports`).
         $portStatsByPortId = [];
@@ -421,7 +491,7 @@ final class AkvoradoTab implements DeviceTab
             $panel['ipDevices'] = $enricher->resolve(
                 $extractedIps,
                 $request->user(),
-                isset($device->location_id) && is_numeric($device->location_id) ? (int) $device->location_id : null
+                $device->location_id !== null ? (int) $device->location_id : null
             );
             $panel['localSwitchPorts'] = $enricher->resolveLocalSwitchPorts(
                 $extractedIps,
@@ -454,6 +524,7 @@ final class AkvoradoTab implements DeviceTab
             'dimension' => $dimension,
             'limitType' => $limitType,
             'dimensionOptions' => $dimensions,
+            'advertisedDimensions' => $advertisedDimensions,
             'layer2Options' => $layer2Options,
             'focus' => $focus, 'bounds' => $bounds,
         ];

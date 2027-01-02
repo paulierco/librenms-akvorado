@@ -512,27 +512,17 @@
                                                 <td>
                                                     @if($isInternal)
                                                         @php
-                                                            $srcDevI = $deviceForIp($srcRaw);
-                                                            if ($srcDevI !== null && strcasecmp(trim((string) ($srcDevI['name'] ?? '')), trim($srcRaw)) === 0) {
-                                                                $srcDevI = null;
-                                                            }
-                                                            $dstDevI = $deviceForIp($dstRaw);
-                                                            if ($dstDevI !== null && strcasecmp(trim((string) ($dstDevI['name'] ?? '')), trim($dstRaw)) === 0) {
-                                                                $dstDevI = null;
-                                                            }
+                                                            $srcCellI = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($srcRaw, $deviceForIp($srcRaw), $validIp($srcRaw) ? $invUrl(['target' => $srcRaw]) : null);
+                                                            $dstCellI = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($dstRaw, $deviceForIp($dstRaw), $validIp($dstRaw) ? $invUrl(['target' => $dstRaw]) : null);
                                                         @endphp
-                                                        <a href="{{ $invUrl(['target' => $srcRaw]) }}"><code>{{ $fmt::displayAddress($srcRaw) }}</code></a>
-                                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDevI, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                        @include('akvorado-flow::partials.host-cell', ['host' => $srcCellI])
                                                         <span class="text-muted">→</span>
-                                                        <a href="{{ $invUrl(['target' => $dstRaw]) }}"><code>{{ $fmt::displayAddress($dstRaw) }}</code></a>
-                                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDevI, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                        @include('akvorado-flow::partials.host-cell', ['host' => $dstCellI])
                                                     @else
-                                                        @if($validIp($peerAddr))
-                                                            <a href="{{ $invUrl(['target' => $peerAddr]) }}"><code>{{ $fmt::displayAddress((string) $peerAddr) }}</code></a>
-                                                        @else
-                                                            <code>{{ $fmt::displayAddress((string) $peerAddr) }}</code>
-                                                        @endif
-                                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $peerDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                        @php
+                                                            $peerCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment((string) $peerAddr, $peerDev, $validIp($peerAddr) ? $invUrl(['target' => $peerAddr]) : null);
+                                                        @endphp
+                                                        @include('akvorado-flow::partials.host-cell', ['host' => $peerCell])
                                                         @if($isNewPeer)
                                                             <span class="akv-inv-new" title="Not observed in the preceding window">NEW</span>
                                                         @endif
@@ -557,26 +547,12 @@
                                     <tbody>
                                         @foreach($result['conversations'] as $flow)
                                             @php
-                                                $srcDev = $deviceForIp($flow['source']);
-                                                $dstDev = $deviceForIp($flow['destination']);
+                                                $srcCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment((string) $flow['source'], $deviceForIp($flow['source']), $validIp($flow['source']) ? $invUrl(['target' => $flow['source']]) : null);
+                                                $dstCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment((string) $flow['destination'], $deviceForIp($flow['destination']), $validIp($flow['destination']) ? $invUrl(['target' => $flow['destination']]) : null);
                                             @endphp
                                             <tr>
-                                                <td>
-                                                    @if($validIp($flow['source']))
-                                                        <a href="{{ $invUrl(['target' => $flow['source']]) }}"><code>{{ $flow['source'] }}</code></a>
-                                                    @else
-                                                        <code>{{ $flow['source'] }}</code>
-                                                    @endif
-                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
-                                                </td>
-                                                <td>
-                                                    @if($validIp($flow['destination']))
-                                                        <a href="{{ $invUrl(['target' => $flow['destination']]) }}"><code>{{ $flow['destination'] }}</code></a>
-                                                    @else
-                                                        <code>{{ $flow['destination'] }}</code>
-                                                    @endif
-                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
-                                                </td>
+                                                <td>@include('akvorado-flow::partials.host-cell', ['host' => $srcCell])</td>
+                                                <td>@include('akvorado-flow::partials.host-cell', ['host' => $dstCell])</td>
                                                 <td style="text-align:right;font-variant-numeric:tabular-nums">{{ $fmt::bitrate((float) $flow['bps']) }}</td>
                                                 <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">{{ $fmt::bytes($invSvc::estimatedBytes((float) $flow['bps'], $period)) }}</td>
                                             </tr>
@@ -652,18 +628,13 @@
                             @php $maxDest = max(1.0, (float) ($result['destinations'][0]['bps'] ?? 1)); @endphp
                             @forelse($result['destinations'] as $dest)
                                 @php
-                                    $dDev = $deviceForIp($dest['address']);
+                                    $dCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment((string) $dest['address'], $deviceForIp($dest['address']), $validIp($dest['address']) ? $invUrl(['target' => $dest['address']]) : null);
                                     $dNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($dest['address']);
                                     $dNew = $dNorm !== null && isset($newPeers[$dNorm]);
                                 @endphp
                                 <div class="akv-inv-row">
                                     <span class="akv-inv-label">
-                                        @if($validIp($dest['address']))
-                                            <a href="{{ $invUrl(['target' => $dest['address']]) }}"><code>{{ $dest['address'] }}</code></a>
-                                        @else
-                                            <code>{{ $dest['address'] }}</code>
-                                        @endif
-                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $dDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                        @include('akvorado-flow::partials.host-cell', ['host' => $dCell])
                                         @if($dNew)<span class="akv-inv-new">NEW</span>@endif
                                     </span>
                                     <div class="akv-inv-bar"><span style="width:{{ min(100, 100 * ((float) $dest['bps']) / $maxDest) }}%"></span></div>

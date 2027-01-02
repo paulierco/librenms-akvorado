@@ -589,7 +589,7 @@ final class DependencyMapService
         }
 
         $measureScopeFilter = FlowQuery::multiExporterFilter($measureExporterIps, [], $measureModesByIp);
-        $fullFilter = '('.$measureScopeFilter.') AND SrcAddr = '.$srcFilterValue;
+        $fullFilter = '('.$measureScopeFilter.') AND SrcAddr '.($isCidrTarget ? '<<' : '=').' '.$srcFilterValue;
 
         $depLimit = $this->client->boundedLimit(60);
 

@@ -123,6 +123,7 @@ final class BroadcastMulticastService
     public static function extractDiscoveryProtocols(array $protocolPorts): array
     {
         $out = [];
+        $ndBps = 0.0;
         foreach ($protocolPorts as $row) {
             $proto = strtoupper(trim((string) ($row['protocol'] ?? '')));
             $port = trim((string) ($row['port'] ?? ''));
@@ -130,8 +131,8 @@ final class BroadcastMulticastService
             if ($bps <= 0.0) {
                 continue;
             }
-            if ($proto === '58' || $proto === 'ICMPV6') {
-                $out[] = ['protocol' => 'ICMPv6', 'port' => 'ND', 'name' => 'IPv6 Neighbor Discovery', 'category' => 'L2/L3 discovery', 'bps' => $bps];
+            if (in_array($proto, ['58', 'ICMPV6', 'IPV6-ICMP'], true)) {
+                $ndBps += $bps;
                 continue;
             }
             if (isset(self::DISCOVERY_PORTS[$port])) {
@@ -144,6 +145,9 @@ final class BroadcastMulticastService
                     'bps' => $bps,
                 ];
             }
+        }
+        if ($ndBps > 0.0) {
+            $out[] = ['protocol' => 'ICMPv6', 'port' => 'ND', 'name' => 'IPv6 Neighbor Discovery', 'category' => 'L2/L3 discovery', 'bps' => $ndBps];
         }
         usort($out, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
 
@@ -307,6 +311,15 @@ final class BroadcastMulticastService
                 $discRows = [];
                 if (! empty($res['discovery']['ok']) && is_array($res['discovery']['data'] ?? null)) {
                     $discRows = FlowFormatter::protocolPorts($res['discovery']['data'], $portLimit);
+                    // Append IPv6-ICMP/ICMPv6 ND rows from the unfiltered top-ports query since the DstPort filter skips them.
+                    if (! empty($res['ports']['ok']) && is_array($res['ports']['data'] ?? null)) {
+                        foreach (FlowFormatter::protocolPorts($res['ports']['data'], $portLimit) as $pRow) {
+                            $pr = strtoupper(trim($pRow['protocol']));
+                            if (in_array($pr, ['58', 'ICMPV6', 'IPV6-ICMP'], true)) {
+                                $discRows[] = $pRow;
+                            }
+                        }
+                    }
                 } elseif (! empty($res['ports']['ok']) && is_array($res['ports']['data'] ?? null)) {
                     $discRows = FlowFormatter::protocolPorts($res['ports']['data'], $portLimit);
                 }

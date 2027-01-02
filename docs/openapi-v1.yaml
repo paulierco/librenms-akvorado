@@ -220,6 +220,9 @@ paths:
                   data:
                     type: object
                     properties:
+                      internalAvg:
+                        type: number
+                        description: Intra-subnet average rate (subtracted once from totalBytes for CIDR targets; 0 for non-CIDR targets)
                       services:
                         type: array
                         items:

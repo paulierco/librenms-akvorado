@@ -37,6 +37,7 @@
     <div class="panel-body">
         <form method="GET" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="margin-bottom:14px;display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
             <input type="hidden" name="section" value="capacity">
+            @include('akvorado-flow::partials.layout-input')
             @if(!empty($data['selectedPort']))<input type="hidden" name="port" value="{{ $data['selectedPort']->port_id }}">@endif
             <div class="form-group">
                 <label for="akv-cap-days" style="display:block;font-size:11px">History window</label>
@@ -60,12 +61,12 @@
                 </div>
                 <div class="akv-cap-kpi">
                     <div class="akv-cap-kpi-lbl">30-day projected growth</div>
-                    <div class="akv-cap-kpi-val">{{ ($fc['growth30dBps'] >= 0 ? '+' : '').$fmt::bitrate(abs((float) $fc['growth30dBps'])) }}</div>
+                    <div class="akv-cap-kpi-val">{{ ($fc['growth30dBps'] >= 0 ? '+' : '−').$fmt::bitrate(abs((float) $fc['growth30dBps'])) }}</div>
                     <div class="text-muted" style="font-size:11px">{{ ($fc['growth30dPct'] >= 0 ? '+' : '').$fc['growth30dPct'] }}% vs current P95</div>
                 </div>
                 <div class="akv-cap-kpi">
                     <div class="akv-cap-kpi-lbl">90-day projected growth</div>
-                    <div class="akv-cap-kpi-val">{{ ($fc['growth90dBps'] >= 0 ? '+' : '').$fmt::bitrate(abs((float) $fc['growth90dBps'])) }}</div>
+                    <div class="akv-cap-kpi-val">{{ ($fc['growth90dBps'] >= 0 ? '+' : '−').$fmt::bitrate(abs((float) $fc['growth90dBps'])) }}</div>
                     <div class="text-muted" style="font-size:11px">{{ ($fc['growth90dPct'] >= 0 ? '+' : '').$fc['growth90dPct'] }}% vs current P95</div>
                 </div>
                 <div class="akv-cap-kpi">
@@ -92,9 +93,13 @@
                             <td>{{ $fmt::bitrate(((float) $fc['capacityBps']) * ($t / 100.0)) }}</td>
                             <td>{{ number_format((float) ($fc['timeAbovePct'][(string) $t] ?? 0), 1) }}% of observed history</td>
                             <td>
-                                <span class="label {{ $th['status'] === 'exceeded' ? 'label-danger' : ($th['status'] === 'projected' && ($th['days'] ?? 999) <= 90 ? 'label-warning' : 'label-success') }}">
-                                    {{ $th['date'] }}@if($th['status'] === 'projected' && is_int($th['days'])) ({{ $th['days'] }}d)@endif
-                                </span>
+                                @if($th['status'] === 'projected' && !($fc['dateReliable'] ?? true))
+                                    <span class="label label-default" title="R² = {{ number_format((float) ($fc['rSquared'] ?? 0), 2) }} (< 0.50)">Trend too weak to estimate a date</span>
+                                @else
+                                    <span class="label {{ $th['status'] === 'exceeded' ? 'label-danger' : ($th['status'] === 'projected' && ($th['days'] ?? 999) <= 90 ? 'label-warning' : 'label-success') }}">
+                                        {{ $th['date'] }}@if($th['status'] === 'projected' && is_int($th['days'])) ({{ $th['days'] }}d)@endif
+                                    </span>
+                                @endif
                             </td>
                         </tr>
                     @endforeach

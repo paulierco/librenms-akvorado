@@ -2,21 +2,27 @@
     $activeLayout = (string) ($layout ?? 'option_a');
     $isPreview = !empty($layoutPreview);
     $previewParam = $isPreview ? ['layout' => $activeLayout] : [];
+    $ctrlPanel = is_array($panel ?? null) ? $panel : [];
+    $ctrlDeviceId = (int) ($ctrlPanel['deviceId'] ?? (isset($device) ? $device->device_id : 0));
     $ctrlPort = $selectedPort ?? null;
     $ctrlPorts = $ports ?? collect();
-    $ctrlBase = ['device' => $panel['deviceId'], 'period' => $period ?? 60] + $previewParam;
+    $ctrlFocus = is_array($ctrlPanel['focus'] ?? null) ? array_filter($ctrlPanel['focus']) : [];
+    $ctrlBase = ['device' => $ctrlDeviceId, 'period' => $period ?? 60] + $previewParam;
     if ($ctrlPort !== null) {
         $ctrlBase['port'] = (int) $ctrlPort->port_id;
     }
-    if (isset($panel['windowStart'], $panel['windowEnd']) && request()->query('start') !== null && request()->query('end') !== null) {
-        $ctrlBase['start'] = (int) $panel['windowStart'];
-        $ctrlBase['end'] = (int) $panel['windowEnd'];
+    if (isset($ctrlPanel['windowStart'], $ctrlPanel['windowEnd']) && request()->query('start') !== null && request()->query('end') !== null) {
+        $ctrlBase['start'] = (int) $ctrlPanel['windowStart'];
+        $ctrlBase['end'] = (int) $ctrlPanel['windowEnd'];
+    } elseif (isset($bounds['start'], $bounds['end']) && request()->query('start') !== null && request()->query('end') !== null) {
+        $ctrlBase['start'] = $bounds['start'] instanceof \DateTimeInterface ? $bounds['start']->getTimestamp() : (int) $bounds['start'];
+        $ctrlBase['end'] = $bounds['end'] instanceof \DateTimeInterface ? $bounds['end']->getTimestamp() : (int) $bounds['end'];
     }
-    if (!empty($panel['metric']) && $panel['metric'] !== 'l3bps') {
-        $ctrlBase['metric'] = (string) $panel['metric'];
+    if (!empty($ctrlPanel['metric']) && $ctrlPanel['metric'] !== 'l3bps') {
+        $ctrlBase['metric'] = (string) $ctrlPanel['metric'];
     }
-    if (!empty($panel['dimension']) && $panel['dimension'] !== 'SrcAddr') {
-        $ctrlBase['dimension'] = (string) $panel['dimension'];
+    if (!empty($ctrlPanel['dimension']) && $ctrlPanel['dimension'] !== 'SrcAddr') {
+        $ctrlBase['dimension'] = (string) $ctrlPanel['dimension'];
     }
     foreach (['sankey_view', 'sankey_paths', 'limit_type', 'lag_members', 'who_by'] as $extraParam) {
         $extraVal = request()->query($extraParam);
@@ -29,16 +35,21 @@
     $currentPeriodLabel = $isZoomedWindow
         ? 'Zoomed window'
         : ($periodLabels[(int) ($period ?? 60)] ?? ((int) ($period ?? 60)).' min');
-    $curSection = in_array(request()->query('section'), ['traffic','charts','talkers','flows','health','sankey'], true)
-        ? (string) request()->query('section')
-        : 'traffic';
+    $rawSec = request()->query('section');
+    $toolSections = ['anomalies', 'timeline', 'bum', 'qos', 'lag-analysis', 'capacity', 'lan-port', 'spike-report', 'historical-overlay', 'port-comparison', 'traffic-heatmap', 'port-visibility', 'diagnostics'];
+    $curSection = in_array($rawSec, ['traffic','charts','talkers','flows','health','sankey'], true)
+        ? (string) $rawSec
+        : (in_array($rawSec, $toolSections, true) ? (string) $rawSec : 'traffic');
     $ctrlSectionParams = $curSection === 'traffic' ? [] : ['section' => $curSection];
     $rollingBase = $ctrlBase;
     unset($rollingBase['start'], $rollingBase['end']);
-    $tabUrl = static fn (string $sec): string => route('device.akvorado', $ctrlBase + ($sec === 'traffic' ? [] : ['section' => $sec]) + array_filter($panel['focus'] ?? []));
+    $tabUrl = static fn (string $sec): string => route('device.akvorado', $ctrlBase + ($sec === 'traffic' ? [] : ['section' => $sec]) + $ctrlFocus);
     $compareActive = request()->query('compare') === 'previous';
-    $switchLayoutUrl = static fn (string $target): string => route('device.akvorado', array_merge($ctrlBase, $ctrlSectionParams, ['layout' => $target]) + array_filter($panel['focus'] ?? []));
-    $selfUrl = route('device.akvorado', $ctrlBase + $ctrlSectionParams + ($compareActive ? ['compare' => 'previous'] : []) + array_filter($panel['focus'] ?? []));
+    $switchLayoutUrl = static fn (string $target): string => route('device.akvorado', array_merge($ctrlBase, $ctrlSectionParams, ['layout' => $target]) + $ctrlFocus);
+    $selfUrl = route('device.akvorado', $ctrlBase + $ctrlSectionParams + ($compareActive ? ['compare' => 'previous'] : []) + $ctrlFocus);
+    $ctrlAdvDims = is_array($advertisedDimensions ?? null) ? $advertisedDimensions : [];
+    $showQosLink = $ctrlAdvDims === []
+        || \LibreNMS\Plugins\AkvoradoFlow\Services\QosAnalysisService::resolveDscpDimension($ctrlAdvDims) !== null;
 @endphp
 
 @if($isPreview)
@@ -55,7 +66,7 @@
 <div class="akv-ui-row-bar" data-akv-ui-controls>
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">
         @if($activeLayout === 'option_a')
-            <details class="akv-nav-group">
+            <details class="akv-nav-group" data-akv-nav-group>
                 <summary class="akv-ui-btn">
                     <strong>{{ $ctrlPort !== null ? ('Port '.trim((string) ($ctrlPort->ifName ?: $ctrlPort->ifDescr))) : 'Whole switch' }}</strong>
                     @if($ctrlPort !== null && trim((string) ($ctrlPort->ifAlias ?? '')) !== '')
@@ -64,30 +75,32 @@
                     <span class="caret"></span>
                 </summary>
                 <div class="akv-nav-menu" style="left:0;right:auto;max-height:320px;overflow-y:auto">
-                    <a href="{{ route('device.akvorado', ['device' => $panel['deviceId'], 'period' => $period ?? 60] + $previewParam) }}">Whole switch</a>
-                    <div class="akv-nav-sep"></div>
-                    @foreach($ctrlPorts as $optPort)
-                        <a href="{{ route('device.akvorado', ['device' => $panel['deviceId'], 'port' => (int) $optPort->port_id, 'period' => $period ?? 60] + $previewParam) }}">
-                            {{ trim((string) ($optPort->ifName ?: $optPort->ifDescr)) }}
-                            @if(trim((string) ($optPort->ifAlias ?? '')) !== '')
-                                <span style="color:var(--akv-ui-muted)">· {{ trim((string) $optPort->ifAlias) }}</span>
-                            @endif
-                        </a>
-                    @endforeach
+                    <a href="{{ route('device.akvorado', ['device' => $ctrlDeviceId, 'period' => $period ?? 60] + $previewParam) }}">Whole switch</a>
+                    @if($ctrlPorts->isNotEmpty())
+                        <div class="akv-nav-sep"></div>
+                        @foreach($ctrlPorts as $optPort)
+                            <a href="{{ route('device.akvorado', ['device' => $ctrlDeviceId, 'port' => (int) $optPort->port_id, 'period' => $period ?? 60] + $previewParam) }}">
+                                {{ trim((string) ($optPort->ifName ?: $optPort->ifDescr)) }}
+                                @if(trim((string) ($optPort->ifAlias ?? '')) !== '')
+                                    <span style="color:var(--akv-ui-muted)">· {{ trim((string) $optPort->ifAlias) }}</span>
+                                @endif
+                            </a>
+                        @endforeach
+                    @endif
                 </div>
             </details>
         @endif
 
-        <details class="akv-nav-group">
+        <details class="akv-nav-group" data-akv-nav-group>
             <summary class="akv-ui-btn">{{ $currentPeriodLabel }} <span class="caret"></span></summary>
             <div class="akv-nav-menu" style="left:0;right:auto">
                 @foreach($periodLabels as $pMins => $pLabel)
-                    <a href="{{ route('device.akvorado', array_merge($rollingBase, $ctrlSectionParams, ['period' => $pMins]) + ($compareActive ? ['compare' => 'previous'] : []) + array_filter($panel['focus'] ?? [])) }}">{{ $pLabel }}</a>
+                    <a href="{{ route('device.akvorado', array_merge($rollingBase, $ctrlSectionParams, ['period' => $pMins]) + ($compareActive ? ['compare' => 'previous'] : []) + $ctrlFocus) }}">{{ $pLabel }}</a>
                 @endforeach
             </div>
         </details>
 
-        <a class="akv-ui-btn" href="{{ route('device.akvorado', $ctrlBase + $ctrlSectionParams + ($compareActive ? [] : ['compare' => 'previous']) + array_filter($panel['focus'] ?? [])) }}" aria-pressed="{{ $compareActive ? 'true' : 'false' }}">
+        <a class="akv-ui-btn" href="{{ route('device.akvorado', $ctrlBase + $ctrlSectionParams + ($compareActive ? [] : ['compare' => 'previous']) + $ctrlFocus) }}" aria-pressed="{{ $compareActive ? 'true' : 'false' }}">
             {{ $compareActive ? 'Compare: Previous ✓' : 'Compare' }}
         </a>
 
@@ -96,23 +109,31 @@
 
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">
         <a class="akv-ui-btn" href="{{ $selfUrl }}" data-akv-copy-link>Copy link</a>
-        <details class="akv-nav-group">
+        <details class="akv-nav-group" data-akv-nav-group>
             <summary class="akv-ui-btn">More <span class="caret"></span></summary>
             <div class="akv-nav-menu">
                 <a href="{{ $tabUrl('charts') }}">Detailed charts &amp; metrics</a>
+                <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'timeline']) }}">Timeline</a>
+                <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'bum']) }}">BUM / Multicast</a>
+                @if($showQosLink)
+                    <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'qos']) }}">QoS / DSCP</a>
+                @endif
                 @if($ctrlPort !== null)
                     <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'lan-port']) }}">LAN port view</a>
                     <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'spike-report']) }}">Spike report</a>
                     <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'capacity']) }}">Capacity forecast</a>
                     <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'historical-overlay']) }}">Historical overlay</a>
+                    @if(count($ctrlPanel['lagMembers'] ?? []) > 0)
+                        <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'lag-analysis']) }}">LAG load distribution</a>
+                    @endif
                 @endif
                 <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'port-comparison']) }}">Compare ports</a>
                 <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'traffic-heatmap']) }}">Traffic heatmap</a>
                 <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'port-visibility']) }}">Port visibility</a>
                 <a href="{{ route('device.akvorado', $ctrlBase + ['section' => 'diagnostics']) }}">Flow diagnostics</a>
-                @if(!empty($panel['externalUrl']))
+                @if(!empty($ctrlPanel['externalUrl']))
                     <div class="akv-nav-sep"></div>
-                    <a href="{{ $panel['externalUrl'] }}" target="_blank" rel="noopener noreferrer">Open in Akvorado</a>
+                    <a href="{{ $ctrlPanel['externalUrl'] }}" target="_blank" rel="noopener noreferrer">Open in Akvorado</a>
                 @endif
             </div>
         </details>
@@ -126,7 +147,7 @@
         <a role="tab" class="akv-ui-tab {{ $curSection === 'flows' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'flows' ? 'true' : 'false' }}" href="{{ $tabUrl('flows') }}">Conversations</a>
         <a role="tab" class="akv-ui-tab {{ $curSection === 'sankey' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'sankey' ? 'true' : 'false' }}" href="{{ $tabUrl('sankey') }}">Map</a>
         <a role="tab" class="akv-ui-tab {{ $curSection === 'health' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'health' ? 'true' : 'false' }}" href="{{ $tabUrl('health') }}">Port health</a>
-        <a role="tab" class="akv-ui-tab" aria-selected="false" href="{{ route('device.akvorado', $ctrlBase + ['section' => 'anomalies']) }}">Unusual traffic</a>
+        <a role="tab" class="akv-ui-tab {{ $curSection === 'anomalies' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'anomalies' ? 'true' : 'false' }}" href="{{ route('device.akvorado', $ctrlBase + ['section' => 'anomalies']) }}">Unusual traffic</a>
         <a role="tab" class="akv-ui-tab {{ $curSection === 'charts' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'charts' ? 'true' : 'false' }}" href="{{ $tabUrl('charts') }}">Detailed charts</a>
     </div>
 @endif

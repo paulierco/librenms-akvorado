@@ -30,7 +30,7 @@
     </div>
     <div class="panel-body">
         @if(empty($qos['ok']))
-            <div class="alert alert-warning" style="margin-bottom:0">{{ $qos['message'] ?? 'QoS data unavailable.' }}</div>
+            <div class="alert {{ !empty($qos['unsupported']) ? 'alert-info' : 'alert-warning' }}" style="margin-bottom:0">{{ $qos['message'] ?? 'QoS data unavailable.' }}</div>
         @else
             @foreach($warnings as $w)
                 <div class="alert {{ $w['level'] === 'crit' ? 'alert-danger' : 'alert-warning' }}" style="margin-bottom:10px">

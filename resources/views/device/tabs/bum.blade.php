@@ -1,6 +1,12 @@
 @php
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
     $snmp = $bum['snmp'] ?? ['stormLevel' => 'none', 'stormPorts' => [], 'topBcastPorts' => [], 'topMcastPorts' => [], 'summary' => ''];
+    $bumIpDevices = is_array($ipDevices ?? ($bum['ipDevices'] ?? null)) ? ($ipDevices ?? $bum['ipDevices']) : [];
+    $bumDevForIp = static function (mixed $ip) use ($bumIpDevices): ?array {
+        $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($ip);
+
+        return $norm !== null ? ($bumIpDevices[$norm] ?? null) : null;
+    };
 @endphp
 <div class="panel panel-default akv-bum">
     <style>
@@ -45,7 +51,7 @@
                         <tbody>
                             @foreach($snmp['topBcastPorts'] as $p)
                                 <tr>
-                                    <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $p['port_id'], 'section' => 'lan-port']) }}"><strong>{{ $p['ifName'] }}</strong></a></td>
+                                    <td><a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $p['port_id'], 'section' => 'lan-port'] + (!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => $data['layout']] : [])) }}"><strong>{{ $p['ifName'] }}</strong></a></td>
                                     <td style="text-align:right;font-weight:600">{{ number_format((float) $p['bcast_pps'], 1) }}</td>
                                     <td style="text-align:right">{{ number_format((float) $p['mcast_pps'], 1) }}</td>
                                     <td style="text-align:right">{{ number_format((float) $p['bcast_share_pct'], 1) }}%</td>
@@ -85,8 +91,12 @@
                         <thead><tr><th>Source</th><th>Multicast Group</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
                         <tbody>
                             @foreach($bum['multicastFlows'] as $m)
+                                @php
+                                    $mSrc = (string) ($m['source'] ?? '');
+                                    $mSrcCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($mSrc, $bumDevForIp($mSrc), route('akvorado.investigator', ['target' => $mSrc]));
+                                @endphp
                                 <tr>
-                                    <td><a href="{{ route('akvorado.investigator', ['target' => $m['source']]) }}"><code>{{ $m['source'] }}</code></a></td>
+                                    <td>@include('akvorado-flow::partials.host-cell', ['host' => $mSrcCell])</td>
                                     <td><code>{{ $m['destination'] }}</code></td>
                                     <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $m['bps']) }}</td>
                                 </tr>
@@ -105,8 +115,12 @@
                         <thead><tr><th>Source</th><th>Destination</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
                         <tbody>
                             @foreach($bum['broadcastFlows'] as $b)
+                                @php
+                                    $bSrc = (string) ($b['source'] ?? '');
+                                    $bSrcCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($bSrc, $bumDevForIp($bSrc), route('akvorado.investigator', ['target' => $bSrc]));
+                                @endphp
                                 <tr>
-                                    <td><a href="{{ route('akvorado.investigator', ['target' => $b['source']]) }}"><code>{{ $b['source'] }}</code></a></td>
+                                    <td>@include('akvorado-flow::partials.host-cell', ['host' => $bSrcCell])</td>
                                     <td><code>{{ $b['destination'] }}</code></td>
                                     <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $b['bps']) }}</td>
                                 </tr>

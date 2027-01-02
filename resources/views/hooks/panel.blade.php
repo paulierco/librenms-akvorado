@@ -36,6 +36,41 @@
         ];
     };
     $rankIsPortDim = in_array((string) ($panel['dimension'] ?? ''), ['DstPort', 'SrcPort'], true);
+    $rankIpDevices = is_array($panel['ipDevices'] ?? null) ? $panel['ipDevices'] : [];
+    $rankRawSeries = is_array($panel['rankingTimeline']['series'] ?? null) ? $panel['rankingTimeline']['series'] : [];
+    $rankNameCounts = [];
+    if (!$rankIsPortDim && $rankIpDevices !== []) {
+        foreach ($rankRawSeries as $rs) {
+            $rawLbl = (string) ($rs['label'] ?? '');
+            $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($rawLbl);
+            $dev = $norm !== null ? ($rankIpDevices[$norm] ?? null) : null;
+            $dName = is_array($dev) ? trim((string) ($dev['name'] ?? '')) : '';
+            if ($dName !== '') {
+                $lk = strtolower($dName);
+                $rankNameCounts[$lk] = ($rankNameCounts[$lk] ?? 0) + 1;
+            }
+        }
+    }
+    $formatHostSeries = static function (array $series) use ($fmt, $rankIpDevices, $rankNameCounts): array {
+        $rawLbl = (string) ($series['label'] ?? '');
+        $dispIp = $fmt::displayAddress($rawLbl);
+        $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($rawLbl);
+        $dev = $norm !== null ? ($rankIpDevices[$norm] ?? null) : null;
+        $dName = is_array($dev) ? trim((string) ($dev['name'] ?? '')) : '';
+        if ($dName !== '' && strcasecmp($dName, $rawLbl) !== 0 && strcasecmp($dName, $dispIp) !== 0) {
+            $lk = strtolower($dName);
+            $label = ($rankNameCounts[$lk] ?? 0) > 1 ? ($dName.' ('.$dispIp.')') : $dName;
+            return [
+                'label' => $label,
+                'title' => $dispIp,
+                'values' => array_values($series['plot'] ?? $series['samples'] ?? []),
+            ];
+        }
+        return [
+            'label' => $dispIp,
+            'values' => array_values($series['plot'] ?? $series['samples'] ?? []),
+        ];
+    };
     $chartPayload = [
         'main' => [
             'labels' => array_values($firstCurve['plotLabels'] ?? $firstCurve['labels'] ?? []),
@@ -57,10 +92,8 @@
         'rankings' => [
             'labels' => array_values($panel['rankingTimeline']['plotLabels'] ?? $panel['rankingTimeline']['labels'] ?? []),
             'series' => array_map(
-                $rankIsPortDim
-                    ? $formatPortSeries
-                    : static fn ($series) => ['label' => $fmt::displayAddress((string) $series['label']), 'values' => array_values($series['plot'] ?? $series['samples'] ?? [])],
-                $panel['rankingTimeline']['series'] ?? []
+                $rankIsPortDim ? $formatPortSeries : $formatHostSeries,
+                $rankRawSeries
             ),
             'unit' => $metric === 'bytes' ? 'l3bps' : $metric,
             'partialTailExcluded' => !empty($panel['rankingTimeline']['partialTailExcluded']),
@@ -90,7 +123,7 @@
     $baseParams = $panel['queryArgs'] ?? [];
     $selectedSection = in_array(request()->query('section'), ['traffic','charts','talkers','flows','health','sankey'], true) ? request()->query('section') : 'traffic';
     if ($selectedSection !== 'traffic') { $baseParams['section'] = $selectedSection; }
-    if (!empty($layoutPreview) && isset($layout) && in_array($layout, ['option_a', 'option_b'], true)) { $baseParams['layout'] = $layout; }
+    if (!empty($layoutPreview) && isset($layout) && in_array($layout, ['classic', 'option_a', 'option_b'], true)) { $baseParams['layout'] = $layout; }
     $whoBy = request()->query('who_by') === 'destination' ? 'destination' : 'source';
     if ($whoBy === 'destination') { $baseParams['who_by'] = 'destination'; }
     $sankeyClass = \LibreNMS\Plugins\AkvoradoFlow\Services\SankeyDiagram::class;
@@ -237,7 +270,7 @@
     @elseif(($layout ?? 'classic') === 'option_b' && $isValid && $selectedSection === 'traffic')
         @include('akvorado-flow::device.tabs.layouts.option-b')
     @else
-        @if(in_array(($layout ?? 'classic'), ['option_a', 'option_b'], true) && $isValid && $selectedSection !== 'traffic')
+        @if(in_array(($layout ?? 'classic'), ['option_a', 'option_b'], true) && $isValid && $selectedSection !== 'traffic' && empty($akvControlsRendered))
             <div data-akv-layout="{{ $layout }}" style="margin-bottom:8px">
                 @include('akvorado-flow::device.tabs.layouts.controls', ['layout' => $layout])
             </div>
@@ -961,6 +994,10 @@
                     <div class="akv-empty">No ranking data returned</div>
                 @endif
             </div>
+            @php
+                $akvMergeConvs = ($layout ?? 'classic') === 'option_a' && count($panel['detailedFlows'] ?? []) > 0;
+            @endphp
+            @if(!$akvMergeConvs)
             <div class="akv-card akv-full akv-pad akv-section" data-akv-section="flows" hidden>
                 <h4>Top conversations</h4><div class="akv-card-sub">Average L3 bitrate over selected window</div>
                 @if(count($panel['conversations'] ?? []))
@@ -1006,6 +1043,7 @@
                     </table></div>
                 @else <div class="akv-empty">No conversations returned</div> @endif
             </div>
+            @endif
             @php
                 $whoConvs = is_array($panel['conversations'] ?? null) ? $panel['conversations'] : [];
                 $whoTables = [
@@ -1181,7 +1219,12 @@
                 <div class="akv-card-sub">Top returned rows only; click an address or port to narrow the whole dashboard, or hover a row to exclude it.</div>
                 @if(count($panel['detailedFlows'] ?? []))
                     @if($csvParams !== null)
-                        <a class="btn btn-default btn-xs" href="{{ route('device.akvorado.csv', ['report' => 'detailed-flows'] + $csvParams) }}">Download detailed flows CSV</a>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+                            <a class="btn btn-default btn-xs" href="{{ route('device.akvorado.csv', ['report' => 'detailed-flows'] + $csvParams) }}">Download detailed flows CSV</a>
+                            @if(!empty($akvMergeConvs) && count($panel['conversations'] ?? []))
+                                <a class="btn btn-default btn-xs" href="{{ route('device.akvorado.csv', ['report' => 'conversations'] + $csvParams) }}">Download conversations CSV</a>
+                            @endif
+                        </div>
                     @endif
                     <div class="table-responsive"><table class="akv-table">
                         <thead><tr><th>Source IP</th><th>Destination IP</th><th>Switch port</th><th>Protocol</th><th>Destination port</th><th>Avg L3 bitrate</th></tr></thead><tbody>
@@ -1258,6 +1301,7 @@
                         @endif
                     @endforeach
                     <input type="hidden" name="section" value="sankey" />
+                    @include('akvorado-flow::partials.layout-input')
                     <input type="hidden" name="who_by" value="{{ $whoBy === 'destination' ? 'destination' : '' }}" data-akv-current-who-by @if($whoBy !== 'destination') disabled @endif />
                     @php $availDims = is_array($dimensionOptions ?? null) ? $dimensionOptions : []; @endphp
                     <div><label for="akv-sankey-view-{{ $panel['deviceId'] }}">Network perspective</label>
@@ -1396,6 +1440,7 @@
                                     @endif
                                 @endforeach
                                 <input type="hidden" name="section" value="health" />
+                                @include('akvorado-flow::partials.layout-input')
                                 <input type="hidden" name="who_by" value="{{ $whoBy === 'destination' ? 'destination' : '' }}" data-akv-current-who-by @if($whoBy !== 'destination') disabled @endif />
                                 @if(count($healthPorts) > 8)
                                     <label class="sr-only" for="akv-health-port-filter-{{ $panel['deviceId'] }}">Filter ports</label>

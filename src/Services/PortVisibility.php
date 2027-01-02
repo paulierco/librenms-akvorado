@@ -25,6 +25,9 @@ final class PortVisibility
             ->orderBy('ifName')->orderBy('port_id')->get([
                 'port_id', 'ifIndex', 'ifName', 'ifDescr', 'ifAlias', 'poll_time', 'ifInOctets_rate', 'ifOutOctets_rate',
             ]);
+        if (method_exists($ports, 'sort')) {
+            $ports = $ports->sort(static fn ($a, $b): int => strnatcasecmp((string) ($a->ifName ?? ''), (string) ($b->ifName ?? '')) ?: ((int) ($a->port_id ?? 0) <=> (int) ($b->port_id ?? 0)))->values();
+        }
         $names = $ports->pluck('ifName')->uniqueStrict()
             ->filter(static fn ($name) => FlowQuery::validInterfaceName($name) && $name !== 'Other')->values()->all();
         // An enriched ifName cannot distinguish two ports sharing a name on the same exporter.

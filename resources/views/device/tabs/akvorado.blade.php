@@ -5,7 +5,16 @@
         @include('akvorado-flow::partials.shared-style')
         <div class="row" data-akv-device-tab><div class="col-md-12">
             <div class="panel panel-default" style="margin-top:12px">
-                <div class="panel-heading"><strong>Akvorado — Traffic Investigation</strong> <small class="text-muted">{{ $device->hostname }}</small></div>
+                @php
+                    $akvLayout = (string) ($data['layout'] ?? 'classic');
+                    $akvIsOptionA = $akvLayout === 'option_a';
+                    $layoutParams = !empty($data['layoutPreview']) && in_array($akvLayout, ['classic', 'option_a', 'option_b'], true)
+                        ? ['layout' => $akvLayout]
+                        : [];
+                @endphp
+                @if(!$akvIsOptionA)
+                    <div class="panel-heading"><strong>Akvorado — Traffic Investigation</strong> <small class="text-muted">{{ $device->hostname }}</small></div>
+                @endif
                 <div class="panel-body">
                     @php
                         $diagnostics = $data['diagnostics'] ?? null;
@@ -22,7 +31,7 @@
                         $portComparison = $data['portComparison'] ?? null;
                         $trafficHeatmap = $data['trafficHeatmap'] ?? null;
                         $selectedPort = $data['selectedPort'] ?? null;
-                        $windowParams = ['period' => $data['period']];
+                        $windowParams = ['period' => $data['period']] + $layoutParams;
                         if ($data['bounds']) {
                             $windowParams += ['start' => $data['bounds']['start']->getTimestamp(), 'end' => $data['bounds']['end']->getTimestamp()];
                         }
@@ -43,7 +52,23 @@
                             is_string($data['metric'] ?? null) ? $data['metric'] : null
                         );
                     @endphp
-                    <div class="akv-tool-bar" role="navigation" aria-label="Device flow investigation tools">
+                    @if($akvIsOptionA)
+                        <div data-akv-layout="option_a">
+                            @include('akvorado-flow::device.tabs.layouts.controls', [
+                                'layout' => 'option_a',
+                                'layoutPreview' => !empty($data['layoutPreview']),
+                                'layoutConfigured' => $data['layoutConfigured'] ?? 'classic',
+                                'panel' => $data['panel'] ?? ['deviceId' => (int) $device->device_id, 'focus' => $data['focus'] ?? []],
+                                'ports' => $data['ports'] ?? collect(),
+                                'selectedPort' => $selectedPort,
+                                'period' => $data['period'] ?? 60,
+                                'bounds' => $data['bounds'] ?? null,
+                                'dimensionOptions' => $data['dimensionOptions'] ?? [],
+                                'advertisedDimensions' => $data['advertisedDimensions'] ?? [],
+                            ])
+                        </div>
+                    @endif
+                    <div class="akv-tool-bar" role="navigation" aria-label="Device flow investigation tools"@if($akvIsOptionA) style="display:none"@endif>
                         @if($historicalOverlay !== null)
                             <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $selectedPort->port_id, 'start' => $historicalOverlay['start'], 'end' => $historicalOverlay['end']] + $windowParams) }}" class="btn btn-default btn-sm" style="margin-right:auto">← Back to port traffic</a>
                         @elseif(($portComparison !== null || $trafficHeatmap !== null || $anomalies !== null || $spikeReport !== null || $lanPort !== null || $capacity !== null || $timeline !== null || $bum !== null || $qos !== null || $lagAnalysis !== null) && $selectedPort !== null)
@@ -185,14 +210,21 @@
                         });
                     })();
                     </script>
+                    @if($akvIsOptionA)
+                        <details class="akv-ui-tools-drawer" data-akv-tools-drawer style="margin-top:10px">
+                            <summary><i class="fa fa-sliders" aria-hidden="true"></i> Filters &amp; tools</summary>
+                    @endif
                     @include('akvorado-flow::device.tabs.investigation-views')
+                    @if($akvIsOptionA && !$data['exporterReady'])
+                        </details>
+                    @endif
                     @if($data['exporterReady'])
                     @php
                         $activeFilterCount = count($data['focus'] ?? [])
                             + (($data['dimension'] ?? 'SrcAddr') !== 'SrcAddr' ? 1 : 0)
                             + (($data['limitType'] ?? 'avg') !== 'avg' ? 1 : 0);
                         $showPortFilter = $data['ports']->count() > 8;
-                        $tabBaseQuery = $data['viewSettings'] ?? [];
+                        $tabBaseQuery = ($data['viewSettings'] ?? []) + $layoutParams;
                         $tabUrl = static function (array $change) use ($device, $tabBaseQuery): string {
                             $q = array_merge($tabBaseQuery, $change);
                             foreach ($q as $k => $v) {
@@ -251,15 +283,11 @@
                             $data['selectedPort'] !== null && count($data['panel']['lagMembers'] ?? []) > 0
                         );
                     @endphp
-                    @if(($data['layout'] ?? 'classic') === 'option_a')
-                        <details class="akv-ui-tools-drawer" data-akv-tools-drawer>
-                            <summary><i class="fa fa-sliders" aria-hidden="true"></i> Filters &amp; tools</summary>
-                    @endif
                     <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:10px" data-akv-presets>
                         <small class="text-muted" style="font-weight:600;margin-right:2px">Presets:</small>
                         @foreach($presets as $preset)
                             <a class="btn btn-default btn-xs"
-                               href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null]) + $preset['params']) }}"
+                               href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null]) + $preset['params'] + $layoutParams) }}"
                                title="{{ $preset['description'] }}">
                                 {{ $preset['label'] }}
                             </a>
@@ -272,6 +300,9 @@
                     <form method="GET" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline akv-query-form">
                         @php $currentWhoBy = ($data['viewSettings']['who_by'] ?? request()->query('who_by')) === 'destination' ? 'destination' : ''; @endphp
                         <input type="hidden" name="section" value="{{ $data['viewSettings']['section'] ?? 'traffic' }}" data-akv-current-section>
+                        @if($layoutParams !== [])
+                            <input type="hidden" name="layout" value="{{ $layoutParams['layout'] }}">
+                        @endif
                         <input type="hidden" name="who_by" value="{{ $currentWhoBy }}" data-akv-current-who-by @if($currentWhoBy === '') disabled @endif>
                         <input type="hidden" name="period" value="{{ $data['period'] }}">
                         @foreach(['sankey_view', 'sankey_paths'] as $setting)
@@ -339,10 +370,10 @@
                             </div>
                             <button class="btn btn-primary" type="submit">Investigate</button>
                             @if($data['bounds'] || count($data['focus']))
-                                <a class="btn btn-default" href="{{ route('device.akvorado', ['device'=>$device->device_id] + array_filter(['port'=>$data['selectedPort']->port_id ?? null])) }}">Reset investigation</a>
+                                <a class="btn btn-default" href="{{ route('device.akvorado', ['device'=>$device->device_id] + array_filter(['port'=>$data['selectedPort']->port_id ?? null]) + $layoutParams) }}">Reset investigation</a>
                             @endif
                             @if($data['selectedPort'])
-                                <a class="btn btn-default" href="{{ route('device.akvorado', ['device'=>$device->device_id]) }}">All switch traffic</a>
+                                <a class="btn btn-default" href="{{ route('device.akvorado', ['device'=>$device->device_id] + $layoutParams) }}">All switch traffic</a>
                             @endif
                         </div>
                         <details class="akv-filter-drawer" @if($activeFilterCount > 0 || !empty($data['panel']['lagIncluded'])) open @endif>
@@ -514,7 +545,7 @@
                                     Fixed window ({{ $data['bounds']['start']->format('m-d H:i') }} – {{ $data['bounds']['end']->format('H:i') }} UTC) ×
                                 </a>
                             @endif
-                            <a data-akv-sync-section href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null])) }}" style="font-size:11px;text-decoration:underline">Clear all</a>
+                            <a data-akv-sync-section href="{{ route('device.akvorado', ['device' => $device->device_id] + array_filter(['port' => $data['selectedPort']->port_id ?? null]) + $layoutParams) }}" style="font-size:11px;text-decoration:underline">Clear all</a>
                         </div>
                     @endif
                     @if($data['selectedPort'] && count($data['panel']['lagMembers'] ?? []) > 0)
@@ -523,13 +554,13 @@
                                 <div>
                                     <strong>LAG members discovered by LibreNMS:</strong>
                                     @foreach($data['panel']['lagMembers'] as $member)
-                                        <a href="{{ route('device.akvorado', ['device'=>$device->device_id, 'port'=>$member['port_id'], 'period'=>$data['period']]) }}" style="margin-left:9px">{{ $member['ifName'] }} ({{ $member['ifIndex'] }})</a>
+                                        <a href="{{ route('device.akvorado', ['device'=>$device->device_id, 'port'=>$member['port_id'], 'period'=>$data['period']] + $layoutParams) }}" style="margin-left:9px">{{ $member['ifName'] }} ({{ $member['ifIndex'] }})</a>
                                         @if(($member['membership'] ?? '') === 'selected-static')
                                             <small class="text-muted">(static LAG, selected membership; operational attachment not confirmed)</small>
                                         @endif
                                     @endforeach
                                 </div>
-                                <a class="btn btn-default btn-xs" href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $data['selectedPort']->port_id, 'section' => 'lag-analysis', 'period' => $data['period']]) }}">
+                                <a class="btn btn-default btn-xs" href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $data['selectedPort']->port_id, 'section' => 'lag-analysis', 'period' => $data['period']] + $layoutParams) }}">
                                     <i class="fa fa-balance-scale"></i> Analyze LAG load distribution
                                 </a>
                             </div>
@@ -678,10 +709,10 @@
                         @endif
                         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
                             <span class="label label-danger" style="padding:6px 10px;font-size:12px">Data unavailable</span>
-                            <a class="btn btn-default btn-sm" href="{{ route('device.akvorado', ['device' => $device->device_id] + $data['viewSettings']) }}">
+                            <a class="btn btn-default btn-sm" href="{{ route('device.akvorado', ['device' => $device->device_id] + $data['viewSettings'] + $layoutParams) }}">
                                 Open with rolling lookback
                             </a>
-                            <a class="btn btn-primary btn-sm" href="{{ route('device.akvorado', ['device' => $device->device_id]) }}">
+                            <a class="btn btn-primary btn-sm" href="{{ route('device.akvorado', ['device' => $device->device_id] + $layoutParams) }}">
                                 Start new investigation
                             </a>
                         </div>
@@ -700,7 +731,7 @@
             @elseif($timeline !== null)
                 @include('akvorado-flow::device.tabs.timeline', ['timeline' => $timeline])
             @elseif($bum !== null)
-                @include('akvorado-flow::device.tabs.bum', ['bum' => $bum])
+                @include('akvorado-flow::device.tabs.bum', ['bum' => $bum, 'ipDevices' => $data['ipDevices'] ?? []])
             @elseif($qos !== null)
                 @include('akvorado-flow::device.tabs.qos', ['qos' => $qos])
             @elseif($capacity !== null)
@@ -710,7 +741,7 @@
             @elseif($spikeReport !== null)
                 @include('akvorado-flow::device.tabs.spike-report', ['spike' => $spikeReport])
             @elseif($anomalies !== null)
-                @include('akvorado-flow::device.tabs.anomalies', ['anomalies' => $anomalies])
+                @include('akvorado-flow::device.tabs.anomalies', ['anomalies' => $anomalies, 'ipDevices' => $data['ipDevices'] ?? []])
             @elseif($diagnostics !== null)
                 @include('akvorado-flow::device.tabs.flow-diagnostics', [
                     'period' => $data['period'],
@@ -733,6 +764,7 @@
                     'selectedPort' => $data['selectedPort'] ?? null,
                     'period' => $data['period'] ?? 60,
                     'data' => $data,
+                    'akvControlsRendered' => $akvIsOptionA,
                 ])
             @endif
         </div></div>

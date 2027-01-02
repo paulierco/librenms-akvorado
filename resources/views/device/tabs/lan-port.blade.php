@@ -2,6 +2,12 @@
     $fmt = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::class;
     $lan = $lanPort ?? [];
     $diag = $lan['diagnosis'] ?? ['level' => 'ok', 'title' => 'Port overview', 'summary' => '', 'events' => []];
+    $lanIpDevices = is_array($lan['ipDevices'] ?? null) ? $lan['ipDevices'] : [];
+    $lanDevForIp = static function (mixed $ip) use ($lanIpDevices): ?array {
+        $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($ip);
+
+        return $norm !== null ? ($lanIpDevices[$norm] ?? null) : null;
+    };
     $totErr = (int) (($lan['inErrors'] ?? 0) + ($lan['outErrors'] ?? 0));
     $totDisc = (int) (($lan['inDiscards'] ?? 0) + ($lan['outDiscards'] ?? 0));
 @endphp
@@ -136,9 +142,15 @@
                         <thead><tr><th>Source</th><th>Destination</th><th style="text-align:right">Avg L3 bitrate</th></tr></thead>
                         <tbody>
                             @foreach($lan['conversations'] as $c)
+                                @php
+                                    $cSrc = (string) ($c['source'] ?? '');
+                                    $cDst = (string) ($c['destination'] ?? '');
+                                    $cSrcCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($cSrc, $lanDevForIp($cSrc), route('akvorado.investigator', ['target' => $cSrc]));
+                                    $cDstCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($cDst, $lanDevForIp($cDst), route('akvorado.investigator', ['target' => $cDst]));
+                                @endphp
                                 <tr>
-                                    <td><a href="{{ route('akvorado.investigator', ['target' => $c['source']]) }}"><code>{{ $c['source'] }}</code></a></td>
-                                    <td><a href="{{ route('akvorado.investigator', ['target' => $c['destination']]) }}"><code>{{ $c['destination'] }}</code></a></td>
+                                    <td>@include('akvorado-flow::partials.host-cell', ['host' => $cSrcCell])</td>
+                                    <td>@include('akvorado-flow::partials.host-cell', ['host' => $cDstCell])</td>
                                     <td style="text-align:right;font-weight:600">{{ $fmt::bitrate((float) $c['bps']) }}</td>
                                 </tr>
                             @endforeach
@@ -153,7 +165,7 @@
                 <h4>MAC Address Table (FDB — {{ count($lan['macTable'] ?? []) }})</h4>
                 @if(!empty($lan['parentLag']['port_id']))
                     <p style="font-size:12px;margin:0 0 8px">
-                        This port is a member of <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'lan-port', 'port' => (int) $lan['parentLag']['port_id'], 'lag_members' => 1]) }}"><strong>{{ $lan['parentLag']['lagLabel'] ?? ('LAG '.$lan['parentLag']['ifName']) }}</strong></a>.
+                        This port is a member of <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'lan-port', 'port' => (int) $lan['parentLag']['port_id'], 'lag_members' => 1] + (!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => $data['layout']] : [])) }}"><strong>{{ $lan['parentLag']['lagLabel'] ?? ('LAG '.$lan['parentLag']['ifName']) }}</strong></a>.
                         @if(!empty($lan['macsLearnedOnLag']))
                             <span class="text-muted">These addresses were learned on the LAG.</span>
                         @endif

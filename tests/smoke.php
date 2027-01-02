@@ -112,7 +112,9 @@ $networkFocus = FlowQuery::focus([
 $networkFilter = FlowQuery::filter('192.0.2.10', '1/1/13', 'out', $networkFocus);
 check($networkFocus === ['src' => '192.0.2.128/25', 'dst' => '2001:db8:0:0:8000::/65',
     'host' => '198.51.100.0/24', 'src_vlan' => '42', 'dst_mac' => '00:11:22:33:44:ff']
-    && str_contains($networkFilter, '(SrcAddr = 198.51.100.0/24 OR DstAddr = 198.51.100.0/24)')
+    && str_contains($networkFilter, '(SrcAddr << 198.51.100.0/24 OR DstAddr << 198.51.100.0/24)')
+    && str_contains($networkFilter, 'SrcAddr << 192.0.2.128/25')
+    && str_contains($networkFilter, 'DstAddr << 2001:db8:0:0:8000::/65')
     && str_contains($networkFilter, 'OutIfName = "1/1/13"')
     && str_contains($networkFilter, 'SrcVlan = 42 AND DstMAC = 00:11:22:33:44:ff'),
     'CIDR and Layer 2 filters normalize and preserve selected exporter and direction');

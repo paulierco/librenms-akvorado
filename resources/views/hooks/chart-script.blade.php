@@ -101,6 +101,9 @@
         const canZoom = (name === 'main' || name === 'hosts') && !!root.dataset.akvBaseUrl
             && timestamps.length === data.labels.length
             && timestamps.every(v => Number.isFinite(Number(v)) && Number(v) > 946684800);
+        if (canZoom && canvas.setAttribute) {
+            canvas.setAttribute('data-akv-zoomable', '1');
+        }
 
         const xLeft=65,xRight=14,yTop=14,yBottom=32;
         const xAt=(i,n,w)=>(xLeft+(w-xLeft-xRight)*(n===1 ? .5 : i/(n-1)));
@@ -148,7 +151,7 @@
                     ctx.fillStyle=th.muted;ctx.textAlign='right';ctx.fillText(niceNumber(value,data.unit),xLeft-8,y);
                 }
             }
-            const ticks=Math.min(5,n-1);
+            const ticks=Math.min(5,n-1,Math.max(1,Math.floor((w-xLeft-xRight)/95)));
             for(let j=0;j<=ticks;j++){
                 const ix=ticks===0 ? 0 : Math.round((n-1)*j/ticks),x=xAt(ix,n,w);
                 ctx.fillStyle=th.muted;ctx.textAlign=ticks===0?'center':j===0?'left':j===ticks?'right':'center';

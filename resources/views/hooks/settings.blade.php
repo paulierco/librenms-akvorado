@@ -17,6 +17,9 @@
         .akv-mcp-snippet-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
         .akv-mcp-pre { margin: 0 0 12px; font-size: 11.5px; line-height: 1.45; white-space: pre; overflow-x: auto; padding: 8px 10px; border-radius: 4px; }
         .akv-mcp-pre-cli { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
+        .akv-settings-savebar { position:sticky; bottom:0; z-index:20; margin-top:14px; padding:12px 14px; background:#fff; border:1px solid rgba(128,128,128,.28); border-radius:8px; display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; box-shadow:0 -2px 10px rgba(0,0,0,.08); }
+        html.dark .akv-settings-savebar, body.dark .akv-settings-savebar, [data-bs-theme="dark"] .akv-settings-savebar { background:#1c2128; border-color:#3e444c; box-shadow:0 -2px 10px rgba(0,0,0,.35); }
+        @media (max-width:480px) { .akv-settings-savebar { padding:8px 10px; gap:6px; } .akv-settings-savebar .btn { font-size:12px; padding:4px 8px; } }
     </style>
     @include('akvorado-flow::partials.subnav', ['active' => 'settings'])
     <div class="panel panel-default">
@@ -66,7 +69,7 @@
         </div>
     @endif
 
-    <form method="POST" action="{{ route('akvorado.settings.update') }}" data-akv-settings-form>
+    <form id="akv-settings-form" method="POST" action="{{ route('akvorado.settings.update') }}" data-akv-settings-form>
         @csrf
 
         <div class="panel panel-default" data-akv-sec-panel="connection">
@@ -530,32 +533,6 @@
             </div>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save settings</button>
-                @if($akvSecActive !== null)
-                    <button type="submit" class="btn btn-default" name="settings_section" value="{{ $akvSecActive }}" data-akv-save-active-section="{{ $akvSecActive }}">Save this section only</button>
-                @endif
-            </div>
-            @if(!empty($hasStoredOverrides))
-                <div style="text-align:right">
-                    @if($akvResetItems !== [])
-                        <details style="margin-bottom:6px;font-size:12px;text-align:left">
-                            <summary style="cursor:pointer">What will be lost on reset ({{ count($akvResetItems) }})</summary>
-                            <ul style="margin:6px 0 0;padding-left:18px">
-                                @foreach($akvResetItems as $lossItem)
-                                    <li>{{ $lossItem }}</li>
-                                @endforeach
-                            </ul>
-                        </details>
-                    @endif
-                    <button type="submit" form="akv-reset-settings-form" class="btn btn-default"
-                            onclick="return confirm('Clear all UI settings and fall back to .env values?')">
-                        Reset to .env defaults
-                    </button>
-                </div>
-            @endif
-        </div>
     </form>
 
     @if(Route::has('akvorado.settings.exporter-map.unmapped') && Route::has('akvorado.settings.exporter-map.save'))
@@ -599,6 +576,33 @@
             </div>
         </div>
     @endif
+
+    <div class="akv-settings-savebar" data-akv-settings-savebar>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button type="submit" form="akv-settings-form" class="btn btn-primary"><i class="fa fa-save"></i> Save settings</button>
+            @if($akvSecActive !== null)
+                <button type="submit" form="akv-settings-form" class="btn btn-default" name="settings_section" value="{{ $akvSecActive }}" data-akv-save-active-section="{{ $akvSecActive }}">Save this section only</button>
+            @endif
+        </div>
+        @if(!empty($hasStoredOverrides))
+            <div style="text-align:right">
+                @if($akvResetItems !== [])
+                    <details style="margin-bottom:6px;font-size:12px;text-align:left">
+                        <summary style="cursor:pointer">What will be lost on reset ({{ count($akvResetItems) }})</summary>
+                        <ul style="margin:6px 0 0;padding-left:18px">
+                            @foreach($akvResetItems as $lossItem)
+                                <li>{{ $lossItem }}</li>
+                            @endforeach
+                        </ul>
+                    </details>
+                @endif
+                <button type="submit" form="akv-reset-settings-form" class="btn btn-default"
+                        onclick="return confirm('Clear all UI settings and fall back to .env values?')">
+                    Reset to .env defaults
+                </button>
+            </div>
+        @endif
+    </div>
 
     @if(!empty($hasStoredOverrides))
         <form id="akv-reset-settings-form" method="POST" action="{{ route('akvorado.settings.reset') }}" style="display:none">

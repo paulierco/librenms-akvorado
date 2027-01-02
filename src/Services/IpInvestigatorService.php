@@ -151,12 +151,13 @@ final class IpInvestigatorService
         $isMac = $queryTarget['type'] === 'mac';
         $srcField = $isMac ? 'SrcMAC' : 'SrcAddr';
         $dstField = $isMac ? 'DstMAC' : 'DstAddr';
+        $op = $queryTarget['type'] === 'cidr' ? '<<' : '=';
         $val = $queryTarget['value'];
 
         $clause = match ($direction) {
-            'outbound' => sprintf('%s = %s', $srcField, $val),
-            'inbound' => sprintf('%s = %s', $dstField, $val),
-            default => sprintf('(%s = %s OR %s = %s)', $srcField, $val, $dstField, $val),
+            'outbound' => sprintf('%s %s %s', $srcField, $op, $val),
+            'inbound' => sprintf('%s %s %s', $dstField, $op, $val),
+            default => sprintf('(%s %s %s OR %s %s %s)', $srcField, $op, $val, $dstField, $op, $val),
         };
 
         return $scope.' AND '.$clause;
@@ -496,7 +497,7 @@ final class IpInvestigatorService
         $convLimit = $this->client->boundedLimit(25);
 
         $cacheTtl = max(15, min(300, (int) config('akvorado-flow.cache_seconds', 60)));
-        $expCacheKey = 'akvorado-flow-v0421-inv-exps:'.hash('sha256', json_encode([
+        $expCacheKey = 'akvorado-flow-v0440-inv-exps:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,
@@ -662,7 +663,7 @@ final class IpInvestigatorService
             ? sprintf('(%s) AND SrcAddr << %s AND DstAddr << %s', $measureScopeFilter, $queryTarget['value'], $queryTarget['value'])
             : null;
 
-        $cacheKey = 'akvorado-flow-v0421-investigate:'.hash('sha256', json_encode([
+        $cacheKey = 'akvorado-flow-v0440-investigate:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
             'minutes' => $minutes,
             'metric' => $metric,

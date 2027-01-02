@@ -154,6 +154,25 @@ final class QosAnalysisService
         ];
     }
 
+    /** @var list<string> */
+    public const DSCP_DIMENSIONS = ['DSCP', 'Dscp', 'IPTos', 'IPTOS', 'SrcDSCP', 'DstDSCP'];
+
+    /**
+     * Resolve the advertised DSCP/IPTOS dimension name, or null if unsupported.
+     *
+     * @param list<string> $advertised
+     */
+    public static function resolveDscpDimension(array $advertised): ?string
+    {
+        foreach (self::DSCP_DIMENSIONS as $cand) {
+            if (in_array($cand, $advertised, true)) {
+                return $cand;
+            }
+        }
+
+        return null;
+    }
+
     /**
      * Run QoS troubleshooting analysis for a device (and optional port).
      *
@@ -167,13 +186,7 @@ final class QosAnalysisService
         }
 
         $advertised = $this->client->advertisedDimensions() ?? [];
-        $dscpDim = null;
-        foreach (['DSCP', 'Dscp', 'IPTos', 'IPTOS', 'SrcDSCP', 'DstDSCP'] as $cand) {
-            if (in_array($cand, $advertised, true)) {
-                $dscpDim = $cand;
-                break;
-            }
-        }
+        $dscpDim = self::resolveDscpDimension($advertised);
         if ($dscpDim === null) {
             return [
                 'ok' => false,

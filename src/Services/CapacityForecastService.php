@@ -151,6 +151,7 @@ final class CapacityForecastService
             ? ($rSquared >= 0.4 ? 'high' : 'medium')
             : ($coverageDays >= 5.0 && $n >= 12 ? 'medium' : 'low');
 
+        $dateReliable = $rSquared >= 0.5;
         $headroomBps = $nMinusOneHeadroomBps ?? max(0.0, $capacityBps - $currentP95);
 
         return [
@@ -175,6 +176,7 @@ final class CapacityForecastService
             'coveragePct' => $coveragePct,
             'sampleCount' => $n,
             'rSquared' => $rSquared,
+            'dateReliable' => $dateReliable,
             'quality' => $quality,
         ];
     }

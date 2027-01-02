@@ -26,7 +26,7 @@ The plugin includes an optional, read-only Model Context Protocol (MCP) server a
 | `get_traffic` | Device or port average, peak, and P95 traffic (In and Out), top service ports, and optional previous-period comparison. |
 | `get_top_talkers` | Network-wide or location/group-scoped top talkers, exporters, destination ports, and conversations. |
 | `get_conversations` | Who talks to whom on a device or port with LibreNMS names, switch ports / LAG labels, and resolved service names. |
-| `investigate_ip` | Investigate an IPv4, IPv6, CIDR prefix, or MAC across authorized switches with LibreNMS ARP/FDB context. |
+| `investigate_ip` | Investigate an IPv4, IPv6, CIDR prefix, or MAC across authorized switches with LibreNMS ARP/FDB context. Includes `internal_avg_*` (0.0 for non-CIDR targets) so `outbound_avg + inbound_avg - internal_avg` reconciles with `estimated_total_bytes`. |
 | `analyze_traffic_spike` | 7-point spike investigation dossier for a specific port (contributors, change attribution, protocol shifts, SNMP errors/discards). |
 | `get_traffic_anomalies` | Hour-of-day Median/MAD/P95 volume anomalies plus newly observed conversations, unexpected ports, countries, and ASNs. |
 
