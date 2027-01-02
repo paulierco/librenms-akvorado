@@ -30,6 +30,7 @@ Change settings in the web interface under **Overview → Plugins → Akvorado �
 | AKVORADO_FLOW_AUTO_DETECT_LIMIT_PER_RUN | 100 | How many switches get a detailed check per hour (1–500) |
 | AKVORADO_FLOW_MCP_ENABLED | false | Opt-in built-in read-only MCP server at `POST /api/v1/akvorado/mcp` (requires `laravel/mcp ^1.2.1`; returns HTTP 404 when off) |
 | AKVORADO_FLOW_LEGACY_FLAT_MENUS | false | Restore the legacy 10 flat **Plugins** menu entries instead of the single consolidated **Akvorado** menu + shared sub-navigation bar |
+| AKVORADO_FLOW_PORT_PAGE_LAYOUT | `classic` | Default port and switch page layout: `classic`, `option_a` (Summary dashboard), or `option_b` (Port sidebar + stacked hosts). Admins can preview any layout with `?layout=...`. |
 | AKVORADO_FLOW_RETENTION_DAYS | 8 | How many days back investigations may start (1–365). Set it to what Akvorado really keeps. |
 | AKVORADO_FLOW_MAX_RANGE_DAYS | 7 | Longest custom time range in days (1–90) |
 | AKVORADO_FLOW_HEATMAP_MAX_DAYS | 28 | Longest traffic heatmap in days (7–180) |

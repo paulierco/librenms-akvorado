@@ -11,7 +11,7 @@ use InvalidArgumentException;
 
 final class InvestigationView
 {
-    private const TRAFFIC_SECTIONS = ['traffic', 'talkers', 'flows', 'health', 'sankey'];
+    private const TRAFFIC_SECTIONS = ['traffic', 'charts', 'talkers', 'flows', 'health', 'sankey'];
     private const DEVICE_SECTIONS = [
         'diagnostics', 'port-visibility', 'historical-overlay', 'port-comparison', 'traffic-heatmap',
         'anomalies', 'spike-report', 'lan-port', 'capacity', 'timeline', 'bum', 'qos', 'lag-analysis',

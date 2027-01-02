@@ -63,6 +63,47 @@ final class PluginSettings
         'auto_detect_limit_per_run' => ['type' => 'int', 'min' => 1, 'max' => 500],
         'auto_exporter_record_modes' => ['type' => 'json_object'],
         'mcp_enabled' => ['type' => 'bool'],
+        'port_page_layout' => ['type' => 'enum', 'values' => ['classic', 'option_a', 'option_b']],
+    ];
+
+    /** @var array<string,list<string>> */
+    public const SECTIONS = [
+        'connection' => ['url', 'bearer_token', 'bearer_token_mode', 'clear_bearer_token', 'allow_http', 'timeout_seconds', 'cache_seconds'],
+        'switches' => ['auto_match_management_ip', 'exporter_map'],
+        'double_counting' => ['auto_detect_double_counting', 'auto_detect_limit_per_run'],
+        'port_names' => ['custom_port_names', 'community_port_names'],
+        'features' => [
+            'port_page_layout',
+            'device_tab',
+            'overview_panel',
+            'show_direct_link',
+            'inventory_enabled',
+            'inventory_probe_minutes',
+            'ptr_lookup',
+            'ptr_cache_seconds',
+            'ptr_max_per_request',
+            'advanced_filter',
+            'metadata_bridge_enabled',
+            'metadata_bridge_page_size',
+            'ot_security_enabled',
+            'ot_zones',
+            'ot_approved_matrix',
+            'firewall_readiness_enabled',
+            'site_schedules',
+        ],
+        'ai_access' => ['mcp_enabled'],
+        'time_limits' => ['retention_days', 'max_range_days', 'heatmap_max_days'],
+    ];
+
+    /** @var array<string,string> */
+    public const SECTION_LABELS = [
+        'connection' => 'Connection',
+        'switches' => 'Switches',
+        'double_counting' => 'Double counting',
+        'port_names' => 'Port names',
+        'features' => 'Features',
+        'ai_access' => 'AI access',
+        'time_limits' => 'Time limits',
     ];
 
     /** True when an OT zone JSON string defines at least one zone with one or more IP/CIDR entries. */
@@ -365,6 +406,12 @@ final class PluginSettings
                 case 'text':
                     $merged[$key] = (string) $raw;
                     break;
+                case 'enum':
+                    $val = is_string($raw) ? strtolower(trim($raw)) : '';
+                    if ($val !== '' && in_array($val, $spec['values'], true)) {
+                        $merged[$key] = $val;
+                    }
+                    break;
             }
         }
 
@@ -635,10 +682,129 @@ final class PluginSettings
                     ));
                 }
                 $out[$key] = $parsed;
+            } elseif ($spec['type'] === 'enum') {
+                if (! array_key_exists($key, $input)) {
+                    if (array_key_exists($key, $existing) && is_string($existing[$key])) {
+                        $out[$key] = $existing[$key];
+                    }
+                    continue;
+                }
+                $val = is_string($input[$key]) ? strtolower(trim($input[$key])) : '';
+                if ($val === '') {
+                    continue;
+                }
+                $allowed = $spec['values'];
+                if (! in_array($val, $allowed, true)) {
+                    throw new InvalidArgumentException('Setting "'.$key.'" must be one of: '.implode(', ', $allowed).'.');
+                }
+                $out[$key] = $val;
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Validate and apply only the keys belonging to a single Settings section, leaving every
+     * other stored key (including bearer_token ciphertext outside `connection`) byte-identical.
+     *
+     * @param array<string,mixed> $input
+     * @param array<string,mixed> $existing
+     * @return array<string,mixed>
+     */
+    public static function applySection(string $section, array $input, array $existing): array
+    {
+        if (! array_key_exists($section, self::SECTIONS)) {
+            throw new InvalidArgumentException('Unknown settings section "'.$section.'".');
+        }
+        $allowedKeys = self::SECTIONS[$section];
+        $filtered = [];
+        foreach ($allowedKeys as $k) {
+            if (array_key_exists($k, $input)) {
+                $filtered[$k] = $input[$k];
+            }
+        }
+
+        // Preserve existing token/URL validations only inside `connection`.
+        $sanitized = self::sanitizeInput($filtered, $existing);
+        $next = $existing;
+
+        foreach ($allowedKeys as $k) {
+            if ($k === 'bearer_token' || $k === 'bearer_token_mode' || $k === 'clear_bearer_token') {
+                continue;
+            }
+            if (! array_key_exists($k, $filtered)) {
+                continue;
+            }
+            if (array_key_exists($k, $sanitized)) {
+                $next[$k] = $sanitized[$k];
+            } else {
+                // Blank URL or blank optional integer/enum reverts this key back to .env default.
+                unset($next[$k]);
+            }
+        }
+
+        if ($section === 'connection') {
+            $tokenSubmitted = array_key_exists('bearer_token', $filtered)
+                || array_key_exists('bearer_token_mode', $filtered)
+                || array_key_exists('clear_bearer_token', $filtered);
+            if ($tokenSubmitted) {
+                $next['bearer_token_mode'] = $sanitized['bearer_token_mode'];
+                if (array_key_exists('bearer_token', $sanitized)) {
+                    $next['bearer_token'] = $sanitized['bearer_token'];
+                } else {
+                    unset($next['bearer_token']);
+                }
+            }
+        }
+
+        return $next;
+    }
+
+    /**
+     * Describe which stored overrides will be lost on "Reset to .env defaults" (never exposing secrets).
+     *
+     * @param array<string,mixed> $stored
+     * @return list<string>
+     */
+    public static function resetLossSummary(array $stored): array
+    {
+        $items = [];
+        if (array_key_exists('url', $stored) && trim((string) $stored['url']) !== '') {
+            $items[] = 'Akvorado Console URL';
+        }
+        $mode = self::storedTokenMode($stored);
+        if ($mode === self::TOKEN_MODE_STORED && ! empty($stored['bearer_token'])) {
+            $items[] = 'Stored bearer token';
+        } elseif ($mode === self::TOKEN_MODE_DISABLED) {
+            $items[] = 'Bearer token disabled state';
+        }
+        if (isset($stored['exporter_map']) && trim((string) $stored['exporter_map']) !== '' && trim((string) $stored['exporter_map']) !== '{}') {
+            $items[] = 'Manual switch connections (exporter map)';
+        }
+        if (isset($stored['exporter_record_modes']) && trim((string) $stored['exporter_record_modes']) !== '' && trim((string) $stored['exporter_record_modes']) !== '{}') {
+            $items[] = 'Per-switch record mode overrides';
+        }
+        if (isset($stored['custom_port_names']) && trim((string) $stored['custom_port_names']) !== '') {
+            $items[] = 'Custom port names';
+        }
+        if (isset($stored['port_page_layout']) && is_string($stored['port_page_layout']) && $stored['port_page_layout'] !== 'classic') {
+            $items[] = 'Port page layout choice';
+        }
+        if (array_key_exists('ot_zones', $stored) && trim((string) $stored['ot_zones']) !== '' && trim((string) $stored['ot_zones']) !== '{}') {
+            $items[] = 'OT security zones';
+        }
+        if (array_key_exists('ot_approved_matrix', $stored) && trim((string) $stored['ot_approved_matrix']) !== '' && trim((string) $stored['ot_approved_matrix']) !== '{}') {
+            $items[] = 'OT approved matrix';
+        }
+        if (array_key_exists('site_schedules', $stored) && trim((string) $stored['site_schedules']) !== '' && trim((string) $stored['site_schedules']) !== '{}') {
+            $items[] = 'Site schedules';
+        }
+        if ($items === [] && $stored !== []) {
+            $items[] = 'Saved UI toggles and numeric overrides';
+        }
+
+        return $items;
     }
 
     /** Stable SHA-256 fingerprint of custom port names text (used to detect stale Settings saves). */

@@ -11,10 +11,14 @@ use LibreNMS\Plugins\AkvoradoFlow\Mcp\McpAvailability;
 use LibreNMS\Plugins\AkvoradoFlow\Services\HostCell;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PluginSettings;
 use LibreNMS\Plugins\AkvoradoFlow\Services\PortNameResolver;
+use LibreNMS\Plugins\AkvoradoFlow\Services\PortPageLayout;
 use LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode;
 
 if (! class_exists(McpAvailability::class, false) && is_file(__DIR__.'/../Mcp/McpAvailability.php')) {
     require_once __DIR__.'/../Mcp/McpAvailability.php';
+}
+if (! class_exists(PortPageLayout::class, false) && is_file(__DIR__.'/../Services/PortPageLayout.php')) {
+    require_once __DIR__.'/../Services/PortPageLayout.php';
 }
 
 /**
@@ -97,9 +101,34 @@ final class AkvoradoSettings extends \App\Plugins\Hooks\SettingsHook
             }
         }
 
+        $rawSection = function_exists('request') ? request()->query('section', 'connection') : 'connection';
+        $activeSection = is_string($rawSection) && array_key_exists($rawSection, PluginSettings::SECTIONS)
+            ? $rawSection
+            : 'connection';
+        $effective['port_page_layout'] = PortPageLayout::normalize($effective['port_page_layout'] ?? PortPageLayout::CLASSIC);
+
+        $exporterMapRaw = array_key_exists('exporter_map', $settings)
+            ? (string) $settings['exporter_map']
+            : (string) ($effective['exporter_map'] ?? '{}');
+        $decodedMap = json_decode($exporterMapRaw, true);
+        $exporterMapRows = [];
+        if (is_array($decodedMap)) {
+            foreach ($decodedMap as $k => $ip) {
+                if (! is_string($ip)) {
+                    continue;
+                }
+                $exporterMapRows[] = ['key' => (string) $k, 'ip' => trim($ip)];
+            }
+        }
+
         return [
             'settings' => $settings,
             'effective' => $effective,
+            'activeSection' => $activeSection,
+            'settingsSections' => PluginSettings::SECTION_LABELS,
+            'portPageLayoutLabels' => PortPageLayout::LABELS,
+            'resetLossItems' => PluginSettings::resetLossSummary($settings),
+            'exporterMapRows' => $exporterMapRows,
             'hasStoredOverrides' => count($settings) > 0,
             'tokenMode' => $tokenMode,
             'hasStoredToken' => $hasStoredToken,

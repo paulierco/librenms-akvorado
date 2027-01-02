@@ -719,6 +719,13 @@
                     'context' => $data['selectedPort'] ? 'ifIndex '.($data['selectedPort']->ifIndex ?? '?') : $device->hostname,
                     'hideFilterChips' => true,
                     'dimensionOptions' => $data['dimensionOptions'] ?? [],
+                    'layout' => $data['layout'] ?? 'classic',
+                    'layoutPreview' => !empty($data['layoutPreview']),
+                    'layoutConfigured' => $data['layoutConfigured'] ?? 'classic',
+                    'ports' => $data['ports'] ?? collect(),
+                    'selectedPort' => $data['selectedPort'] ?? null,
+                    'period' => $data['period'] ?? 60,
+                    'data' => $data,
                 ])
             @endif
         </div></div>

@@ -96,6 +96,111 @@
             <small class="text-muted">{{ ($overview['checkedLabel'] ?? '') !== '' ? $overview['checkedLabel'] : ('Updated '.$overview['generatedAt']) }}</small>
         </div>
         <div class="panel-body">
+            @if(session('akv_search_query'))
+                @php $akvSearchMatches = is_array(session('akv_search_matches')) ? session('akv_search_matches') : []; @endphp
+                <div class="akv-ui-card" style="margin-bottom:14px" role="region" aria-label="Search results">
+                    <strong>Search results for "{{ session('akv_search_query') }}"</strong>
+                    @if($akvSearchMatches === [])
+                        <p style="margin:6px 0 0;font-size:13px;color:var(--akv-ui-muted)">No matching devices or ports found in your authorized scope.</p>
+                    @else
+                        <ul style="margin:8px 0 0;padding-left:18px;font-size:13px">
+                            @foreach($akvSearchMatches as $m)
+                                <li><a href="{{ $m['url'] }}"><strong>{{ $m['label'] }}</strong></a>@if(!empty($m['sub'])) <span style="color:var(--akv-ui-muted)">· {{ $m['sub'] }}</span>@endif</li>
+                            @endforeach
+                        </ul>
+                    @endif
+                </div>
+            @endif
+
+            @if(Route::has('akvorado.search'))
+                <form method="GET" action="{{ route('akvorado.search') }}" class="akv-ui-card" style="margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap" role="search" aria-label="Find IP, MAC, device, switch, or port">
+                    <label for="akv-network-search" style="font-weight:700;font-size:14px;margin:0">What are you looking for?</label>
+                    <input id="akv-network-search" type="search" name="q" class="form-control" placeholder="IP address, MAC address, device, switch or port" style="flex:1 1 280px;min-width:0">
+                    <button type="submit" class="akv-ui-btn akv-ui-btn--primary">Search</button>
+                </form>
+            @endif
+
+            @php
+                $attItems = [];
+                $siteSilentTotal = 0;
+                // Only group silent switches per row when grouped by location; device groups can overlap.
+                if ($groupBy === 'location') {
+                    $attItems = \LibreNMS\Plugins\AkvoradoFlow\Services\NetworkAttention::groupSilentBySite(
+                        array_map(static function (array $g) use (&$siteSilentTotal): array {
+                            $silentCnt = (int) ($g['silent'] ?? ($g['noFlows'] ?? 0));
+                            $siteSilentTotal += $silentCnt;
+                            $qParams = ['status' => 'attention'];
+                            if (!empty($g['filterParam']) && isset($g['filterValue']) && $g['filterValue'] !== null && $g['filterValue'] !== '') {
+                                $qParams[(string) $g['filterParam']] = $g['filterValue'];
+                            }
+                            return [
+                                'name' => (string) ($g['label'] ?? 'Site'),
+                                'silent' => $silentCnt,
+                                'healthUrl' => route('akvorado.health', $qParams),
+                            ];
+                        }, $ovGroups),
+                        route('akvorado.health', ['status' => 'attention'])
+                    );
+                }
+                $otherAttention = max(0, (int) ($overview['attentionExporters'] ?? 0) - $siteSilentTotal);
+                if ($otherAttention > 0) {
+                    $attItems[] = [
+                        'severity' => 2,
+                        'title' => sprintf('%d %s %s investigation', $otherAttention, $otherAttention === 1 ? 'exporter' : 'exporters', $otherAttention === 1 ? 'requires' : 'require'),
+                        'detail' => 'Delayed, silent, or unverified exporters',
+                        'actionLabel' => 'Show switches',
+                        'actionUrl' => route('akvorado.health', ['status' => 'attention']),
+                    ];
+                }
+                $downCount = (int) ($overview['downExporters'] ?? 0);
+                if ($downCount > 0) {
+                    $attItems[] = [
+                        'severity' => 2,
+                        'title' => sprintf('%d %s reported down by LibreNMS', $downCount, $downCount === 1 ? 'switch is' : 'switches are'),
+                        'detail' => 'Check power or reachability',
+                        'actionLabel' => 'Show switches',
+                        'actionUrl' => route('akvorado.health', ['status' => 'device_down']),
+                    ];
+                }
+                $totalMappedCount = (int) ($overview['totalMapped'] ?? 0);
+                if ($totalMappedCount === 0) {
+                    $attItems[] = [
+                        'severity' => 1,
+                        'title' => 'No switches are mapped to Akvorado yet',
+                        'detail' => 'Configure exporter matching in Settings',
+                        'actionLabel' => 'Open Exporter Health',
+                        'actionUrl' => route('akvorado.health'),
+                    ];
+                }
+                $attention = \LibreNMS\Plugins\AkvoradoFlow\Services\NetworkAttention::build(
+                    $attItems,
+                    !isset($overview['collectorReachable']) || !empty($overview['collectorReachable']),
+                    empty($overview['snapshotStale']),
+                    (int) ($overview['notCheckedExporters'] ?? 0),
+                    5
+                );
+            @endphp
+            <div class="akv-ui-card" style="margin-bottom:14px" data-akv-needs-attention>
+                <strong style="display:block;margin-bottom:8px">Needs attention</strong>
+                @if($attention['items'] === [])
+                    <div style="font-size:13px;color:{{ $attention['allClear'] ? 'var(--akv-ui-ok)' : 'var(--akv-ui-muted)' }};font-weight:{{ $attention['allClear'] ? '600' : '400' }}">
+                        {{ $attention['summary'] }}
+                    </div>
+                @else
+                    <table class="akv-ui-table">
+                        @foreach($attention['items'] as $aItem)
+                            <tr>
+                                <td>
+                                    <strong>{{ $aItem['title'] }}</strong>
+                                    @if($aItem['detail'] !== '')<div style="font-size:12px;color:var(--akv-ui-muted)">{{ $aItem['detail'] }}</div>@endif
+                                </td>
+                                <td class="akv-ui-num"><a href="{{ $aItem['actionUrl'] }}">{{ $aItem['actionLabel'] }}</a></td>
+                            </tr>
+                        @endforeach
+                    </table>
+                @endif
+            </div>
+
             @if(!empty($overview['snapshotStale']))
                 <div class="alert alert-warning" role="status" style="margin-top:0;font-size:12px">
                     <strong>Showing older snapshot:</strong> {{ $overview['checkedLabel'] ?? 'Age unknown' }}.

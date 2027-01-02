@@ -254,6 +254,9 @@
                         </div>
                         <div style="display:flex;gap:6px;flex-wrap:wrap">
                             <a href="{{ route('akvorado.dependencies', ['target' => $result['target']['display']]) }}" class="btn btn-default btn-xs"><i class="fa fa-sitemap"></i> Dependency map</a>
+                            @if(Route::has('akvorado.path'))
+                                <a href="{{ route('akvorado.path', ['src' => $result['target']['display']]) }}" class="btn btn-default btn-xs"><i class="fa fa-share-alt"></i> Path</a>
+                            @endif
                             @if($ep && ($ep['device_id'] ?? null) !== null)
                                 <a href="{{ url('/device/'.$ep['device_id']) }}" class="btn btn-default btn-xs"><i class="fa fa-server"></i> LibreNMS device</a>
                             @endif
@@ -398,7 +401,7 @@
                                     No activity
                                 @endif
                             </div>
-                            <div class="akv-inv-kpi-sub">Within selected window</div>
+                            <div class="akv-inv-kpi-sub">Within selected window · older: not checked</div>
                         </div>
                     </div>
 

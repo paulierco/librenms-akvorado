@@ -38,6 +38,8 @@ Route::middleware(['web', 'auth', 'throttle:30,1'])->group(function (): void {
         ->name('akvorado.investigator');
     Route::get('/plugin/akvorado/overview', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\SiteRegionalOverviewController::class)
         ->name('akvorado.overview');
+    Route::get('/plugin/akvorado/search', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\NetworkSearchController::class)
+        ->name('akvorado.search');
     Route::get('/plugin/akvorado/health', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterHealthController::class, 'index'])
         ->name('akvorado.health');
     Route::get('/plugin/akvorado/ot-security', \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\OtSecurityController::class)
@@ -66,6 +68,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('akvorado.settings.reset');
     Route::post('/plugin/akvorado/settings/test', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'test'])
         ->name('akvorado.settings.test');
+    Route::get('/plugin/akvorado/settings/exporter-map/unmapped', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMapController::class, 'unmapped'])
+        ->name('akvorado.settings.exporter-map.unmapped');
+    Route::post('/plugin/akvorado/settings/exporter-map', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMapController::class, 'save'])
+        ->name('akvorado.settings.exporter-map.save');
     Route::post('/plugin/akvorado/port-names', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'storePortName'])
         ->name('akvorado.port-names.store');
     Route::post('/plugin/akvorado/port-names/update', [\LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\AkvoradoSettingsController::class, 'updatePortName'])

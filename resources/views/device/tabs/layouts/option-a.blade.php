@@ -1,0 +1,324 @@
+@php
+    $summaryCls = \LibreNMS\Plugins\AkvoradoFlow\Services\PortPageSummary::class;
+    $activePort = $selectedPort ?? null;
+    $portLabel = $activePort !== null
+        ? (trim((string) ($activePort->ifAlias ?? '')) !== '' ? trim((string) $activePort->ifAlias) : trim((string) ($activePort->ifName ?: $activePort->ifDescr)))
+        : 'this switch';
+    $speedBps = ($activePort !== null && isset($activePort->ifSpeed) && is_numeric($activePort->ifSpeed) && (float) $activePort->ifSpeed > 0)
+        ? (float) $activePort->ifSpeed
+        : null;
+    $connectedDev = null;
+    if ($activePort !== null && is_array($panel['localSwitchPorts'] ?? null)) {
+        foreach ($panel['localSwitchPorts'] as $lip => $lsp) {
+            if (is_array($lsp) && (int) ($lsp['port_id'] ?? 0) === (int) $activePort->port_id) {
+                $normLip = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($lip);
+                $devInfo = $normLip !== null ? ($panel['ipDevices'][$normLip] ?? null) : null;
+                $connectedDev = [
+                    'ip' => (string) $lip,
+                    'name' => is_array($devInfo) && !empty($devInfo['name']) ? (string) $devInfo['name'] : (string) $lip,
+                    'device_id' => is_array($devInfo) ? ($devInfo['device_id'] ?? null) : null,
+                    'vlan' => $lsp['vlan'] ?? null,
+                ];
+                break;
+            }
+        }
+    }
+
+    $kpis = $summaryCls::kpis(
+        is_array($panel['trafficOut'] ?? null) ? $panel['trafficOut'] : null,
+        is_array($panel['trafficIn'] ?? null) ? $panel['trafficIn'] : null,
+        $speedBps,
+        $portLabel,
+        $metric
+    );
+    $answer = in_array((string) ($panel['dimension'] ?? 'SrcAddr'), ['SrcAddr', 'DstAddr'], true)
+        ? $summaryCls::answerSentence(
+            !empty($panel['ok']),
+            is_array($panel['rankings'] ?? null) ? $panel['rankings'] : [],
+            is_array($panel['ipDevices'] ?? null) ? $panel['ipDevices'] : [],
+            $portLabel,
+            $connectedDev['name'] ?? null,
+            $connectedDev['ip'] ?? null
+        )
+        : null;
+    $topHosts = $summaryCls::topHosts(
+        is_array($panel['rankings'] ?? null) ? $panel['rankings'] : [],
+        is_array($panel['ipDevices'] ?? null) ? $panel['ipDevices'] : [],
+        5
+    );
+    $svcs = $summaryCls::services(is_array($panel['portBreakdown'] ?? null) ? $panel['portBreakdown'] : [], 2);
+    $busiest = $summaryCls::busiestPorts($ports ?? [], 5);
+
+    // Build Option A main mirror chart payload with explicit side + optional SNMP dashed lineOnly overlay.
+    $optAMainSeries = [];
+    if ($isPort && !$portCombinedFallback) {
+        if (is_array($panel['trafficOut'] ?? null) && count($panel['trafficOut']['samples'] ?? []) > 1) {
+            $optAMainSeries[] = [
+                'label' => 'To '.$portLabel,
+                'values' => array_values($panel['trafficOut']['plot'] ?? $panel['trafficOut']['samples'] ?? []),
+                'side' => 'out',
+                'color' => '#10b981',
+            ];
+        }
+        if (is_array($panel['trafficIn'] ?? null) && count($panel['trafficIn']['samples'] ?? []) > 1) {
+            $optAMainSeries[] = [
+                'label' => 'From '.$portLabel,
+                'values' => array_values($panel['trafficIn']['plot'] ?? $panel['trafficIn']['samples'] ?? []),
+                'side' => 'in',
+                'color' => '#2563eb',
+            ];
+        }
+    } elseif (is_array($firstCurve)) {
+        $optAMainSeries[] = [
+            'label' => 'Traffic',
+            'values' => array_values($firstCurve['plot'] ?? $firstCurve['samples'] ?? []),
+            'side' => 'out',
+            'color' => '#2563eb',
+        ];
+    }
+
+    $snmpOverlay = is_array($data['snmpOverlay'] ?? null) ? $data['snmpOverlay'] : null;
+    $snmpMatchPct = null;
+    if ($isPort && !$hasFocus && !$portCombinedFallback && $snmpOverlay !== null && !empty($snmpOverlay['timestamps']) && is_array($firstCurve)) {
+        $flowTs = array_values($firstCurve['plotTimestamps'] ?? []);
+        $snmpTs = array_values($snmpOverlay['timestamps']);
+        $snmpStep = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::bucketStep($snmpTs) ?? 0;
+        // RRD values live under ['series']['out']['avg'] and timestamps mark interval ENDS.
+        $snmpOutVals = is_array($snmpOverlay['series']['out']['avg'] ?? null)
+            ? $snmpOverlay['series']['out']['avg']
+            : [];
+        $alignedSnmp = $summaryCls::alignSnmpSeries($flowTs, $snmpTs, $snmpOutVals, $snmpStep);
+        if ($alignedSnmp['count'] > 1) {
+            $optAMainSeries[] = [
+                'label' => 'Port counter (SNMP)',
+                'values' => $alignedSnmp['aligned'],
+                'side' => 'out',
+                'lineOnly' => true,
+                'dashed' => true,
+                'color' => '#374151',
+                'colorVar' => '--akv-snmp-line',
+            ];
+            $snmpMatchPct = $summaryCls::snmpMatchPct(
+                $metric,
+                $hasFocus,
+                \LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers::isLagPort($activePort),
+                $kpis['to']['bps'],
+                $alignedSnmp['avg']
+            );
+        }
+    }
+
+    if (is_array($periodComparison['series'] ?? null)) {
+        foreach ($periodComparison['series'] as $pcs) {
+            $optAMainSeries[] = $pcs;
+        }
+    }
+
+    $optAChartPayload = $chartPayload;
+    $optAChartPayload['main'] = [
+        'labels' => array_values($firstCurve['plotLabels'] ?? $firstCurve['labels'] ?? []),
+        'series' => $optAMainSeries,
+        'unit' => $metric,
+        'timestamps' => array_values($firstCurve['plotTimestamps'] ?? []),
+        'partialTailExcluded' => !empty($firstCurve['partialTailExcluded']),
+        'canMirror' => $isPort && !$portCombinedFallback && count($optAMainSeries) >= 2,
+        'forceMirror' => $isPort && !$portCombinedFallback,
+        'p95' => null,
+        'p95In' => null,
+        'p95Out' => null,
+    ];
+    $optASection = in_array(request()->query('section'), ['traffic','charts','talkers','flows','health','sankey'], true)
+        ? (string) request()->query('section')
+        : 'traffic';
+    $optASnmp = is_array($panel['snmp'] ?? null) ? $panel['snmp'] : [];
+    $svcColors = ['#1d4ed8', '#d97706', '#9ca3af'];
+@endphp
+
+<div data-akv-layout="option_a">
+    @include('akvorado-flow::device.tabs.layouts.controls', ['layout' => 'option_a'])
+
+    @if(empty($panel['ok']))
+        @include('akvorado-flow::partials.ui-state', [
+            'state' => 'error',
+            'title' => 'Traffic data not available',
+            'message' => (string) ($panel['message'] ?? 'Akvorado did not return traffic data for this selection.'),
+        ])
+    @elseif($optASection === 'traffic')
+        <div class="akv-ui-row-bar" style="margin-bottom:14px">
+            <div style="min-width:0;flex:1 1 320px">
+                <h2 class="akv-ui-answer">{{ $answer['headline'] ?? 'Traffic summary' }}</h2>
+                @if(!empty($answer['detail']))
+                    <p class="akv-ui-answer-sub">{{ $answer['detail'] }}</p>
+                @endif
+            </div>
+            <div class="akv-ui-kpis">
+                <div>
+                    <div class="akv-ui-kpi-label">{{ $kpis['to']['label'] }}</div>
+                    <div class="akv-ui-kpi-val" style="color:var(--akv-ui-out)">{{ $kpis['to']['bps'] !== null ? $fmt::readable($kpis['to']['bps'], $metric) : '—' }}</div>
+                </div>
+                <div>
+                    <div class="akv-ui-kpi-label">{{ $kpis['from']['label'] }}</div>
+                    <div class="akv-ui-kpi-val" style="color:var(--akv-ui-in)">{{ $kpis['from']['bps'] !== null ? $fmt::readable($kpis['from']['bps'], $metric) : '—' }}</div>
+                </div>
+                <div>
+                    <div class="akv-ui-kpi-label">Link used</div>
+                    <div class="akv-ui-kpi-val">{{ $kpis['utilization']['pct'] !== null ? ($kpis['utilization']['pct'].'%') : '—' }}</div>
+                    @if($kpis['utilization']['speedBps'] !== null)
+                        <div class="akv-ui-kpi-sub">of {{ $fmt::bitrate($kpis['utilization']['speedBps']) }}</div>
+                    @endif
+                </div>
+            </div>
+        </div>
+
+        <div class="akv-ui-grid-a">
+            <div class="akv-ui-card">
+                <div class="akv-ui-row-bar" style="margin-bottom:6px">
+                    <strong>Traffic over the selected window</strong>
+                    <span style="font-size:12px;color:var(--akv-ui-muted)">Drag across the chart to zoom</span>
+                </div>
+                <div class="akv-chart-wrap" data-akv-chart="main"><canvas data-akv-force-mirror="{{ $isPort && !$portCombinedFallback ? '1' : '0' }}"></canvas><div class="akv-tooltip"></div></div>
+                <div class="akv-legend" data-akv-legend="main"></div>
+                <div style="font-size:12px;color:var(--akv-ui-muted);margin-top:6px">
+                    @if($snmpMatchPct !== null)
+                        Flow data matches the port counter ({{ $snmpMatchPct }}%).
+                    @elseif($isPort && $metric === 'l3bps')
+                        L3 flow rate excludes Ethernet headers. <a href="{{ $drillUrl(['metric' => 'l2bps', 'section' => 'traffic']) }}">Switch to L2</a> for direct SNMP comparison.
+                    @else
+                        Sampled flow data from Akvorado.
+                    @endif
+                </div>
+            </div>
+
+            <div class="akv-ui-card">
+                <div class="akv-ui-row-bar" style="margin-bottom:8px">
+                    <strong>Who uses {{ $isPort ? 'this port' : 'this switch' }}</strong>
+                    <a href="{{ $drillUrl(['section' => 'talkers']) }}" style="font-size:12px">Show all</a>
+                </div>
+                @if($topHosts === [])
+                    @include('akvorado-flow::partials.ui-state', ['state' => 'empty', 'title' => 'No traffic seen', 'message' => 'No host traffic was observed in this window.'])
+                @else
+                    <table class="akv-ui-table">
+                        <thead><tr><th>Host</th><th class="akv-ui-num">Traffic</th></tr></thead>
+                        <tbody>
+                            @foreach($topHosts as $h)
+                                <tr>
+                                    <td>
+                                        <div>
+                                            @if($validIp($h['ip']))
+                                                <a href="{{ $drillUrl(['host' => $h['ip'], 'section' => 'talkers']) }}"><strong>{{ $h['name'] }}</strong></a>
+                                            @else
+                                                <strong>{{ $h['name'] }}</strong>
+                                            @endif
+                                        </div>
+                                        <div class="akv-ui-mono">
+                                            {{ $h['ip'] }}@if($h['portNote']) · {{ $h['portNote'] }}@endif
+                                        </div>
+                                    </td>
+                                    <td class="akv-ui-num"><strong>{{ $fmt::readable($h['value'], $metric === 'bytes' ? 'l3bps' : $metric) }}</strong></td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                @endif
+            </div>
+        </div>
+
+        <div class="akv-ui-grid-3">
+            <div class="akv-ui-card">
+                <strong style="display:block;margin-bottom:10px">Services</strong>
+                @if($svcs === [])
+                    <div style="font-size:12px;color:var(--akv-ui-muted)">No service port data in this window.</div>
+                @else
+                    <div class="akv-ui-svc-bar" role="img" aria-label="Service traffic shares">
+                        @foreach($svcs as $si => $sv)
+                            <span style="width:{{ max(2, $sv['pct']) }}%;background:{{ $svcColors[$si] ?? '#9ca3af' }}" title="{{ $sv['service'] }} {{ $sv['pct'] }}%"></span>
+                        @endforeach
+                    </div>
+                    <table class="akv-ui-table">
+                        @foreach($svcs as $si => $sv)
+                            <tr>
+                                <td><span style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:{{ $svcColors[$si] ?? '#9ca3af' }}"></span>{{ $sv['service'] }} @if($sv['label'] !== '')<span class="akv-ui-mono">{{ $sv['label'] }}</span>@endif</td>
+                                <td class="akv-ui-num"><strong>{{ (int) $sv['pct'] }}%</strong></td>
+                            </tr>
+                        @endforeach
+                    </table>
+                @endif
+            </div>
+
+            <div class="akv-ui-card">
+                @if($isPort)
+                    <strong style="display:block;margin-bottom:10px">Connected here</strong>
+                    @if($connectedDev !== null)
+                        <div><strong>{{ $connectedDev['name'] }}</strong></div>
+                        <div class="akv-ui-mono" style="margin-top:4px">{{ $connectedDev['ip'] }}@if($connectedDev['vlan']) · VLAN {{ $connectedDev['vlan'] }}@endif</div>
+                        <div style="margin-top:8px;font-size:12px;color:var(--akv-ui-muted)">Matched via LibreNMS switch port table.</div>
+                    @else
+                        <div style="font-size:13px;color:var(--akv-ui-muted)">Not identified</div>
+                        <a href="{{ route('device.akvorado', ['device' => $panel['deviceId'], 'port' => (int) $activePort->port_id, 'section' => 'lan-port']) }}" style="display:inline-block;margin-top:8px;font-size:12px">Open LAN port view</a>
+                    @endif
+                @else
+                    <strong style="display:block;margin-bottom:10px">Busiest ports <span style="font-weight:400;font-size:12px;color:var(--akv-ui-muted)">(last poll)</span></strong>
+                    @if($busiest === [])
+                        <div style="font-size:12px;color:var(--akv-ui-muted)">No port counters available.</div>
+                    @else
+                        <table class="akv-ui-table">
+                            @foreach($busiest as $bp)
+                                <tr>
+                                    <td><a href="{{ route('device.akvorado', ['device' => $panel['deviceId'], 'port' => $bp['port_id'], 'period' => $period ?? 60] + (!empty($layoutPreview) ? ['layout' => 'option_a'] : [])) }}">{{ $bp['ifName'] }}</a> @if($bp['ifAlias'] !== '')<span style="color:var(--akv-ui-muted)">· {{ $bp['ifAlias'] }}</span>@endif</td>
+                                    <td class="akv-ui-num">{{ $fmt::bitrate($bp['totalBps']) }}</td>
+                                </tr>
+                            @endforeach
+                        </table>
+                    @endif
+                @endif
+            </div>
+
+            <div class="akv-ui-card">
+                <strong style="display:block;margin-bottom:10px">Port health</strong>
+                @php
+                    $hasErr = array_key_exists('inErrorsRate', $optASnmp) && $optASnmp['inErrorsRate'] !== null;
+                    $hasErrOut = array_key_exists('outErrorsRate', $optASnmp) && $optASnmp['outErrorsRate'] !== null;
+                    $errDisplay = ($hasErr || $hasErrOut)
+                        ? (($errSum = ((float) ($optASnmp['inErrorsRate'] ?? 0) + (float) ($optASnmp['outErrorsRate'] ?? 0))) > 0 ? number_format($errSum, 2).'/s' : 'None')
+                        : '—';
+                    $hasDisc = array_key_exists('inDiscardsRate', $optASnmp) && $optASnmp['inDiscardsRate'] !== null;
+                    $hasDiscOut = array_key_exists('outDiscardsRate', $optASnmp) && $optASnmp['outDiscardsRate'] !== null;
+                    $discDisplay = ($hasDisc || $hasDiscOut)
+                        ? (($discSum = ((float) ($optASnmp['inDiscardsRate'] ?? 0) + (float) ($optASnmp['outDiscardsRate'] ?? 0))) > 0 ? number_format($discSum, 2).'/s' : 'None')
+                        : '—';
+                @endphp
+                <table class="akv-ui-table">
+                    <tr>
+                        <td>Errors</td>
+                        <td class="akv-ui-num"><strong>{{ $errDisplay }}</strong></td>
+                    </tr>
+                    <tr>
+                        <td>Dropped packets</td>
+                        <td class="akv-ui-num"><strong>{{ $discDisplay }}</strong></td>
+                    </tr>
+                    <tr>
+                        <td>Status</td>
+                        <td class="akv-ui-num">{{ $activePort !== null ? ucfirst(\LibreNMS\Plugins\AkvoradoFlow\Services\PortHealth::operStatus($activePort->ifOperStatus ?? null)) : 'Switch view' }}</td>
+                    </tr>
+                </table>
+            </div>
+        </div>
+
+        <details style="margin-top:16px;font-size:12px;color:var(--akv-ui-muted)">
+            <summary style="cursor:pointer;font-weight:600">About these numbers</summary>
+            <p style="margin:6px 0 0">Sampled NetFlow/IPFIX/sFlow data from Akvorado. Sampling rate and where traffic is observed can affect totals. SNMP errors and discards come from LibreNMS polling.</p>
+        </details>
+    @else
+        @include('akvorado-flow::partials.ui-state', [
+            'state' => 'empty',
+            'title' => 'Open Classic view for full section details',
+            'message' => 'Use the Classic layout toggle for the full interactive table view of this section while Option A is rolled out.',
+            'actionLabel' => 'Open in Classic view',
+            'actionUrl' => route('device.akvorado', ['device' => $panel['deviceId'], 'section' => $optASection === 'charts' ? 'traffic' : $optASection, 'period' => $period ?? 60, 'layout' => 'classic'] + ($activePort !== null ? ['port' => (int) $activePort->port_id] : []) + array_filter($panel['focus'] ?? [])),
+        ])
+    @endif
+
+    <script type="application/json" class="akv-chart-payload">@json($optAChartPayload)</script>
+    @include('akvorado-flow::hooks.chart-script')
+    @include('akvorado-flow::hooks.sankey-script')
+</div>

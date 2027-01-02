@@ -42,10 +42,34 @@
         <div class="alert alert-danger">{{ session('akv_settings_error') }}</div>
     @endif
 
-    <form method="POST" action="{{ route('akvorado.settings.update') }}">
+    @php
+        $akvSecActive = isset($activeSection) && is_string($activeSection) ? $activeSection : null;
+        $akvSecList = is_array($settingsSections ?? null) ? $settingsSections : [];
+        $akvLayoutLabels = is_array($portPageLayoutLabels ?? null) ? $portPageLayoutLabels : [
+            'classic' => 'Classic (current view)',
+            'option_a' => 'Option A (Summary dashboard)',
+            'option_b' => 'Option B (Port sidebar + stacked hosts)',
+        ];
+        $akvCurrentLayout = (string) $val('port_page_layout', 'classic');
+        $akvMapRows = is_array($exporterMapRows ?? null) ? $exporterMapRows : [];
+        $akvResetItems = is_array($resetLossItems ?? null) ? $resetLossItems : [];
+    @endphp
+
+    @if($akvSecList !== [])
+        <div class="akv-ui-tabs" role="tablist" aria-label="Settings sections" data-akv-settings-nav style="margin-top:0">
+            @foreach($akvSecList as $secKey => $secLabel)
+                <button type="button" role="tab" class="akv-ui-tab {{ ($akvSecActive === $secKey || ($akvSecActive === null && $secKey === 'connection')) ? 'is-active' : '' }}"
+                        aria-selected="{{ ($akvSecActive === $secKey || ($akvSecActive === null && $secKey === 'connection')) ? 'true' : 'false' }}"
+                        data-akv-sec-tab="{{ $secKey }}">{{ $secLabel }}</button>
+            @endforeach
+            <button type="button" class="akv-ui-tab" data-akv-sec-tab="all" aria-selected="false">Show all</button>
+        </div>
+    @endif
+
+    <form method="POST" action="{{ route('akvorado.settings.update') }}" data-akv-settings-form>
         @csrf
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="connection">
             <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
                 <strong>Connection &amp; Exporter Mapping</strong>
                 <button type="button" class="btn btn-default btn-xs" id="akv-test-conn"
@@ -108,22 +132,6 @@
                             </label>
                         </div>
                     </div>
-                    <div class="col-sm-6">
-                        <div class="checkbox">
-                            <label>
-                                <input type="hidden" name="settings[auto_match_management_ip]" value="0">
-                                <input type="checkbox" name="settings[auto_match_management_ip]" value="1" @checked($checked('auto_match_management_ip', false))>
-                                Auto-match LibreNMS management IP <small class="text-muted"><code>AKVORADO_FLOW_AUTO_MATCH_IP</code></small>
-                            </label>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="form-group" style="margin-top:10px">
-                    <label for="akv-set-map">Explicit Exporter Map (JSON) <small class="text-muted"><code>AKVORADO_FLOW_EXPORTER_MAP</code></small></label>
-                    <textarea id="akv-set-map" class="form-control" name="settings[exporter_map]" rows="3" style="font-family:monospace;font-size:12px"
-                              placeholder='{"123":"192.0.2.10","switch01.example.net":"192.0.2.20"}'>{{ $val('exporter_map', '{}') }}</textarea>
-                    <p class="help-block">JSON object mapping LibreNMS device IDs or hostnames to the exporter source IP Akvorado receives.</p>
                 </div>
 
                 <div class="row">
@@ -143,9 +151,39 @@
             </div>
         </div>
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="switches">
+            <div class="panel-heading"><strong>Switch Matching &amp; Exporter Map</strong></div>
+            <div class="panel-body">
+                <div class="checkbox">
+                    <label>
+                        <input type="hidden" name="settings[auto_match_management_ip]" value="0">
+                        <input type="checkbox" name="settings[auto_match_management_ip]" value="1" @checked($checked('auto_match_management_ip', false))>
+                        Auto-match LibreNMS management IP <small class="text-muted"><code>AKVORADO_FLOW_AUTO_MATCH_IP</code></small>
+                    </label>
+                </div>
+                <div class="form-group" style="margin-top:10px;margin-bottom:0">
+                    <label for="akv-set-map">Explicit Exporter Map (JSON) <small class="text-muted"><code>AKVORADO_FLOW_EXPORTER_MAP</code></small></label>
+                    <textarea id="akv-set-map" class="form-control" name="settings[exporter_map]" rows="3" style="font-family:monospace;font-size:12px"
+                              placeholder='{"123":"192.0.2.10","switch01.example.net":"192.0.2.20"}'>{{ $val('exporter_map', '{}') }}</textarea>
+                    <p class="help-block" style="margin-bottom:0">JSON object mapping LibreNMS device IDs or hostnames to the exporter source IP Akvorado receives.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel panel-default" data-akv-sec-panel="features">
             <div class="panel-heading"><strong>UI &amp; Navigation</strong></div>
             <div class="panel-body">
+                <div class="form-group" style="max-width:420px;margin-bottom:14px">
+                    <label for="akv-set-port-layout">Port page layout
+                        <details class="akv-ui-env-tip" style="display:inline"><summary aria-label="Environment variable name">i</summary><code>AKVORADO_FLOW_PORT_PAGE_LAYOUT</code></details>
+                    </label>
+                    <select id="akv-set-port-layout" class="form-control" name="settings[port_page_layout]">
+                        @foreach($akvLayoutLabels as $lVal => $lLabel)
+                            <option value="{{ $lVal }}" @selected($akvCurrentLayout === $lVal)>{{ $lLabel }}</option>
+                        @endforeach
+                    </select>
+                    <p class="help-block" style="margin-bottom:0">Choose <strong>Classic</strong> (default), <strong>Option A</strong> (Summary dashboard), or <strong>Option B</strong> (Port sidebar + stacked hosts). Admins can also preview any layout with <code>?layout=option_a</code> or <code>?layout=option_b</code>.</p>
+                </div>
                 <div class="row">
                     <div class="col-sm-6">
                         <div class="checkbox">
@@ -187,7 +225,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="features">
             <div class="panel-heading"><strong>Enrichment, Filtering &amp; Metadata Bridge</strong></div>
             <div class="panel-body">
                 <div class="row">
@@ -232,7 +270,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="port_names">
             <div class="panel-heading"><strong>Port Service Names</strong></div>
             <div class="panel-body">
                 <input type="hidden" name="settings_custom_port_names_hash" value="{{ $customPortNamesHash ?? '' }}">
@@ -301,7 +339,7 @@
                 ],
             ]);
         @endphp
-        <div class="panel panel-default" id="akv-ai-mcp-section">
+        <div class="panel panel-default" id="akv-ai-mcp-section" data-akv-sec-panel="ai_access">
             <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
                 <strong>AI access (MCP)</strong>
                 @if(!$mcpAvail)
@@ -374,7 +412,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default" id="akv-auto-dcc-settings">
+        <div class="panel panel-default" id="akv-auto-dcc-settings" data-akv-sec-panel="double_counting">
             <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
                 <strong>Automatic Double-Counting Detection</strong>
                 <a href="{{ route('akvorado.double-counting') }}" class="btn btn-default btn-xs">
@@ -406,7 +444,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="time_limits">
             <div class="panel-heading"><strong>Retention &amp; Historical Time Limits</strong></div>
             <div class="panel-body">
                 <div class="row">
@@ -435,7 +473,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="features">
             <div class="panel-heading"><strong>Experimental Pages (opt-in)</strong></div>
             <div class="panel-body">
                 <p class="help-block" style="margin-top:0">Both pages are off by default. When disabled, they are hidden from menus and navigation and their page, CSV, and API routes return HTTP 404. On upgrade, OT Security stays enabled automatically if <code>ot_zones</code> was previously configured until you explicitly save this setting.</p>
@@ -462,7 +500,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="features">
             <div class="panel-heading"><strong>OT Security Zones &amp; Approved Communication Matrix</strong></div>
             <div class="panel-body">
                 <div class="form-group">
@@ -480,7 +518,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-akv-sec-panel="features">
             <div class="panel-heading"><strong>Site Timezones, Production Shifts &amp; Calendar Schedules</strong></div>
             <div class="panel-body">
                 <div class="form-group" style="margin-bottom:0">
@@ -492,16 +530,75 @@
             </div>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-            <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save settings</button>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <button type="submit" class="btn btn-primary"><i class="fa fa-save"></i> Save settings</button>
+                @if($akvSecActive !== null)
+                    <button type="submit" class="btn btn-default" name="settings_section" value="{{ $akvSecActive }}" data-akv-save-active-section="{{ $akvSecActive }}">Save this section only</button>
+                @endif
+            </div>
             @if(!empty($hasStoredOverrides))
-                <button type="submit" form="akv-reset-settings-form" class="btn btn-default"
-                        onclick="return confirm('Clear all UI settings and fall back to .env values?')">
-                    Reset to .env defaults
-                </button>
+                <div style="text-align:right">
+                    @if($akvResetItems !== [])
+                        <details style="margin-bottom:6px;font-size:12px;text-align:left">
+                            <summary style="cursor:pointer">What will be lost on reset ({{ count($akvResetItems) }})</summary>
+                            <ul style="margin:6px 0 0;padding-left:18px">
+                                @foreach($akvResetItems as $lossItem)
+                                    <li>{{ $lossItem }}</li>
+                                @endforeach
+                            </ul>
+                        </details>
+                    @endif
+                    <button type="submit" form="akv-reset-settings-form" class="btn btn-default"
+                            onclick="return confirm('Clear all UI settings and fall back to .env values?')">
+                        Reset to .env defaults
+                    </button>
+                </div>
             @endif
         </div>
     </form>
+
+    @if(Route::has('akvorado.settings.exporter-map.unmapped') && Route::has('akvorado.settings.exporter-map.save'))
+        <div class="panel panel-default" style="margin-top:18px" data-akv-sec-panel="switches">
+            <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <strong>Switch address connections</strong>
+                <button type="button" class="btn btn-default btn-xs" id="akv-load-unmapped"
+                        data-url="{{ route('akvorado.settings.exporter-map.unmapped') }}"
+                        data-save-url="{{ route('akvorado.settings.exporter-map.save') }}"
+                        data-csrf="{{ csrf_token() }}">
+                    Check unmapped flow addresses
+                </button>
+            </div>
+            <div class="panel-body">
+                <div id="akv-unmapped-box" style="display:none;margin-bottom:14px"></div>
+                @if(count($akvMapRows) > 0)
+                    <div class="table-responsive">
+                        <table class="table table-condensed table-striped" style="margin-bottom:0;font-size:12px">
+                            <thead><tr><th>Device key</th><th>Sends flows from</th><th>Action</th></tr></thead>
+                            <tbody>
+                                @foreach($akvMapRows as $mRow)
+                                    <tr>
+                                        <td><code>{{ $mRow['key'] }}</code></td>
+                                        <td><code>{{ $mRow['ip'] }}</code></td>
+                                        <td>
+                                            <form method="POST" action="{{ route('akvorado.settings.exporter-map.save') }}" style="display:inline">
+                                                @csrf
+                                                <input type="hidden" name="old_key" value="{{ $mRow['key'] }}">
+                                                <input type="hidden" name="remove" value="1">
+                                                <button type="submit" class="btn btn-default btn-xs" onclick="return confirm('Remove this switch connection?')">Remove</button>
+                                            </form>
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @else
+                    <p class="text-muted" style="margin-bottom:0;font-size:12px">No manual switch connections saved yet. Use the button above to find unmapped flow-sending addresses, or edit the JSON map in the form above.</p>
+                @endif
+            </div>
+        </div>
+    @endif
 
     @if(!empty($hasStoredOverrides))
         <form id="akv-reset-settings-form" method="POST" action="{{ route('akvorado.settings.reset') }}" style="display:none">
@@ -619,5 +716,168 @@
             done(fallbackCopy(text));
         }
     });
+
+    // Save-single-section button wiring & unmapped exporter address loader (C4).
+    // Uses name="settings_section" directly on the button so Back/cancelled submits never stick.
+    var saveActiveBtn = root.querySelector('[data-akv-save-active-section]');
+    var secTabs = root.querySelectorAll('[data-akv-sec-tab]');
+    var secPanels = root.querySelectorAll('[data-akv-sec-panel]');
+    function showSection(sec) {
+        if (!sec || sec === 'all') {
+            secPanels.forEach(function(p){ p.hidden = false; });
+            if (saveActiveBtn) saveActiveBtn.style.display = 'none';
+        } else {
+            secPanels.forEach(function(p){
+                p.hidden = (p.getAttribute('data-akv-sec-panel') !== sec);
+            });
+            if (saveActiveBtn) {
+                saveActiveBtn.style.display = '';
+                saveActiveBtn.setAttribute('data-akv-save-active-section', sec);
+                saveActiveBtn.value = sec;
+            }
+        }
+        secTabs.forEach(function(t){
+            var on = (t.getAttribute('data-akv-sec-tab') === sec);
+            t.classList.toggle('is-active', on);
+            t.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+    }
+    if (secTabs.length > 0 && secPanels.length > 0) {
+        secTabs.forEach(function(t){
+            t.addEventListener('click', function(){ showSection(t.getAttribute('data-akv-sec-tab') || 'all'); });
+        });
+        @if($akvSecActive !== null)
+            showSection(@json($akvSecActive));
+        @endif
+    }
+    var loadUnmapped = document.getElementById('akv-load-unmapped');
+    var unmappedBox = document.getElementById('akv-unmapped-box');
+    if (loadUnmapped && unmappedBox) {
+        loadUnmapped.addEventListener('click', function(){
+            unmappedBox.style.display = 'block';
+            unmappedBox.textContent = 'Checking observed flow addresses...';
+            fetch(loadUnmapped.getAttribute('data-url'), { headers: { 'Accept': 'application/json' } })
+                .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, d: d }; }); })
+                .then(function(res){
+                    unmappedBox.textContent = '';
+                    if (!res.ok || !res.d.ok) {
+                        unmappedBox.textContent = (res.d && res.d.message) ? res.d.message : 'Could not load unmapped addresses.';
+                        return;
+                    }
+                    var rows = res.d.unmapped || [];
+                    var devices = res.d.devices || [];
+                    if (!rows.length) {
+                        unmappedBox.textContent = 'Every observed flow-sending address is already matched to a device.';
+                        return;
+                    }
+                    var table = document.createElement('table');
+                    table.className = 'table table-condensed';
+                    table.style.cssText = 'font-size:12px;margin-bottom:0';
+                    var thead = document.createElement('thead');
+                    var hr = document.createElement('tr');
+                    ['Sends flows from', 'Suggestion', 'Action'].forEach(function(label){
+                        var th = document.createElement('th');
+                        th.textContent = label;
+                        hr.appendChild(th);
+                    });
+                    thead.appendChild(hr);
+                    table.appendChild(thead);
+                    var tbody = document.createElement('tbody');
+                    rows.forEach(function(row){
+                        var tr = document.createElement('tr');
+                        var tdIp = document.createElement('td');
+                        var code = document.createElement('code');
+                        code.textContent = String(row.ip || '');
+                        tdIp.appendChild(code);
+                        tr.appendChild(tdIp);
+
+                        var tdSug = document.createElement('td');
+                        var sug = row.suggestion;
+                        if (sug) {
+                            var strong = document.createElement('strong');
+                            strong.textContent = String(sug.name || '');
+                            tdSug.appendChild(strong);
+                            var reason = document.createElement('span');
+                            reason.className = 'text-muted';
+                            reason.textContent = ' (' + String(sug.reason || '') + ')';
+                            tdSug.appendChild(reason);
+                        } else {
+                            var none = document.createElement('span');
+                            none.className = 'text-muted';
+                            none.textContent = 'No suggestion';
+                            tdSug.appendChild(none);
+                        }
+                        tr.appendChild(tdSug);
+
+                        var tdAct = document.createElement('td');
+                        var form = document.createElement('form');
+                        form.method = 'POST';
+                        form.action = loadUnmapped.getAttribute('data-save-url') || '';
+                        form.style.cssText = 'display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap';
+                        var csrf = document.createElement('input');
+                        csrf.type = 'hidden';
+                        csrf.name = '_token';
+                        csrf.value = loadUnmapped.getAttribute('data-csrf') || '';
+                        form.appendChild(csrf);
+                        var ipIn = document.createElement('input');
+                        ipIn.type = 'hidden';
+                        ipIn.name = 'ip';
+                        ipIn.value = String(row.ip || '');
+                        form.appendChild(ipIn);
+
+                        if (sug) {
+                            var devIn = document.createElement('input');
+                            devIn.type = 'hidden';
+                            devIn.name = 'device_id';
+                            devIn.value = String(sug.device_id);
+                            form.appendChild(devIn);
+                            var btn = document.createElement('button');
+                            btn.type = 'submit';
+                            btn.className = 'btn btn-primary btn-xs';
+                            btn.textContent = 'Connect';
+                            form.appendChild(btn);
+                            tdAct.appendChild(form);
+                        } else if (devices.length > 0) {
+                            var sel = document.createElement('select');
+                            sel.name = 'device_id';
+                            sel.required = true;
+                            sel.className = 'form-control input-sm';
+                            sel.style.cssText = 'height:24px;padding:1px 6px;font-size:12px;max-width:190px';
+                            var placeholder = document.createElement('option');
+                            placeholder.value = '';
+                            placeholder.textContent = 'Choose device...';
+                            sel.appendChild(placeholder);
+                            devices.forEach(function(d){
+                                var opt = document.createElement('option');
+                                opt.value = String(d.device_id);
+                                opt.textContent = String(d.name || ('Device #' + d.device_id));
+                                sel.appendChild(opt);
+                            });
+                            form.appendChild(sel);
+                            var btn2 = document.createElement('button');
+                            btn2.type = 'submit';
+                            btn2.className = 'btn btn-default btn-xs';
+                            btn2.textContent = 'Connect';
+                            form.appendChild(btn2);
+                            tdAct.appendChild(form);
+                        }
+                        tr.appendChild(tdAct);
+                        tbody.appendChild(tr);
+                    });
+                    table.appendChild(tbody);
+                    unmappedBox.appendChild(table);
+                    if (res.d.truncated || (res.d.truncatedCount && res.d.truncatedCount > 0)) {
+                        var note = document.createElement('p');
+                        note.className = 'help-block';
+                        note.style.cssText = 'margin:6px 0 0';
+                        note.textContent = (res.d.truncatedCount > 0)
+                            ? ('Showing the 50 busiest unmapped addresses (' + res.d.truncatedCount + ' more omitted).')
+                            : 'Note: Akvorado returned its maximum number of addresses; busier switches are shown first.';
+                        unmappedBox.appendChild(note);
+                    }
+                })
+                .catch(function(){ unmappedBox.textContent = 'Could not load unmapped addresses.'; });
+        });
+    }
 })();
 </script>

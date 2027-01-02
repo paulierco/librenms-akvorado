@@ -297,6 +297,14 @@
     "device_id",
     "updated"
   ],
+  "ipv4_addresses": [
+    "context_name",
+    "ipv4_address",
+    "ipv4_address_id",
+    "ipv4_network_id",
+    "ipv4_prefixlen",
+    "port_id"
+  ],
   "locations": [
     "fixed_coordinates",
     "id",

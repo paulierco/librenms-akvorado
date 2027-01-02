@@ -88,32 +88,45 @@
         const active=data.series.map(()=>true);
         const series=data.series.map((s,i)=>({
             label:String(s.label),
-            values:s.values.map(value=>(s.previous || data.lines) && value===null ? null : finite(value)).slice(0,data.labels.length),
-            color:colors[(Number.isInteger(s.colorIndex) && s.colorIndex >= 0 ? s.colorIndex : i)%colors.length],
-            lineOnly:s.previous===true || data.lines===true,
-            dashed:s.previous===true || s.dashed===true
+            values:s.values.map(value=>(s.lineOnly || s.previous || data.lines) && value===null ? null : finite(value)).slice(0,data.labels.length),
+            color:(typeof s.color === 'string' && s.color !== '') ? s.color : colors[(Number.isInteger(s.colorIndex) && s.colorIndex >= 0 ? s.colorIndex : i)%colors.length],
+            colorVar:(typeof s.colorVar === 'string' && s.colorVar !== '') ? s.colorVar : null,
+            lineOnly:s.lineOnly===true || s.previous===true || data.lines===true,
+            dashed:s.previous===true || s.dashed===true,
+            side:s.side || null
         }));
         let hover=-1;
         let dragStart=-1,dragEnd=-1;
         const timestamps = Array.isArray(data.timestamps) ? data.timestamps : [];
-        const canZoom = name === 'main' && !!root.dataset.akvBaseUrl
+        const canZoom = (name === 'main' || name === 'hosts') && !!root.dataset.akvBaseUrl
             && timestamps.length === data.labels.length
             && timestamps.every(v => Number.isFinite(Number(v)) && Number(v) > 946684800);
 
         const xLeft=65,xRight=14,yTop=14,yBottom=32;
         const xAt=(i,n,w)=>(xLeft+(w-xLeft-xRight)*(n===1 ? .5 : i/(n-1)));
         const isOutSeries = (s, i) => {
+            if (s.side === 'out') return true;
+            if (s.side === 'in') return false;
             const lbl = String(s.label || '').toLowerCase();
             if (lbl.includes('outif') || lbl.includes('egress')) return true;
             if (lbl.includes('inif') || lbl.includes('ingress')) return false;
             return i === 1;
         };
         function draw() {
-            const th=theme(root);
+            const th=theme(container);
+            const containerStyle=getComputedStyle(container);
+            const seriesColor=(s)=> {
+                if (s.colorVar) {
+                    const cv = containerStyle.getPropertyValue(s.colorVar).trim();
+                    if (cv !== '') return cv;
+                }
+                return s.color;
+            };
             const {ctx,width:w,height:h}=setupCanvas(canvas,252);
             const n=data.labels.length, pH=h-yTop-yBottom;
             ctx.fillStyle=th.surface;ctx.fillRect(0,0,w,h);
-            const mirrored = name === 'main' && data.canMirror === true && mirrorMode === true && !stacked;
+            const forceMirror = data.forceMirror === true || (canvas.dataset && canvas.dataset.akvForceMirror === '1');
+            const mirrored = name === 'main' && data.canMirror === true && (forceMirror || mirrorMode === true) && !stacked;
             const totals=Array(n).fill(0);
             series.forEach((s,i)=>{if(active[i])s.values.forEach((v,j)=>{if(j<n) totals[j]+=v;});});
             const maxY=Math.max(1,stacked?Math.max(...totals):Math.max(...series.flatMap((s,i)=>active[i]?s.values:[]),1));
@@ -145,6 +158,7 @@
             series.forEach((s,i)=>{
                 if (!active[i]) return;
                 const sign = mirrored && isOutSeries(s, i) ? -1 : 1;
+                const sColor = seriesColor(s);
                 if (s.lineOnly) {
                     ctx.beginPath();
                     let drawing=false;
@@ -155,9 +169,9 @@
                         drawing=true;
                     });
                     ctx.setLineDash(s.dashed ? [5,4] : []);
-                    ctx.strokeStyle=s.color;ctx.lineWidth=1.8;ctx.stroke();ctx.setLineDash([]);
+                    ctx.strokeStyle=sColor;ctx.lineWidth=1.8;ctx.stroke();ctx.setLineDash([]);
                     if (data.lines) {
-                        ctx.fillStyle=s.color;
+                        ctx.fillStyle=sColor;
                         s.values.forEach((value,j)=>{
                             if(value!==null){
                                 ctx.beginPath();ctx.arc(xAt(j,n,w),yAt(sign*value),2,0,Math.PI*2);ctx.fill();
@@ -172,9 +186,9 @@
                 ctx.moveTo(xAt(0,n,w),stacked ? yAt(base[0]) : zeroY);
                 for(let j=0;j<n;j++)ctx.lineTo(xAt(j,n,w),yAt(top[j]||0));
                 for(let j=n-1;j>=0;j--)ctx.lineTo(xAt(j,n,w),stacked ? yAt(base[j]||0) : zeroY);
-                ctx.closePath();ctx.fillStyle=s.color+(stacked?'a6':'20');ctx.fill();
+                ctx.closePath();ctx.fillStyle=sColor+(stacked?'a6':'20');ctx.fill();
                 ctx.beginPath();top.forEach((v,j)=>{if(j===0)ctx.moveTo(xAt(j,n,w),yAt(v||0));else ctx.lineTo(xAt(j,n,w),yAt(v||0));});
-                ctx.strokeStyle=s.color;ctx.lineWidth=1.8;ctx.stroke();
+                ctx.strokeStyle=sColor;ctx.lineWidth=1.8;ctx.stroke();
                 if(stacked)for(let j=0;j<n;j++)bottom[j]=top[j]||0;
             });
             // Draw subtle 95th-percentile reference line(s) on the main traffic chart.
@@ -216,12 +230,13 @@
             const b=document.createElement('button');b.type='button';b.className='akv-legend-item';b.setAttribute('aria-pressed','true');
             if(typeof s.title==='string' && s.title!==''){b.setAttribute('data-akv-tip',s.title);b.setAttribute('aria-description',s.title);}
             const dot=document.createElement('span');
+            const dotColor=s.colorVar ? ('var('+s.colorVar+', '+s.color+')') : s.color;
             dot.className=data.lines ? 'akv-line-key' : 'akv-dot';
             if(data.lines){
-                dot.style.borderTopColor=s.color;
+                dot.style.borderTopColor=dotColor;
                 dot.style.borderTopStyle=s.dashed ? 'dashed' : 'solid';
             }else{
-                dot.style.backgroundColor=s.color;
+                dot.style.backgroundColor=dotColor;
             }
             b.appendChild(dot);
             b.appendChild(document.createTextNode(s.label));
@@ -330,7 +345,7 @@
             });
         }
         function draw(){
-            const th=theme(root);
+            const th=theme(canvas);
             const {size,cx,cy,rOuter,rInner,explodePx}=metrics();
             const dpr=Math.min(2,window.devicePixelRatio||1);
             canvas.width=Math.round(size*dpr); canvas.height=Math.round(size*dpr);
@@ -524,7 +539,7 @@
             }
         }
         function activate(section) {
-            if(!['traffic','talkers','flows','health','sankey'].includes(section))section='traffic';
+            if(!['traffic','charts','talkers','flows','health','sankey'].includes(section))section='traffic';
             if(tabs.length){
                 const deviceTab=typeof root.closest==='function' ? root.closest('[data-akv-device-tab]') : null;
                 if(deviceTab && typeof deviceTab.querySelectorAll==='function'){
@@ -534,8 +549,9 @@
             tabs.forEach(tab=>{
                 tab.setAttribute('aria-selected',String(tab.dataset.akvTab===section));
             });
+            const matchSection = section === 'charts' ? 'traffic' : section;
             sections.forEach(node=>{
-                node.hidden = !String(node.dataset.akvSection||'').split(' ').includes(section);
+                node.hidden = !String(node.dataset.akvSection||'').split(' ').includes(matchSection);
             });
             if('Event' in window)window.dispatchEvent(new Event('resize'));
         }
@@ -825,6 +841,7 @@
         try {
             const data=JSON.parse(root.querySelector('.akv-chart-payload').textContent);
             chartFor(root,'main',data.main,false,redrawHooks);
+            chartFor(root,'hosts',data.hosts,true,redrawHooks);
             chartFor(root,'ports',data.ports,true,redrawHooks);
             chartFor(root,'rankings',data.rankings,true,redrawHooks);
             chartFor(root,'member_in',data.member_in,false,redrawHooks);
