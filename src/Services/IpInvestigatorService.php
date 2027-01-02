@@ -104,6 +104,41 @@ final class IpInvestigatorService
     }
 
     /**
+     * Check whether an IPv4/IPv6 address belongs to a CIDR prefix (used to classify
+     * intra-subnet traffic as Internal instead of Inbound).
+     */
+    public static function ipInCidr(string $ip, string $cidr): bool
+    {
+        $parts = explode('/', trim($cidr), 2);
+        if (count($parts) !== 2 || ! ctype_digit($parts[1])) {
+            return false;
+        }
+        $ipBin = @inet_pton(trim($ip));
+        $netBin = @inet_pton(trim($parts[0]));
+        if (! is_string($ipBin) || ! is_string($netBin) || strlen($ipBin) !== strlen($netBin)) {
+            return false;
+        }
+        $prefix = (int) $parts[1];
+        $maxBits = strlen($ipBin) * 8;
+        if ($prefix < 0 || $prefix > $maxBits) {
+            return false;
+        }
+        $fullBytes = intdiv($prefix, 8);
+        $remBits = $prefix % 8;
+        if ($fullBytes > 0 && substr($ipBin, 0, $fullBytes) !== substr($netBin, 0, $fullBytes)) {
+            return false;
+        }
+        if ($remBits > 0) {
+            $mask = (0xFF << (8 - $remBits)) & 0xFF;
+            if ((ord($ipBin[$fullBytes]) & $mask) !== (ord($netBin[$fullBytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Build the Akvorado filter expression for a given exporter scope and target direction.
      *
      * @param list<string> $exporterIps
@@ -622,6 +657,10 @@ final class IpInvestigatorService
         $measureBothFilter = self::buildFilter($measureExporterIps, $queryTarget, 'both', $measureModesByIp);
         $measureOutFilter = self::buildFilter($measureExporterIps, $queryTarget, 'outbound', $measureModesByIp);
         $measureInFilter = self::buildFilter($measureExporterIps, $queryTarget, 'inbound', $measureModesByIp);
+        $isCidrTarget = $queryTarget['type'] === 'cidr';
+        $measureInternalFilter = $isCidrTarget
+            ? sprintf('(%s) AND SrcAddr << %s AND DstAddr << %s', $measureScopeFilter, $queryTarget['value'], $queryTarget['value'])
+            : null;
 
         $cacheKey = 'akvorado-flow-v0421-investigate:'.hash('sha256', json_encode([
             'url' => (string) config('akvorado-flow.url', ''),
@@ -633,7 +672,7 @@ final class IpInvestigatorService
         ]));
 
         try {
-            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $measureOutFilter, $measureInFilter, $measureBothFilter, $dstLimit, $portLimit, $convLimit, $measureScopeFilter, $measureExporterIps, $measureModesByIp): array {
+            $raw = CacheTtl::remember($cacheKey, $cacheTtl, function () use ($now, $startDt, $startIso, $endIso, $prevStartIso, $unit, $measureOutFilter, $measureInFilter, $measureBothFilter, $measureInternalFilter, $dstLimit, $portLimit, $convLimit, $measureScopeFilter, $measureExporterIps, $measureModesByIp): array {
                 $requests = [
                     'outbound' => [
                         'endpoint' => 'graph/line',
@@ -692,6 +731,16 @@ final class IpInvestigatorService
                         ],
                     ],
                 ];
+                if ($measureInternalFilter !== null) {
+                    $requests['internal'] = [
+                        'endpoint' => 'graph/line',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $measureInternalFilter, 'dimensions' => [],
+                            'limit' => 1, 'limitType' => 'avg', 'units' => $unit, 'points' => 60,
+                        ],
+                    ];
+                }
                 $responses = ExporterBatchQuery::pool($this->client, $requests, $measureScopeFilter, $measureExporterIps, $measureModesByIp);
                 $out = [
                     '_queryStart' => $startDt->getTimestamp(),
@@ -828,11 +877,21 @@ final class IpInvestigatorService
 
         $outAvg = $outLine['avg'] ?? 0.0;
         $inAvg = $inLine['avg'] ?? 0.0;
+        $internalLine = ($isCidrTarget && ! empty($raw['internal'])) ? FlowFormatter::line($raw['internal'], $metric, $minutes, false, $qEnd, $qStart) : null;
+        $internalAvg = $internalLine !== null ? max(0.0, (float) $internalLine['avg']) : 0.0;
+        // Intra-subnet flows appear in both outbound (Src<<CIDR) and inbound (Dst<<CIDR); count them once.
+        $combinedAvg = max(0.0, $outAvg + $inAvg - $internalAvg);
         $totalBytes = in_array($metric, ['l3bps', 'l2bps'], true)
-            ? self::estimatedBytes($outAvg + $inAvg, $minutes)
+            ? self::estimatedBytes($combinedAvg, $minutes)
             : null;
 
         $partialNotice = ExporterBatchQuery::noticeFor($raw);
+        if ($isCidrTarget && ($raw['internal'] ?? null) === null) {
+            $intNote = 'Intra-subnet traffic query failed; total may count internal subnet traffic twice.';
+            $partialNotice = $partialNotice !== null && $partialNotice !== ''
+                ? $intNote.' '.$partialNotice
+                : $intNote;
+        }
         if ($expProbeFailed) {
             $probeNote = $measurementMode === 'single_switch'
                 ? 'Could not list all switches seeing this device; measuring only at '.$measuredAt['hostname'].'.'
@@ -858,6 +917,7 @@ final class IpInvestigatorService
             'outboundPeak' => $outLine['max'] ?? 0.0,
             'inboundAvg' => $inAvg,
             'inboundPeak' => $inLine['max'] ?? 0.0,
+            'internalAvg' => $internalAvg,
             'totalBytes' => $totalBytes,
             'firstSeen' => $seen['first'],
             'lastSeen' => $seen['last'],

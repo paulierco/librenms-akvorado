@@ -143,13 +143,20 @@
                     );
                 }
                 $otherAttention = max(0, (int) ($overview['attentionExporters'] ?? 0) - $siteSilentTotal);
+                $attHealthParams = array_filter([
+                    'status' => 'attention',
+                    'location_id' => !empty($locationId) ? (int) $locationId : null,
+                    'group_id' => !empty($groupId) ? (int) $groupId : null,
+                    'os' => !empty($os) ? (string) $os : null,
+                    'role' => !empty($role) ? (string) $role : null,
+                ], static fn ($v): bool => $v !== null && $v !== '');
                 if ($otherAttention > 0) {
                     $attItems[] = [
                         'severity' => 2,
                         'title' => sprintf('%d %s %s investigation', $otherAttention, $otherAttention === 1 ? 'exporter' : 'exporters', $otherAttention === 1 ? 'requires' : 'require'),
-                        'detail' => 'Delayed, silent, or unverified exporters',
+                        'detail' => 'Degraded, delayed, silent, or unverified exporters',
                         'actionLabel' => 'Show switches',
-                        'actionUrl' => route('akvorado.health', ['status' => 'attention']),
+                        'actionUrl' => route('akvorado.health', $attHealthParams),
                     ];
                 }
                 $downCount = (int) ($overview['downExporters'] ?? 0);
@@ -385,7 +392,7 @@
                     @if($overview['isAkvoradoDim'])
                         Ranked directly from Akvorado <code>{{ $groupBy }}</code> metadata across {{ $overview['includedExporters'] }} scoped exporters.
                     @else
-                        Aggregated across all {{ $overview['totalMapped'] }} authorized mapped exporters using recent {{ $overview['observedMinutes'] }}m activity probe rates — click any row to open scoped Top Talkers.
+                        Aggregated across {{ (int) ($overview['activeExporters'] ?? 0) }} sending of {{ (int) ($overview['totalMapped'] ?? 0) }} authorized devices in current scope ({{ (int) ($overview['observedMinutes'] ?? 60) }}m averages, refreshed every 5m) — click any row to open scoped Top Talkers.
                     @endif
                 </div>
 

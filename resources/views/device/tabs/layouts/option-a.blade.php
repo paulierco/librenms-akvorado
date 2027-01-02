@@ -1,8 +1,14 @@
 @php
     $summaryCls = \LibreNMS\Plugins\AkvoradoFlow\Services\PortPageSummary::class;
     $activePort = $selectedPort ?? null;
+    $activeIfName = $activePort !== null ? trim((string) ($activePort->ifName ?: $activePort->ifDescr)) : '';
+    $activeIfAlias = $activePort !== null ? trim((string) ($activePort->ifAlias ?? '')) : '';
+    // Only skip known vendor-default aliases (e.g. "Alcatel-Lucent OS NI 2/1/24"), never real labels like "Server 1".
+    $isVendorDefault = $activeIfName !== ''
+        && preg_match('/\A(?:Alcatel-Lucent|Nokia|Cisco|Juniper|Arista|HPE|HP|Dell|Fortinet|Huawei|Extreme)\b.*\s'.preg_quote($activeIfName, '/').'\z/i', $activeIfAlias) === 1;
+    $useAlias = $activeIfAlias !== '' && ! $isVendorDefault;
     $portLabel = $activePort !== null
-        ? (trim((string) ($activePort->ifAlias ?? '')) !== '' ? trim((string) $activePort->ifAlias) : trim((string) ($activePort->ifName ?: $activePort->ifDescr)))
+        ? ($useAlias ? $activeIfAlias : $activeIfName)
         : 'this switch';
     $speedBps = ($activePort !== null && isset($activePort->ifSpeed) && is_numeric($activePort->ifSpeed) && (float) $activePort->ifSpeed > 0)
         ? (float) $activePort->ifSpeed
@@ -101,18 +107,20 @@
 
     $snmpOverlay = is_array($data['snmpOverlay'] ?? null) ? $data['snmpOverlay'] : null;
     $snmpMatchPct = null;
+    $snmpMatchInPct = null;
+    $isLagActive = \LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers::isLagPort($activePort);
     if ($isPort && !$hasFocus && !$portCombinedFallback && $snmpOverlay !== null && !empty($snmpOverlay['timestamps']) && is_array($firstCurve)) {
         $flowTs = array_values($firstCurve['plotTimestamps'] ?? []);
         $snmpTs = array_values($snmpOverlay['timestamps']);
         $snmpStep = \LibreNMS\Plugins\AkvoradoFlow\Services\FlowFormatter::bucketStep($snmpTs) ?? 0;
-        // RRD values live under ['series']['out']['avg'] and timestamps mark interval ENDS.
+        // RRD values live under ['series']['out|in']['avg'] and timestamps mark interval ENDS.
         $snmpOutVals = is_array($snmpOverlay['series']['out']['avg'] ?? null)
             ? $snmpOverlay['series']['out']['avg']
             : [];
         $alignedSnmp = $summaryCls::alignSnmpSeries($flowTs, $snmpTs, $snmpOutVals, $snmpStep);
         if ($alignedSnmp['count'] > 1) {
             $optAMainSeries[] = [
-                'label' => 'Port counter (SNMP)',
+                'label' => 'Port counter out (SNMP)',
                 'values' => $alignedSnmp['aligned'],
                 'side' => 'out',
                 'lineOnly' => true,
@@ -123,9 +131,31 @@
             $snmpMatchPct = $summaryCls::snmpMatchPct(
                 $metric,
                 $hasFocus,
-                \LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers::isLagPort($activePort),
+                $isLagActive,
                 $kpis['to']['bps'],
                 $alignedSnmp['avg']
+            );
+        }
+        $snmpInVals = is_array($snmpOverlay['series']['in']['avg'] ?? null)
+            ? $snmpOverlay['series']['in']['avg']
+            : [];
+        $alignedSnmpIn = $summaryCls::alignSnmpSeries($flowTs, $snmpTs, $snmpInVals, $snmpStep);
+        if ($alignedSnmpIn['count'] > 1) {
+            $optAMainSeries[] = [
+                'label' => 'Port counter in (SNMP)',
+                'values' => $alignedSnmpIn['aligned'],
+                'side' => 'in',
+                'lineOnly' => true,
+                'dashed' => true,
+                'color' => '#374151',
+                'colorVar' => '--akv-snmp-line',
+            ];
+            $snmpMatchInPct = $summaryCls::snmpMatchPct(
+                $metric,
+                $hasFocus,
+                $isLagActive,
+                $kpis['from']['bps'],
+                $alignedSnmpIn['avg']
             );
         }
     }
@@ -218,8 +248,12 @@
                     <div class="akv-legend" data-akv-legend="main"></div>
                     <div class="akv-ui-row-bar" style="font-size:12px;color:var(--akv-ui-muted);margin-top:6px">
                         <span>
-                            @if($snmpMatchPct !== null)
-                                Flow data matches the port counter ({{ $snmpMatchPct }}%).
+                            @if($snmpMatchPct !== null && $snmpMatchInPct !== null)
+                                Flow vs port counter: In {{ $snmpMatchInPct }}% · Out {{ $snmpMatchPct }}%.
+                            @elseif($snmpMatchPct !== null)
+                                Flow data matches the outbound port counter ({{ $snmpMatchPct }}%).
+                            @elseif($snmpMatchInPct !== null)
+                                Flow data matches the inbound port counter ({{ $snmpMatchInPct }}%).
                             @elseif($isPort && $metric === 'l3bps')
                                 L3 flow rate excludes Ethernet headers. <a href="{{ $drillUrl(['metric' => 'l2bps', 'section' => 'traffic']) }}">Switch to L2</a> for direct SNMP comparison.
                             @else

@@ -148,7 +148,7 @@ final class PortPageSummary
 
         return [
             'headline' => 'No single host stands out',
-            'detail' => sprintf('Traffic on %s is spread across many hosts (largest is %.0f%%).', $target, $top1Pct),
+            'detail' => sprintf('Traffic on %s is spread across many hosts (largest IP host is %.0f%%).', $target, $top1Pct),
         ];
     }
 

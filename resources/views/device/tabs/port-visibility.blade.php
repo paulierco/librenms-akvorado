@@ -45,7 +45,7 @@
                     <button type="button" class="btn btn-xs btn-primary" data-akv-pv-filter="all">All (<span data-akv-pv-count="all">{{ $ports->count() }}</span>)</button>
                     <button type="button" class="btn btn-xs btn-default" data-akv-pv-filter="observed">Observed (<span data-akv-pv-count="observed">0</span>)</button>
                     <button type="button" class="btn btn-xs btn-default" data-akv-pv-filter="unobserved">Not observed (<span data-akv-pv-count="unobserved">0</span>)</button>
-                    <button type="button" class="btn btn-xs btn-default" data-akv-pv-filter="snmp-gap">SNMP active &amp; unobserved (<span data-akv-pv-count="snmp-gap">0</span>)</button>
+                    <button type="button" class="btn btn-xs btn-default" data-akv-pv-filter="snmp-gap">Missing one or both directions (<span data-akv-pv-count="snmp-gap">0</span>)</button>
                 </div>
             </div>
         @endif

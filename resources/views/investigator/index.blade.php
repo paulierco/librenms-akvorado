@@ -350,10 +350,16 @@
                                 @if($result['totalBytes'] !== null)
                                     {{ $fmt::bytes((float) $result['totalBytes']) }}
                                 @else
-                                    {{ $fmt::readable((float) $result['outboundAvg'] + (float) $result['inboundAvg'], $metric) }}
+                                    {{ $fmt::readable(max(0.0, (float) $result['outboundAvg'] + (float) $result['inboundAvg'] - (float) ($result['internalAvg'] ?? 0.0)), $metric) }}
                                 @endif
                             </div>
-                            <div class="akv-inv-kpi-sub">Combined in + out over {{ $periodPresets[$period] ?? ($period.'m') }}</div>
+                            <div class="akv-inv-kpi-sub">
+                                @if(!empty($result['internalAvg']))
+                                    Includes {{ $fmt::readable((float) $result['internalAvg'], $metric) }} internal (counted once)
+                                @else
+                                    Combined in + out over {{ $periodPresets[$period] ?? ($period.'m') }}
+                                @endif
+                            </div>
                         </div>
                         <div class="akv-inv-kpi">
                             <div class="akv-inv-kpi-label">Inbound vs. outbound</div>
@@ -471,12 +477,24 @@
                                     <tbody>
                                         @foreach($result['detailedFlows'] as $flow)
                                             @php
-                                                $srcNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($flow['source']);
-                                                $isOutbound = $normTarget !== null && $srcNorm === $normTarget;
-                                                $peerAddr = $isOutbound ? $flow['destination'] : $flow['source'];
+                                                $targetCidr = ($result['queryTarget']['type'] ?? '') === 'cidr' ? (string) $result['queryTarget']['value'] : null;
+                                                $srcRaw = (string) $flow['source'];
+                                                $dstRaw = (string) $flow['destination'];
+                                                $srcNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($srcRaw);
+                                                $isInternal = $targetCidr !== null
+                                                    && $invSvc::ipInCidr($srcRaw, $targetCidr)
+                                                    && $invSvc::ipInCidr($dstRaw, $targetCidr);
+                                                $isOutbound = ! $isInternal && (
+                                                    ($normTarget !== null && $srcNorm === $normTarget)
+                                                    || ($targetCidr !== null && $invSvc::ipInCidr($srcRaw, $targetCidr))
+                                                );
+                                                $peerAddr = $isOutbound ? $dstRaw : $srcRaw;
                                                 $peerNorm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($peerAddr);
                                                 $peerDev = $deviceForIp($peerAddr);
-                                                $isNewPeer = $peerNorm !== null && isset($newPeers[$peerNorm]);
+                                                if ($peerDev !== null && strcasecmp(trim((string) ($peerDev['name'] ?? '')), trim($peerAddr)) === 0) {
+                                                    $peerDev = null;
+                                                }
+                                                $isNewPeer = ! $isInternal && $peerNorm !== null && isset($newPeers[$peerNorm]);
                                                 $isUnclassified = $fmt::isUnclassifiedFlow((string) $flow['protocol'], (string) $flow['port']);
                                                 $flowSvcRes = $isUnclassified
                                                     ? ['name' => null, 'tooltip' => null]
@@ -492,17 +510,35 @@
                                             @endphp
                                             <tr>
                                                 <td>
-                                                    @if($validIp($peerAddr))
-                                                        <a href="{{ $invUrl(['target' => $peerAddr]) }}"><code>{{ $fmt::displayAddress((string) $peerAddr) }}</code></a>
+                                                    @if($isInternal)
+                                                        @php
+                                                            $srcDevI = $deviceForIp($srcRaw);
+                                                            if ($srcDevI !== null && strcasecmp(trim((string) ($srcDevI['name'] ?? '')), trim($srcRaw)) === 0) {
+                                                                $srcDevI = null;
+                                                            }
+                                                            $dstDevI = $deviceForIp($dstRaw);
+                                                            if ($dstDevI !== null && strcasecmp(trim((string) ($dstDevI['name'] ?? '')), trim($dstRaw)) === 0) {
+                                                                $dstDevI = null;
+                                                            }
+                                                        @endphp
+                                                        <a href="{{ $invUrl(['target' => $srcRaw]) }}"><code>{{ $fmt::displayAddress($srcRaw) }}</code></a>
+                                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $srcDevI, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                        <span class="text-muted">→</span>
+                                                        <a href="{{ $invUrl(['target' => $dstRaw]) }}"><code>{{ $fmt::displayAddress($dstRaw) }}</code></a>
+                                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $dstDevI, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
                                                     @else
-                                                        <code>{{ $fmt::displayAddress((string) $peerAddr) }}</code>
-                                                    @endif
-                                                    @include('akvorado-flow::hooks.ip-badge', ['dev' => $peerDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
-                                                    @if($isNewPeer)
-                                                        <span class="akv-inv-new" title="Not observed in the preceding window">NEW</span>
+                                                        @if($validIp($peerAddr))
+                                                            <a href="{{ $invUrl(['target' => $peerAddr]) }}"><code>{{ $fmt::displayAddress((string) $peerAddr) }}</code></a>
+                                                        @else
+                                                            <code>{{ $fmt::displayAddress((string) $peerAddr) }}</code>
+                                                        @endif
+                                                        @include('akvorado-flow::hooks.ip-badge', ['dev' => $peerDev, 'deviceClass' => 'akv-inv-badge', 'ptrClass' => 'akv-inv-ptr', 'ambigClass' => 'akv-inv-ambig'])
+                                                        @if($isNewPeer)
+                                                            <span class="akv-inv-new" title="Not observed in the preceding window">NEW</span>
+                                                        @endif
                                                     @endif
                                                 </td>
-                                                <td>{{ $isOutbound ? 'Outbound →' : '← Inbound' }}</td>
+                                                <td>{{ $isInternal ? '↔ Internal' : ($isOutbound ? 'Outbound →' : '← Inbound') }}</td>
                                                 <td>
                                                     <code>{{ $protoLabel }}</code>
                                                     @if($svcName !== null)

@@ -249,9 +249,14 @@ final class BroadcastMulticastService
             $mcastLimit = $this->client->boundedLimit(15);
             $bcastLimit = $this->client->boundedLimit(10);
             $portLimit = $this->client->boundedLimit(50);
+            $discPorts = array_values(array_filter(array_map('strval', array_keys(self::DISCOVERY_PORTS)), 'ctype_digit'));
+            // Use OR equality instead of `IN (...)` so the filter works on Akvorado 2.0.0+ (IN was added in 2.4.1).
+            $discFilter = $discPorts !== []
+                ? '('.$baseFilter.') AND ('.implode(' OR ', array_map(static fn (string $p): string => 'DstPort = '.$p, $discPorts)).')'
+                : null;
 
             try {
-                $res = $this->client->postPool([
+                $pool = [
                     'mcast' => [
                         'endpoint' => 'graph/sankey',
                         'payload' => [
@@ -279,7 +284,19 @@ final class BroadcastMulticastService
                             'limit' => $portLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
                         ],
                     ],
-                ]);
+                ];
+                if ($discFilter !== null) {
+                    $pool['discovery'] = [
+                        'endpoint' => 'graph/sankey',
+                        'payload' => [
+                            'start' => $startIso, 'end' => $endIso,
+                            'filter' => $discFilter,
+                            'dimensions' => ['Proto', 'DstPort'],
+                            'limit' => $portLimit, 'limitType' => 'avg', 'units' => 'l3bps', 'bidirectional' => false,
+                        ],
+                    ];
+                }
+                $res = $this->client->postPool($pool);
 
                 if (! empty($res['mcast']['ok']) && is_array($res['mcast']['data'] ?? null)) {
                     $mcastGroups = FlowFormatter::conversations($res['mcast']['data'], $mcastLimit);
@@ -287,8 +304,14 @@ final class BroadcastMulticastService
                 if (! empty($res['bcast']['ok']) && is_array($res['bcast']['data'] ?? null)) {
                     $bcastFlows = FlowFormatter::conversations($res['bcast']['data'], $bcastLimit);
                 }
-                if (! empty($res['ports']['ok']) && is_array($res['ports']['data'] ?? null)) {
-                    $discovery = self::extractDiscoveryProtocols(FlowFormatter::protocolPorts($res['ports']['data'], $portLimit));
+                $discRows = [];
+                if (! empty($res['discovery']['ok']) && is_array($res['discovery']['data'] ?? null)) {
+                    $discRows = FlowFormatter::protocolPorts($res['discovery']['data'], $portLimit);
+                } elseif (! empty($res['ports']['ok']) && is_array($res['ports']['data'] ?? null)) {
+                    $discRows = FlowFormatter::protocolPorts($res['ports']['data'], $portLimit);
+                }
+                if ($discRows !== []) {
+                    $discovery = self::extractDiscoveryProtocols($discRows);
                 }
             } catch (\Throwable $e) {
                 Log::warning('Akvorado plugin: BUM troubleshooting query failed', ['exception_type' => get_class($e)]);

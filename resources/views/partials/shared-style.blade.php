@@ -293,6 +293,8 @@
     .akv-ui-tools-drawer { border: 1px solid var(--akv-ui-border); border-radius: var(--akv-ui-radius); padding: 8px 12px; margin-bottom: 12px; background: var(--akv-ui-bg-soft); }
     .akv-ui-tools-drawer > summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--akv-ui-ink); user-select: none; list-style: none; display: inline-flex; align-items: center; gap: 6px; }
     .akv-ui-tools-drawer > summary::-webkit-details-marker { display: none; }
+    .akv-ui-tools-drawer > summary::before { content: '▸'; font-size: 11px; color: var(--akv-ui-muted); }
+    .akv-ui-tools-drawer[open] > summary::before { content: '▾'; }
     .akv-ui-tools-drawer[open] > summary { margin-bottom: 10px; }
     /* Option A non-Summary sections: hide duplicate Classic header/tabs/copy button with CSS
        (never remove from DOM — chart-script and incident sharing read them). Option B keeps them. */

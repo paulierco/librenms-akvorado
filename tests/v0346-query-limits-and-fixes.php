@@ -1340,7 +1340,7 @@ namespace {
     $dNotCfg  = $makeDevice(66, 'ap-notcfg',   '192.0.2.66', 1, 1);
     Device::$records = [$dHealthy, $dDelayed, $dSilent, $dDown, $dIdle, $dNotCfg];
     Port::$records = [
-        $makePort(610, 61, 'Gi1/0/1', '', 500_000, 500_000),
+        $makePort(610, 61, 'Gi1/0/1', '', 1_250_000, 1_250_000), // 20 Mbps SNMP in+out -> 10 Mbps expected (1.00x healthy)
         $makePort(620, 62, 'Gi1/0/1', '', 500_000, 500_000),
         $makePort(630, 63, 'Gi1/0/1', '', 500_000, 500_000), // active SNMP, silent -> no_flows
         $makePort(640, 64, 'Gi1/0/1', '', 0, 0),             // down -> device_down
