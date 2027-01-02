@@ -129,7 +129,7 @@
                 @endphp
                 <div class="akv-lag-row">
                     <div>
-                        <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $m['port_id'], 'period' => $data['period'] ?? 60]) }}"><strong>{{ $m['ifName'] }}</strong></a>
+                        <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $m['port_id'], 'period' => $data['period'] ?? 60] + (!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => $data['layout']] : [])) }}"><strong>{{ $m['ifName'] }}</strong></a>
                         @if(($m['oper_status'] ?? ($m['up'] ? 'up' : 'down')) === 'down')
                             <span class="label label-danger" style="font-size:9px">DOWN</span>
                         @elseif(($m['oper_status'] ?? 'up') === 'unknown')

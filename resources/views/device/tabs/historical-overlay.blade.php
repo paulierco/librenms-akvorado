@@ -10,6 +10,7 @@
     <div class="panel-body">
         <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="margin-bottom:12px">
             <input type="hidden" name="section" value="historical-overlay">
+            @include('akvorado-flow::partials.layout-input')
             <input type="hidden" name="port" value="{{ $selectedPort->port_id }}">
             <label for="akv-history-period">Lookback</label>
             <select class="form-control" name="period" id="akv-history-period">

@@ -83,7 +83,7 @@ namespace {
         && str_contains($filterExpr, 'DstAS = 15169')
         && str_contains($filterExpr, 'SrcCountry = "RO"')
         && str_contains($filterExpr, 'DstCountry = "US"')
-        && str_contains($filterExpr, '(SrcAddr != 198.51.100.0/24 AND DstAddr != 198.51.100.0/24)')
+        && str_contains($filterExpr, '(SrcAddr !<< 198.51.100.0/24 AND DstAddr !<< 198.51.100.0/24)')
         && str_contains($filterExpr, 'DstPort != 443')
         && str_contains($filterExpr, '(SrcAddr != :: AND DstAddr != ::)'),
         'FlowQuery::filter compiles exclude, hide_non_ip, ASN, and country clauses');

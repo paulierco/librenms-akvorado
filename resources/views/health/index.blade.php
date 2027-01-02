@@ -284,7 +284,7 @@
                             </td>
                             <td style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums">
                                 {{ $row['snmp_bps'] > 0 ? $fmt::bitrate((float) $row['snmp_bps']) : '—' }}
-                                @if(($row['flow_snmp_ratio'] ?? null) !== null)
+                                @if(($row['flow_snmp_ratio'] ?? null) !== null && ((float) ($row['snmp_bps'] ?? 0.0) / 2.0) >= 100000.0)
                                     <div style="font-size:10px;color:{{ !empty($row['flow_snmp_disagreement']) ? '#c9302c' : 'var(--akv-h-muted)' }};font-weight:{{ !empty($row['flow_snmp_disagreement']) ? '700' : '400' }}" title="{{ $row['flow_snmp_label'] ?? '' }}">
                                         {{ number_format((float) $row['flow_snmp_ratio'], 2) }}&times; vs SNMP/2
                                     </div>

@@ -22,6 +22,7 @@
     <div class="panel-body">
         <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="margin-bottom:12px">
             <input type="hidden" name="section" value="port-visibility">
+            @include('akvorado-flow::partials.layout-input')
             <label for="akv-visibility-period">Lookback</label>
             <select class="form-control" name="period" id="akv-visibility-period">
                 @foreach([15 => '15 minutes', 60 => '1 hour', 360 => '6 hours', 1440 => '24 hours', 10080 => '7 days'] as $minutes => $label)
@@ -90,7 +91,7 @@
                             data-snmp-gap="{{ $isSnmpGap ? '1' : '0' }}">
                             <td>
                                 @if($hasName && (int) $port->ifIndex > 0)
-                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $port->port_id] + $window) }}">{{ $label }}</a>
+                                    <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'port' => $port->port_id] + $window + (!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => $data['layout']] : [])) }}">{{ $label }}</a>
                                 @else
                                     {{ $label }}
                                 @endif

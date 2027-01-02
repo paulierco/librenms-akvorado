@@ -225,6 +225,9 @@
                 @elseif(!empty($exporterScope['showLimitWarning']) && !empty($exporterScope['limitWarning']))
                     <div class="alert alert-info" style="margin-top:12px">{{ $exporterScope['limitWarning'] }}</div>
                 @endif
+                <div class="text-muted" style="font-size:12px;margin-top:8px">
+                    Fleet rankings combine flows across selected exporters (transit traffic may appear on multiple switches). Open any host in <a href="{{ route('akvorado.investigator', ['period' => $period]) }}">IP Investigator</a> for single-switch measurement.
+                </div>
 
                 <div class="akv-global-grid">
                     {{-- Top Exporters --}}

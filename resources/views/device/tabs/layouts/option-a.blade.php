@@ -5,6 +5,7 @@
     $activeIfAlias = $activePort !== null ? trim((string) ($activePort->ifAlias ?? '')) : '';
     // Only skip known vendor-default aliases (e.g. "Alcatel-Lucent OS NI 2/1/24"), never real labels like "Server 1".
     $isVendorDefault = $activeIfName !== ''
+        && str_contains($activeIfName, '/')
         && preg_match('/\A(?:Alcatel-Lucent|Nokia|Cisco|Juniper|Arista|HPE|HP|Dell|Fortinet|Huawei|Extreme)\b.*\s'.preg_quote($activeIfName, '/').'\z/i', $activeIfAlias) === 1;
     $useAlias = $activeIfAlias !== '' && ! $isVendorDefault;
     $portLabel = $activePort !== null
@@ -108,7 +109,7 @@
     $snmpOverlay = is_array($data['snmpOverlay'] ?? null) ? $data['snmpOverlay'] : null;
     $snmpMatchPct = null;
     $snmpMatchInPct = null;
-    $isLagActive = \LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers::isLagPort($activePort);
+    $isLagActive = $activePort !== null && \LibreNMS\Plugins\AkvoradoFlow\Services\LagMembers::isLagPort($activePort);
     if ($isPort && !$hasFocus && !$portCombinedFallback && $snmpOverlay !== null && !empty($snmpOverlay['timestamps']) && is_array($firstCurve)) {
         $flowTs = array_values($firstCurve['plotTimestamps'] ?? []);
         $snmpTs = array_values($snmpOverlay['timestamps']);
@@ -187,7 +188,9 @@
 @endphp
 
 <div data-akv-layout="option_a">
-    @include('akvorado-flow::device.tabs.layouts.controls', ['layout' => 'option_a'])
+    @if(empty($akvControlsRendered))
+        @include('akvorado-flow::device.tabs.layouts.controls', ['layout' => 'option_a'])
+    @endif
 
     @if(empty($panel['ok']))
         @include('akvorado-flow::partials.ui-state', [
@@ -302,7 +305,7 @@
                                 <div style="margin-top:8px;font-size:12px;color:var(--akv-ui-muted)">Matched via LibreNMS switch port table.</div>
                             @else
                                 <div style="font-size:13px;color:var(--akv-ui-muted)">Not identified</div>
-                                <a href="{{ route('device.akvorado', ['device' => $panel['deviceId'], 'port' => (int) $activePort->port_id, 'section' => 'lan-port']) }}" style="display:inline-block;margin-top:8px;font-size:12px">Open LAN port view</a>
+                                <a href="{{ route('device.akvorado', ['device' => $panel['deviceId'], 'port' => (int) $activePort->port_id, 'section' => 'lan-port'] + (!empty($layoutPreview) ? ['layout' => 'option_a'] : [])) }}" style="display:inline-block;margin-top:8px;font-size:12px">Open LAN port view</a>
                             @endif
                         @else
                             <strong style="display:block;margin-bottom:10px">Busiest ports <span style="font-weight:400;font-size:12px;color:var(--akv-ui-muted)">(last poll, in + out)</span></strong>

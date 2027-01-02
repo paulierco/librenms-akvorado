@@ -17,6 +17,7 @@
         @else
             <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="margin-bottom:14px">
                 <input type="hidden" name="section" value="diagnostics">
+                @include('akvorado-flow::partials.layout-input')
                 <label for="akv-diagnostics-period">Time range</label>
                 <select class="form-control" name="period" id="akv-diagnostics-period">
                     @foreach([15 => '15 minutes', 60 => '1 hour', 360 => '6 hours', 1440 => '24 hours', 10080 => '7 days'] as $minutes => $label)
@@ -25,7 +26,12 @@
                 </select>
                 <button type="submit" class="btn btn-default">Check exporter</button>
             </form>
-            <dl class="dl-horizontal" style="margin-bottom:10px">
+            <style>
+                .akv-diag-dl dt { width: 195px; white-space: normal; text-align: left; }
+                .akv-diag-dl dd { margin-left: 210px; }
+                @media (max-width: 767px) { .akv-diag-dl dt { width: auto; } .akv-diag-dl dd { margin-left: 0; } }
+            </style>
+            <dl class="dl-horizontal akv-diag-dl" style="margin-bottom:10px">
                 <dt>Exporter address</dt>
                 <dd><code>{{ $diagnostics['exporter']['ip'] }}</code> · {{ $diagnostics['exporter']['method'] }}</dd>
                 <dt>Window (UTC)</dt>
@@ -69,7 +75,7 @@
             @if($collector !== null)
                 <hr style="margin:18px 0">
                 <h4 style="margin:0 0 8px;font-size:14px;font-weight:650">Akvorado collector &amp; advertised schema</h4>
-                <dl class="dl-horizontal" style="margin-bottom:10px">
+                <dl class="dl-horizontal akv-diag-dl" style="margin-bottom:10px">
                     <dt>Latest ingested flow</dt>
                     <dd>
                         @if(!empty($lastFlow['ok']) && !empty($lastFlow['timestamp']))
@@ -145,7 +151,7 @@
                                 Effective: <strong>{{ \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::label($recMode) }}</strong>@if($recIsAuto) (detected automatically)@endif
                             </span>
                         @endif
-                        <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics', 'period' => $period, 'check_double_counting' => '1']) }}#akv-double-counting" class="btn btn-primary btn-sm" data-akv-run-double-check>
+                        <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'diagnostics', 'period' => $period, 'check_double_counting' => '1'] + (!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => $data['layout']] : [])) }}#akv-double-counting" class="btn btn-primary btn-sm" data-akv-run-double-check>
                             <i class="fa fa-balance-scale" aria-hidden="true"></i> Check for double counting
                         </a>
                     @else

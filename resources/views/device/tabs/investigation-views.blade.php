@@ -17,6 +17,9 @@
         @foreach(array_diff_key($settings, ['start' => true, 'end' => true, 'who_by' => true]) as $key => $value)
             <input type="hidden" name="{{ $key }}" value="{{ $value }}" @if($key === 'section') data-akv-current-section @endif>
         @endforeach
+        @if(!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true))
+            <input type="hidden" name="layout" value="{{ $data['layout'] }}">
+        @endif
         <input type="hidden" name="who_by" value="{{ ($settings['who_by'] ?? '') === 'destination' ? 'destination' : '' }}" data-akv-current-who-by @if(($settings['who_by'] ?? '') !== 'destination') disabled @endif>
         <div class="form-group">
             <label for="akv-range-start">Start (UTC)</label>
@@ -56,7 +59,7 @@
         <ul class="list-unstyled">
             @foreach($data['savedViews'] as $id => $saved)
                 @php
-                    $savedLinkQuery = $saved['query'];
+                    $savedLinkQuery = $saved['query'] + (!empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => (string) $data['layout']] : []);
                     if (!empty($saved['expired'])) {
                         $savedLinkQuery['expired_view'] = $saved['name'];
                         if (!empty($saved['expired_start']) && !empty($saved['expired_end'])) {

@@ -23,6 +23,12 @@
     $sched = $anomalies['schedule'] ?? ['timezone' => 'UTC', 'mode' => 'business', 'site' => 'default'];
     $refEnd = $anomalies['referenceEnd'] ?? null;
     $refInput = is_int($refEnd) ? gmdate('Y-m-d\TH:i', $refEnd) : '';
+    $anomIpDevices = is_array($ipDevices ?? ($anomalies['ipDevices'] ?? null)) ? ($ipDevices ?? $anomalies['ipDevices']) : [];
+    $anomDevForIp = static function (mixed $ip) use ($anomIpDevices): ?array {
+        $norm = \LibreNMS\Plugins\AkvoradoFlow\Services\IpEnricher::normalizeIp($ip);
+
+        return $norm !== null ? ($anomIpDevices[$norm] ?? null) : null;
+    };
     $switchPortMap = is_array($data['switchPortMap'] ?? null) ? $data['switchPortMap'] : [];
     $lagMembership = is_array($data['lagMembership'] ?? null) ? $data['lagMembership'] : [];
     $showSwitchPorts = empty($anomalies['ifName']);
@@ -36,7 +42,8 @@
             $drillWindow = ['start' => $obsStartTs, 'end' => $obsEndTs];
         }
     }
-    $anomDrillUrl = static fn (array $extra = []): string => route('device.akvorado', ['device' => $device->device_id] + $extra + $drillWindow);
+    $anomLayoutParam = !empty($data['layoutPreview']) && in_array($data['layout'] ?? 'classic', ['classic', 'option_a', 'option_b'], true) ? ['layout' => (string) $data['layout']] : [];
+    $anomDrillUrl = static fn (array $extra = []): string => route('device.akvorado', ['device' => $device->device_id] + $extra + $drillWindow + $anomLayoutParam);
     $anomBaseParams = array_filter([
         'device' => $device->device_id,
         'section' => 'anomalies',
@@ -46,7 +53,7 @@
         'min_mbps' => $minMbps,
         'z_threshold' => $zThreshold,
         'at' => $refInput !== '' ? $refInput : null,
-    ], static fn ($v): bool => $v !== null && $v !== '');
+    ] + $anomLayoutParam, static fn ($v): bool => $v !== null && $v !== '');
     $anomToggleUrl = static function (bool $showHigh) use ($anomBaseParams): string {
         $q = $anomBaseParams;
         if ($showHigh) {
@@ -102,8 +109,18 @@
         </div>
         @if(!empty($anomalies['ok']))
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                <span class="label label-default" title="Active site schedule ({{ $sched['site'] ?? 'default' }})">
-                    {{ $sched['timezone'] ?? 'UTC' }} · {{ $sched['mode'] ?? 'business' }}
+                @php
+                    $dayProfiles = [];
+                    foreach ($series as $sp) {
+                        $dp = (string) ($sp['calendar_profile'] ?? '');
+                        if ($dp !== '' && ! in_array($dp, $dayProfiles, true)) {
+                            $dayProfiles[] = $dp;
+                        }
+                    }
+                    $scheduleBadge = $dayProfiles !== [] ? implode(' / ', $dayProfiles) : (string) ($sched['mode'] ?? 'business');
+                @endphp
+                <span class="label label-default" title="Active site schedule ({{ $sched['site'] ?? 'default' }} · mode: {{ $sched['mode'] ?? 'business' }})">
+                    {{ $sched['timezone'] ?? 'UTC' }} · {{ $scheduleBadge }}
                 </span>
                 @if(!empty($anomalies['isHistorical']))
                     <span class="label label-info">Historical · ending {{ gmdate('Y-m-d H:i', (int) $anomalies['endTs']) }} UTC</span>
@@ -120,6 +137,7 @@
     <div class="panel-body">
         <form method="GET" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end;margin-bottom:14px">
             <input type="hidden" name="section" value="anomalies">
+            @include('akvorado-flow::partials.layout-input')
             @if(!empty($data['selectedPort']))
                 <input type="hidden" name="port" value="{{ $data['selectedPort']->port_id }}">
             @endif
@@ -173,7 +191,10 @@
                 <h4>Expected Baseline vs. Observed Traffic ({{ $windowLabel }} @ {{ $resolution }})</h4>
                 <div class="akv-anom-sub">
                     Median + MAD baseline learned from the preceding {{ $learningDays }} days ({{ $sched['timezone'] ?? 'UTC' }}).
-                    Baseline completeness: <strong>{{ number_format((float) ($anomalies['baselineCompletenessPct'] ?? 100), 1) }}%</strong> ({{ ucfirst((string) ($anomalies['baselineQuality'] ?? 'high')) }} quality).
+                    @php
+                        $anomBaseCount = isset($anomalies['baselineSampleCount']) ? (int) $anomalies['baselineSampleCount'] : null;
+                    @endphp
+                    Baseline completeness: <strong>{{ number_format((float) ($anomalies['baselineCompletenessPct'] ?? 100), 1) }}%</strong> ({{ ucfirst((string) ($anomalies['baselineQuality'] ?? 'high')) }} quality{{ $anomBaseCount !== null ? ' · '.$anomBaseCount.' baseline '.($anomBaseCount === 1 ? 'sample' : 'samples') : '' }}).
                     @if(!empty($anomalies['portCapacityBps']))
                         Port capacity: <strong>{{ $fmt::bitrate((float) $anomalies['portCapacityBps']) }}</strong>.
                         @if(!empty($anomalies['utilizationNote'])){{ $anomalies['utilizationNote'] }}@endif
@@ -397,10 +418,12 @@
                                         $cFilter = array_filter(['src' => $cSrc, 'dst' => $cDst], static fn (string $v): bool => $v !== '');
                                         $cIfs = is_array($c['interfaces'] ?? null) ? $c['interfaces'] : [];
                                         $cPairPorts = $fmt::resolvePairSwitchPorts('src', 'dst', ['byPair' => ["src\0dst" => $cIfs]], null, null, $lagMembership);
+                                        $cSrcCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($cSrc, $anomDevForIp($cSrc), route('akvorado.investigator', ['target' => $cSrc]));
+                                        $cDstCell = \LibreNMS\Plugins\AkvoradoFlow\Services\HostCell::fromEnrichment($cDst, $anomDevForIp($cDst), route('akvorado.investigator', ['target' => $cDst]));
                                     @endphp
                                     <tr>
-                                        <td><a href="{{ route('akvorado.investigator', ['target' => $cSrc]) }}"><code>{{ $cSrc }}</code></a></td>
-                                        <td><a href="{{ route('akvorado.investigator', ['target' => $cDst]) }}"><code>{{ $cDst }}</code></a></td>
+                                        <td>@include('akvorado-flow::partials.host-cell', ['host' => $cSrcCell])</td>
+                                        <td>@include('akvorado-flow::partials.host-cell', ['host' => $cDstCell])</td>
                                         @if($showSwitchPorts)
                                             <td>
                                                 @include('akvorado-flow::hooks.port-badges', [

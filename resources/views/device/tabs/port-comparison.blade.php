@@ -16,19 +16,23 @@
         @else
             <form method="get" action="{{ route('device.akvorado', ['device' => $device->device_id]) }}" class="form-inline" style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:12px">
                 <input type="hidden" name="section" value="port-comparison">
+                @include('akvorado-flow::partials.layout-input')
                 @if($bounds)
                     <input type="hidden" name="period" value="{{ $period }}">
                     <input type="hidden" name="start" value="{{ $bounds['start']->getTimestamp() }}">
                     <input type="hidden" name="end" value="{{ $bounds['end']->getTimestamp() }}">
                 @endif
                 @foreach(['port' => 'Port A', 'compare_port' => 'Port B'] as $field => $label)
-                    @php($selected = $field === 'port' ? $selectedPort : $portComparison['second'])
+                    @php
+                        $selected = $field === 'port' ? $selectedPort : $portComparison['second'];
+                        $suggestedId = ($field === 'compare_port' && $selected === null) ? ($portComparison['suggestedSecondId'] ?? null) : null;
+                    @endphp
                     <div class="form-group">
                         <label for="akv-compare-{{ $field }}">{{ $label }}</label>
                         <select class="form-control" id="akv-compare-{{ $field }}" name="{{ $field }}" required>
                             <option value="">Select a port</option>
                             @foreach($portComparison['ports'] as $choice)
-                                <option value="{{ $choice->port_id }}" @selected($selected?->is($choice))>
+                                <option value="{{ $choice->port_id }}" @selected($selected !== null ? $selected->is($choice) : ($suggestedId !== null && (int) $choice->port_id === (int) $suggestedId))>
                                     {{ $choice->ifName ?: ($choice->ifDescr ?: 'Port '.$choice->port_id) }} (ifIndex {{ $choice->ifIndex }}){{ $choice->ifAlias ? ' · '.\Illuminate\Support\Str::limit($choice->ifAlias, 48) : '' }}
                                 </option>
                             @endforeach

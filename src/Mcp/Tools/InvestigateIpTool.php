@@ -252,6 +252,7 @@ final class InvestigateIpTool extends AbstractAkvoradoTool
             'outbound_peak_'.$s => isset($data['outboundPeak']) && is_numeric($data['outboundPeak']) ? (float) $data['outboundPeak'] : null,
             'inbound_avg_'.$s => isset($data['inboundAvg']) && is_numeric($data['inboundAvg']) ? (float) $data['inboundAvg'] : null,
             'inbound_peak_'.$s => isset($data['inboundPeak']) && is_numeric($data['inboundPeak']) ? (float) $data['inboundPeak'] : null,
+            'internal_avg_'.$s => isset($data['internalAvg']) && is_numeric($data['internalAvg']) ? (float) $data['internalAvg'] : 0.0,
             'estimated_total_bytes' => isset($data['totalBytes']) && is_numeric($data['totalBytes']) ? (float) $data['totalBytes'] : null,
             'first_seen_utc' => is_int($firstSeen) ? McpResponseFormatter::isoUtc($firstSeen) : (is_string($firstSeen) ? $firstSeen : null),
             'last_seen_utc' => is_int($lastSeen) ? McpResponseFormatter::isoUtc($lastSeen) : (is_string($lastSeen) ? $lastSeen : null),

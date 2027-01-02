@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.44.0
+
+- **Accuracy & Akvorado 2.0.0 compatibility:**
+  - Switched CIDR prefix filters from `=` to `<<` (and `exclude_host` from `!=` to `!<<`) in `IpInvestigatorService::buildFilter()`, `DependencyMapService`, and `FlowQuery` (preserving `=`/`!=` for IP and MAC targets) so subnet queries and exclusions work on Akvorado 2.0.0–2.0.4 as well as newer versions.
+  - Bumped IP Investigator cache keys from `v0421` to `v0440` so upgrades from v0.43.1 do not trigger false `"Intra-subnet traffic query failed"` warnings from stale cached CIDR entries.
+  - Applied the 100 Kbps `snmp_bps / 2` display floor on Exporter Health's `X.XX× vs SNMP/2` ratio badge so near-zero SNMP switches do not print misleading huge red ratios.
+  - Fixed Option A vendor-default alias shortening to require `/` in the interface name (keeping real aliases like `HP Server 1` or `Cisco AP 24` on bare-number ports).
+  - Updated BUM troubleshooting to accept `IPV6-ICMP` alongside `58`/`ICMPV6`, sum neighbor discovery rows, and append ICMPv6 rows from the unfiltered top-ports query when the discovery query succeeds.
+  - Added `internal_avg_*` (float, `0.0` for non-CIDR targets) to the `investigate_ip` MCP tool response and documented `internalAvg` / `internal_avg_*` in `docs/openapi-v1.yaml` and `docs/mcp.md`.
+- **Diagnostics, sorting & chart polish:**
+  - Widened `.akv-diag-dl` `<dt>` labels (`195px`, wrapping enabled) in Flow diagnostics so long labels no longer truncate.
+  - Applied natural interface sorting (`strnatcasecmp`) on device port lists (`AkvoradoTab` and `PortVisibility`).
+  - Preselected the busiest other port as Port B in Compare ports (`suggestedSecondId`) without auto-running the comparison.
+  - Extracted `QosAnalysisService::DSCP_DIMENSIONS` and `resolveDscpDimension()`, styled unsupported QoS notices as `alert-info`, and hid the Option A **QoS / DSCP** menu link only when advertised dimensions load non-empty without a DSCP field.
+  - Made time-axis tick density responsive on narrow screens (`chart-script.blade.php`), moved crosshair/touch-action styling onto `canvas[data-akv-zoomable="1"]` so non-zoomable Option B charts stay normal, and aligned **Services** and **Port health** top edges in Option A's desktop grid (`display: contents`).
+- **Honest confidence & consistent host cells:**
+  - Added `baseline_samples`, `baseline_basis` (`calendar`/`hour`/`overall`), and `baselineSampleCount` to `AnomalyDetectionService`, showing the actual day profile from `classifyActivityPeriod()` and baseline sample count in the Anomalies view.
+  - Added `dateReliable` (`rSquared >= 0.5`) to `CapacityForecastService`, fixed the dropped minus sign on negative 30/90-day growth KPIs, and replaced weak-trend projected calendar dates with `"Trend too weak to estimate a date"`.
+  - Standardized host display via `HostCell::fromEnrichment()` + `partials/host-cell` across LAN port view, IP Investigator, BUM source addresses, and Anomalies new conversations (resolving `ipDevices` inside `AkvoradoTab`).
+- **Single Option A shell, Settings save bar & polish:**
+  - Added a single Option A control bar & tab shell at the top of `akvorado.blade.php` (hiding the duplicate Classic heading/toolbar for `option_a` only while keeping Classic unchanged), carried admin `?layout=` previews across tab links, presets, resets, LAG links, custom time range, and query forms (never persisted to saved views), added `data-akv-nav-group` and missing More links (`timeline`, `bum`, `qos`, `lag-analysis`), and kept tool sections from highlighting Summary.
+  - Merged redundant **Top conversations** into **Conversation explorer** for `option_a` when detailed flows are present (preserving both CSV download links; Classic keeps both cards).
+  - Resolved hostnames in the talkers chart legend (`panel.blade.php`, with IP in tooltip and disambiguated duplicate names).
+  - Fixed a pre-existing `TypeError` on Option A whole-switch Summary when calling `LagMembers::isLagPort(null)`.
+  - **Note for Classic views:** Classic also picks up natural interface sorting (`strnatcasecmp`), hostname labels in the talkers chart legend, and the `<<` / `!<<` CIDR filter operators.
+  - Moved the **Settings** save bar outside the main `<form>` with `form="akv-settings-form"` and sticky bottom positioning (`dark`-mode aware) so it stays reachable across sections.
+  - Added a concise hint on **Network top talkers** linking hosts to IP Investigator for single-switch measurement.
+
 ## v0.43.2
 
 - **Accuracy fixes from live `v0.43.1` screenshot review:**

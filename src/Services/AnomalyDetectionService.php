@@ -497,6 +497,7 @@ final class AnomalyDetectionService
      *     status:string,
      *     baselineCompletenessPct:float,
      *     baselineQuality:string,
+     *     baselineSampleCount?: int,
      *     series:list<array<string,mixed>>,
      *     anomalies:list<array<string,mixed>>
      * }
@@ -574,10 +575,13 @@ final class AnomalyDetectionService
             // fall back to hour-of-day (>= 3 samples) and finally full baseline.
             if ($spec['key'] !== '1d' && isset($byCalendar[$calKey]) && count($byCalendar[$calKey]) >= 2) {
                 $bucketSamples = $byCalendar[$calKey];
+                $baselineBasis = 'calendar';
             } elseif ($spec['key'] !== '1d' && isset($byHour[$hour]) && count($byHour[$hour]) >= 3) {
                 $bucketSamples = $byHour[$hour];
+                $baselineBasis = 'hour';
             } else {
                 $bucketSamples = $allBaseline;
+                $baselineBasis = 'overall';
             }
 
             $expected = $bucketSamples !== [] ? self::median($bucketSamples) : $globalMed;
@@ -614,6 +618,8 @@ final class AnomalyDetectionService
                 'in_backup' => $period['in_backup'],
                 'calendar_profile' => $period['calendar_profile'],
                 'day_type' => $period['day_type'],
+                'baseline_samples' => count($bucketSamples),
+                'baseline_basis' => $baselineBasis,
                 'util_pct' => $opSev['util_pct'],
                 'operational_severity' => $opSev['severity'],
                 'operational_label' => $opSev['label'],
@@ -638,6 +644,7 @@ final class AnomalyDetectionService
             'status' => 'ok',
             'baselineCompletenessPct' => $completenessPct,
             'baselineQuality' => $baselineQuality,
+            'baselineSampleCount' => count($allBaseline),
             'series' => $series,
             'anomalies' => $anomalies,
         ];
@@ -1655,6 +1662,7 @@ final class AnomalyDetectionService
             'bpsStatus' => $bpsResult['status'],
             'baselineCompletenessPct' => $bpsResult['baselineCompletenessPct'],
             'baselineQuality' => $bpsResult['baselineQuality'],
+            'baselineSampleCount' => $bpsResult['baselineSampleCount'] ?? null,
             'portCapacityBps' => $portCapacityBps,
             'onlyIncomingUsed' => $onlyIncomingUsed,
             'utilizationNote' => $onlyIncomingUsed ? 'Only incoming traffic was used (outgoing direction unavailable).' : null,

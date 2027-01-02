@@ -348,7 +348,8 @@ final class FlowQuery
         $safe = self::focus($focus);
         $parts = [];
         if (isset($safe['host'])) {
-            $parts[] = '(SrcAddr = '.$safe['host'].' OR DstAddr = '.$safe['host'].')';
+            $hOp = str_contains((string) $safe['host'], '/') ? '<<' : '=';
+            $parts[] = '(SrcAddr '.$hOp.' '.$safe['host'].' OR DstAddr '.$hOp.' '.$safe['host'].')';
         }
         foreach ([
             'src' => 'SrcAddr', 'dst' => 'DstAddr', 'src_port' => 'SrcPort', 'dst_port' => 'DstPort',
@@ -356,13 +357,17 @@ final class FlowQuery
             'in_boundary' => 'InIfBoundary', 'out_boundary' => 'OutIfBoundary',
             'next_hop' => 'NextHop', 'dscp' => 'Dscp', 'ip_ttl' => 'IPTTL',
         ] + self::L2_FIELDS as $key => $column) {
-            if (isset($safe[$key])) { $parts[] = $column.' = '.$safe[$key]; }
+            if (isset($safe[$key])) {
+                $op = in_array($key, ['src', 'dst'], true) && str_contains((string) $safe[$key], '/') ? '<<' : '=';
+                $parts[] = $column.' '.$op.' '.$safe[$key];
+            }
         }
         foreach (['src_country' => 'SrcCountry', 'dst_country' => 'DstCountry'] as $key => $column) {
             if (isset($safe[$key])) { $parts[] = $column.' = "'.$safe[$key].'"'; }
         }
         if (isset($safe['exclude_host'])) {
-            $parts[] = '(SrcAddr != '.$safe['exclude_host'].' AND DstAddr != '.$safe['exclude_host'].')';
+            $exOp = str_contains((string) $safe['exclude_host'], '/') ? '!<<' : '!=';
+            $parts[] = '(SrcAddr '.$exOp.' '.$safe['exclude_host'].' AND DstAddr '.$exOp.' '.$safe['exclude_host'].')';
         }
         if (isset($safe['exclude_port'])) {
             $parts[] = 'DstPort != '.$safe['exclude_port'];
