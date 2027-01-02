@@ -288,7 +288,8 @@
     .akv-ui-grid-a { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); gap: 16px; }
     .akv-ui-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
     .akv-ui-grid-b { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
-    .akv-ui-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table.akv-ui-table { width: 100%; border-collapse: collapse; font-size: 13px; background: transparent; }
+    .akv-ui-table tr, .akv-ui-table th, .akv-ui-table td { background: transparent; }
     .akv-ui-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--akv-ui-muted); padding: 8px 6px; border-bottom: 1px solid var(--akv-ui-border); }
     .akv-ui-table td { padding: 8px 6px; border-bottom: 1px solid var(--akv-ui-border); vertical-align: top; }
     .akv-ui-table tr:last-child td { border-bottom: 0; }

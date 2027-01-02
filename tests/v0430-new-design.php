@@ -326,12 +326,26 @@ namespace {
     $crossRename = \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMapController::checkOverwriteCollision(
         $existingMap, '2', 'sw2', 'c6336499', '1'
     );
+    $crossRenameSameIp = \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMapController::checkOverwriteCollision(
+        $existingMap, '2', 'sw2', (string) \LibreNMS\Plugins\AkvoradoFlow\Services\ExporterResolver::canonicalIp('198.51.100.20'), '1'
+    );
+    $crossRenameHostSameIp = \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMapController::checkOverwriteCollision(
+        ['1' => '198.51.100.1', 'sw2' => '198.51.100.2'], '2', 'sw2', (string) \LibreNMS\Plugins\AkvoradoFlow\Services\ExporterResolver::canonicalIp('198.51.100.2'), '1'
+    );
     $renameHostToId = \LibreNMS\Plugins\AkvoradoFlow\Http\Controllers\ExporterMapController::checkOverwriteCollision(
         ['sw3' => '198.51.100.3'], '3', 'sw3', 'c6336499', 'sw3'
     );
-    $check('checkOverwriteCollision blocks ID, hostname, and cross-key overwrites while allowing self-edits',
-        $idHit !== null && $hostHit !== null && $selfEdit === null && $crossRename !== null && $renameHostToId === null,
-        json_encode([$idHit, $hostHit, $selfEdit, $crossRename, $renameHostToId])
+    $check('checkOverwriteCollision blocks ID, hostname, and cross-key overwrites (including same IP) while allowing self-edits',
+        $idHit !== null && $hostHit !== null && $selfEdit === null && $crossRename !== null
+        && $crossRenameSameIp !== null && $crossRenameHostSameIp !== null && $renameHostToId === null,
+        json_encode([$idHit, $hostHit, $selfEdit, $crossRename, $crossRenameSameIp, $crossRenameHostSameIp, $renameHostToId])
+    );
+
+    $expCtrlSrc = (string) file_get_contents($repo.'/src/Http/Controllers/ExporterMapController.php');
+    $check('ExporterMapController wires decodeObservedKey() in unmapped() and checkOverwriteCollision() in save()',
+        str_contains($expCtrlSrc, 'self::decodeObservedKey((string) $rawKey)')
+        && str_contains($expCtrlSrc, 'self::checkOverwriteCollision($map, $targetKey, $targetHostname, (string) $canonNewIp, $oldKey)')
+        && str_contains($expCtrlSrc, 'throw new RuntimeException($collision, 409);')
     );
 
     // 11. Real PortPageSummary::alignSnmpSeries() RRD interval-end alignment
@@ -366,8 +380,11 @@ namespace {
         str_contains($darkBlock, '--akv-card-bg: #1c2128')
         && str_contains($darkBlock, '--akv-rule: #3e444c')
         && str_contains($darkBlock, '--akv-snmp-line: #cbd5e1')
+        && str_contains($sharedStyle, 'table.akv-ui-table { width: 100%; border-collapse: collapse; font-size: 13px; background: transparent; }')
         && str_contains($sharedStyle, '.akv-ui-table th.akv-ui-num { text-align: right; }')
         && str_contains($chartScript, 'const th=theme(container);')
+        && str_contains($chartScript, 'const th=theme(canvas);')
+        && ! str_contains($chartScript, 'const th=theme(root);')
         && str_contains($optABlade, "'colorVar' => '--akv-snmp-line'")
     );
     $check('option-a uses PortHealth::operStatus, alignSnmpSeries, and no raw ifOperStatus string cast',

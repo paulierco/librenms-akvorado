@@ -259,8 +259,9 @@ final class ExporterMapController
         string $canonNewIp,
         string $oldKey = ''
     ): ?string {
-        if ($oldKey === '' || $oldKey !== $targetKey) {
-            if (array_key_exists($targetKey, $map) && ExporterResolver::canonicalIp((string) $map[$targetKey]) !== $canonNewIp) {
+        $movingKey = $oldKey !== '' && $oldKey !== $targetKey;
+        if ($oldKey === '' || $movingKey) {
+            if (array_key_exists($targetKey, $map) && ($movingKey || ExporterResolver::canonicalIp((string) $map[$targetKey]) !== $canonNewIp)) {
                 return 'Device #'.$targetKey.' is already mapped to "'.$map[$targetKey].'". Edit or remove it first.';
             }
             $normHost = strtolower(trim($targetHostname));
@@ -270,7 +271,7 @@ final class ExporterMapController
                     if ($oldKey !== '' && $hkStr === $oldKey) {
                         continue;
                     }
-                    if (strtolower(trim($hkStr)) === $normHost && ExporterResolver::canonicalIp((string) $hv) !== $canonNewIp) {
+                    if (strtolower(trim($hkStr)) === $normHost && ($movingKey || ExporterResolver::canonicalIp((string) $hv) !== $canonNewIp)) {
                         return 'Device "'.$hkStr.'" is already mapped to "'.$hv.'". Edit or remove it first.';
                     }
                 }
