@@ -33,10 +33,10 @@ $cur = [
 ];
 // Total previous = 750M (so Other prev = 200M); Total current = 1650M (so Other cur = 250M, Other delta = +50M)
 $attr = SpikeInvestigationService::attributeTrafficChange($cur, $prev, 1_650_000_000.0, 750_000_000.0);
-must(count($attr['increases']) === 3, '3 positive increase contributors (Backup, VMware, Other)');
+must(count($attr['increases']) === 2, '2 named positive increase contributors (Backup, VMware); Other separated (A3)');
 must($attr['increases'][0]['contribution_pct'] === 80.0, 'Backup (+800M) contributes 80.0% of total increase');
 must($attr['increases'][1]['contribution_pct'] === 15.0, 'VMware (+150M) contributes 15.0% of total increase');
-must($attr['increases'][2]['is_other'] === true && $attr['increases'][2]['contribution_pct'] === 5.0, 'Other (+50M) contributes 5.0% of total increase');
+must(($attr['otherIncrease']['is_other'] ?? false) === true && ($attr['otherIncrease']['contribution_pct'] ?? 0.0) === 5.0, 'Other (+50M) is tracked separately as otherIncrease at 5.0% (A3)');
 must(count($attr['decreases']) === 1 && $attr['decreases'][0]['delta_bps'] === -100_000_000.0, 'Offsetting decrease (-100M) is accounted for explicitly');
 must($attr['netChangeBps'] === 900_000_000.0, 'Net change (+900M) equals +1000M increases minus 100M decrease');
 

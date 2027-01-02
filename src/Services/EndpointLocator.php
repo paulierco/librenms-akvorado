@@ -210,6 +210,16 @@ final class EndpointLocator
                 $reasonParts[] = 'tied with '.(count($tied) - 1).' other port(s)';
             }
 
+            $lagMembers = [];
+            if (is_array($t['lag_members'] ?? null)) {
+                foreach ($t['lag_members'] as $mn) {
+                    if (is_string($mn) && trim($mn) !== '') {
+                        $lagMembers[] = trim($mn);
+                    }
+                }
+                sort($lagMembers, SORT_NATURAL | SORT_FLAG_CASE);
+            }
+            $isLag = ! empty($t['is_lag']);
             $clean[] = [
                 'device_id' => (int) ($t['device_id'] ?? 0),
                 'device_name' => (string) ($t['device_name'] ?? ''),
@@ -223,14 +233,34 @@ final class EndpointLocator
                 'reason' => implode(', ', $reasonParts),
                 'source' => (string) ($t['source'] ?? 'fdb'),
                 'mac' => (string) ($t['mac'] ?? ''),
+                'is_lag' => $isLag,
+                'lag_members' => $lagMembers,
             ];
+        }
+
+        $primaryMsg = '';
+        if (! $ambiguous && isset($clean[0])) {
+            $p0 = $clean[0];
+            if (! empty($p0['is_lag'])) {
+                $mList = $p0['lag_members'];
+                if (count($mList) >= 2) {
+                    $lastM = array_pop($mList);
+                    $primaryMsg = sprintf('Connected to %s, LAG %s (ports %s and %s).', $p0['device_name'], $p0['ifName'], implode(', ', $mList), $lastM);
+                } elseif (count($mList) === 1) {
+                    $primaryMsg = sprintf('Connected to %s, LAG %s (port %s).', $p0['device_name'], $p0['ifName'], $mList[0]);
+                } else {
+                    $primaryMsg = sprintf('Connected to %s, LAG %s.', $p0['device_name'], $p0['ifName']);
+                }
+            } else {
+                $primaryMsg = sprintf('Connected to %s port %s.', $p0['device_name'], $p0['ifName']);
+            }
         }
 
         return [
             'status' => $ambiguous ? self::STATUS_AMBIGUOUS : self::STATUS_FOUND,
             'message' => $ambiguous
                 ? sprintf('%d equally likely ports found.', count($clean))
-                : sprintf('Connected to %s port %s.', $clean[0]['device_name'], $clean[0]['ifName']),
+                : $primaryMsg,
             'ambiguous' => $ambiguous,
             'primary' => $clean[0],
             'candidates' => $clean,
@@ -319,8 +349,9 @@ final class EndpointLocator
             return $this->emptyResult(self::STATUS_NOT_FOUND, 'No MAC address found for this endpoint.', [], $warnings);
         }
 
+        $macHexList = array_map('strval', array_keys($macHexes));
         $lookupValues = [];
-        foreach (array_keys($macHexes) as $hex) {
+        foreach ($macHexList as $hex) {
             $lookupValues[] = $hex;
             $lookupValues[] = self::formatMac($hex);
         }
@@ -339,18 +370,18 @@ final class EndpointLocator
         if (! $fdbRes['ok']) {
             $warnings[] = 'MAC table: '.(string) $fdbRes['error'];
 
-            return $this->emptyResult(self::STATUS_UNAVAILABLE, (string) $fdbRes['error'], array_map([self::class, 'formatMac'], array_keys($macHexes)), $warnings);
+            return $this->emptyResult(self::STATUS_UNAVAILABLE, (string) $fdbRes['error'], array_map([self::class, 'formatMac'], $macHexList), $warnings);
         }
 
         $fdbRows = $fdbRes['data'] ?? [];
         if ($fdbRows === []) {
-            return $this->emptyResult(self::STATUS_NOT_FOUND, 'No matching switch port found in the MAC table.', array_map([self::class, 'formatMac'], array_keys($macHexes)), $warnings);
+            return $this->emptyResult(self::STATUS_NOT_FOUND, 'No matching switch port found in the MAC table.', array_map([self::class, 'formatMac'], $macHexList), $warnings);
         }
 
         $owners = $this->endpointDeviceIds($directMac === null ? $target : null, $lookupValues, $warnings);
         $candidates = $this->buildCandidates($fdbRows, $viewer, $source, $warnings, $owners);
         $ranked = self::rankCandidates($candidates);
-        $ranked['macs'] = array_map([self::class, 'formatMac'], array_keys($macHexes));
+        $ranked['macs'] = array_map([self::class, 'formatMac'], $macHexList);
         $ranked['warnings'] = $warnings;
 
         return $ranked;
@@ -378,7 +409,7 @@ final class EndpointLocator
         }
 
         $lookupValues = [];
-        foreach (array_keys($allHexes) as $hex) {
+        foreach (array_map('strval', array_keys($allHexes)) as $hex) {
             $lookupValues[] = $hex;
             $lookupValues[] = self::formatMac($hex);
         }
@@ -505,6 +536,7 @@ final class EndpointLocator
         // LAG members via `ports_stack` (high_port_id = member, low_port_id = LAG). `ports_stack` also
         // lists VLAN interfaces and logical units, so only ports of type ieee8023adLag count as LAGs.
         $lagOfPort = [];
+        $lagMembersByLagId = [];
         $lagMemberPortIds = [];
         $stackRes = OptionalDbLookup::run('endpoint_locator.ports_stack', static function () use ($portIdList): array {
             return DB::table('ports_stack')
@@ -518,13 +550,32 @@ final class EndpointLocator
                 ->all();
         });
         if ($stackRes['ok']) {
+            $memberPortIdsToLoad = [];
             foreach (($stackRes['data'] ?? []) as $st) {
                 $low = (int) ($st->low_port_id ?? 0);
                 $high = (int) ($st->high_port_id ?? 0);
                 if ($low > 0 && $high > 0 && $low !== $high) {
                     $lagOfPort[$high] = $low;
+                    $lagMembersByLagId[$low][] = $high;
+                    if (! isset($portsById[$high])) {
+                        $memberPortIdsToLoad[$high] = $high;
+                    }
                     if (isset($portIds[$low], $portIds[$high])) {
                         $lagMemberPortIds[$high] = true;
+                    }
+                }
+            }
+            if ($memberPortIdsToLoad !== []) {
+                $extraRes = OptionalDbLookup::run('endpoint_locator.lag_member_ports', static function () use ($memberPortIdsToLoad): array {
+                    return DB::table('ports')
+                        ->whereIn('port_id', array_values($memberPortIdsToLoad))
+                        ->where('deleted', 0)
+                        ->get(['port_id', 'ifName', 'ifDescr'])
+                        ->all();
+                });
+                if ($extraRes['ok']) {
+                    foreach (($extraRes['data'] ?? []) as $mp) {
+                        $portsById[(int) $mp->port_id] = $mp;
                     }
                 }
             }
@@ -618,6 +669,22 @@ final class EndpointLocator
 
             $updatedAt = isset($r->updated_at) && $r->updated_at !== null && $r->updated_at !== '' ? (string) $r->updated_at : null;
             $updatedTs = $updatedAt !== null ? (strtotime($updatedAt) ?: 0) : 0;
+            $updatedLabel = $updatedAt !== null && class_exists(FlowFormatter::class)
+                ? (FlowFormatter::formatUtcTimestamp($updatedAt) ?? $updatedAt)
+                : $updatedAt;
+            $memberNames = [];
+            if ($isLag && ! empty($lagMembersByLagId[$pid])) {
+                foreach (array_unique($lagMembersByLagId[$pid]) as $mPid) {
+                    $mp = $portsById[$mPid] ?? null;
+                    if ($mp !== null) {
+                        $mn = trim((string) ($mp->ifName ?: ($mp->ifDescr ?? '')));
+                        if ($mn !== '') {
+                            $memberNames[] = $mn;
+                        }
+                    }
+                }
+                sort($memberNames, SORT_NATURAL | SORT_FLAG_CASE);
+            }
 
             $vlanVal = $r->vlan ?? null;
             $candidates[] = [
@@ -629,9 +696,10 @@ final class EndpointLocator
                 'ifAlias' => trim((string) ($port->ifAlias ?? '')),
                 'vlan' => is_numeric($vlanVal) && (int) $vlanVal > 0 ? (int) $vlanVal : null,
                 'mac_count' => $macCounts[$pid] ?? null,
-                'last_seen' => $updatedAt,
+                'last_seen' => $updatedLabel,
                 'last_seen_ts' => $updatedTs,
                 'is_lag' => $isLag,
+                'lag_members' => $memberNames,
                 'is_lag_member' => $isLagMember,
                 'is_infra_neighbor' => $isInfra,
                 'is_direct_neighbor' => isset($directNeighborPortIds[$pid]),

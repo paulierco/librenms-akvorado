@@ -192,6 +192,28 @@ final class DetectDoubleCountingCommand extends Command
                     (string) $f['reason']
                 ));
             }
+            $details = is_array($result['dryRunDetails'] ?? null) ? $result['dryRunDetails'] : [];
+            foreach ($details as $d) {
+                if (! is_array($d)) {
+                    continue;
+                }
+                $outcome = (string) ($d['outcome'] ?? '');
+                if ($outcome === 'no_change') {
+                    $this->line(sprintf(
+                        '  [NO CHANGE] #%d %s: %s',
+                        (int) ($d['device_id'] ?? 0),
+                        (string) ($d['hostname'] ?? ''),
+                        (string) ($d['reason'] ?? 'No clear recommendation.')
+                    ));
+                } elseif ($outcome === 'check_failed') {
+                    $this->line(sprintf(
+                        '  [CHECK FAILED] #%d %s: %s',
+                        (int) ($d['device_id'] ?? 0),
+                        (string) ($d['hostname'] ?? ''),
+                        (string) ($d['reason'] ?? 'Akvorado query failed.')
+                    ));
+                }
+            }
             if ($findings === [] && $reverts === []) {
                 $this->line('  No automatic mode changes would be proposed.');
             }

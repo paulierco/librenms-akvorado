@@ -229,7 +229,11 @@ final class LanPortInvestigationService
             }
         }
 
-        // 3. MAC address table (FDB) learned on this port (`ports_fdb.vlan` directly; no removed relation)
+        // 3. MAC address table (FDB) learned on this port (`ports_fdb.vlan` directly; no removed relation).
+        // B1: If this port is a LAG member with no local FDB rows, read the parent LAG's FDB entries
+        // (respecting viewer permissions via LagMembers::parentLagForPort()).
+        $parentLag = class_exists(LagMembers::class) ? LagMembers::parentLagForPort($port) : null;
+        $macsLearnedOnLag = false;
         $macTable = [];
         $fdbRes = OptionalDbLookup::run('lan_port.ports_fdb', static function () use ($port): array {
             if (! class_exists(PortsFdb::class)) {
@@ -242,18 +246,35 @@ final class LanPortInvestigationService
                 ->get(['mac_address', 'vlan', 'updated_at'])
                 ->all();
         });
-        if ($fdbRes['ok']) {
-            foreach (($fdbRes['data'] ?? []) as $r) {
-                $rawMac = strtolower(preg_replace('/[:.\-]/', '', (string) ($r->mac_address ?? '')) ?? '');
-                $fmtMac = (strlen($rawMac) === 12 && ctype_xdigit($rawMac)) ? implode(':', str_split($rawMac, 2)) : (string) ($r->mac_address ?? '');
-                $vlanVal = $r->vlan ?? null;
-                $macTable[] = [
-                    'mac' => $fmtMac,
-                    'vlan' => is_numeric($vlanVal) && (int) $vlanVal > 0 ? (int) $vlanVal : null,
-                    'vendor' => IpInvestigatorService::lookupOuiVendor($fmtMac),
-                    'updated_at' => isset($r->updated_at) ? (string) $r->updated_at : null,
-                ];
+        $fdbRows = $fdbRes['ok'] ? ($fdbRes['data'] ?? []) : [];
+        if ($fdbRows === [] && $parentLag !== null && $parentLag['port_id'] > 0) {
+            $lagPortId = (int) $parentLag['port_id'];
+            $lagFdbRes = OptionalDbLookup::run('lan_port.ports_fdb_lag', static function () use ($lagPortId): array {
+                if (! class_exists(PortsFdb::class)) {
+                    return [];
+                }
+
+                return PortsFdb::query()
+                    ->where('port_id', $lagPortId)
+                    ->limit(25)
+                    ->get(['mac_address', 'vlan', 'updated_at'])
+                    ->all();
+            });
+            if ($lagFdbRes['ok'] && ! empty($lagFdbRes['data'])) {
+                $fdbRows = $lagFdbRes['data'];
+                $macsLearnedOnLag = true;
             }
+        }
+        foreach ($fdbRows as $r) {
+            $rawMac = strtolower(preg_replace('/[:.\-]/', '', (string) ($r->mac_address ?? '')) ?? '');
+            $fmtMac = (strlen($rawMac) === 12 && ctype_xdigit($rawMac)) ? implode(':', str_split($rawMac, 2)) : (string) ($r->mac_address ?? '');
+            $vlanVal = $r->vlan ?? null;
+            $macTable[] = [
+                'mac' => $fmtMac,
+                'vlan' => is_numeric($vlanVal) && (int) $vlanVal > 0 ? (int) $vlanVal : null,
+                'vendor' => IpInvestigatorService::lookupOuiVendor($fmtMac),
+                'updated_at' => isset($r->updated_at) ? (FlowFormatter::formatUtcTimestamp((string) $r->updated_at) ?? (string) $r->updated_at) : null,
+            ];
         }
 
         // 4. NAC authentication info on this port
@@ -457,6 +478,8 @@ final class LanPortInvestigationService
             'opticalSensors' => $opticalSensors,
             'neighbors' => $neighbors,
             'macTable' => $macTable,
+            'parentLag' => $parentLag,
+            'macsLearnedOnLag' => $macsLearnedOnLag,
             'nacEntries' => $nacEntries,
             'conversations' => $conversations,
             'ipDevices' => $ipDevices,

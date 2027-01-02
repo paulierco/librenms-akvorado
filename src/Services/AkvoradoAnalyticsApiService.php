@@ -668,7 +668,8 @@ final class AkvoradoAnalyticsApiService
         ?int $locationId = null,
         ?int $groupId = null,
         ?string $os = null,
-        ?string $role = null
+        ?string $role = null,
+        string|int|null $switch = null
     ): array {
         $target = IpInvestigatorService::parseTarget($rawTarget);
 
@@ -680,7 +681,8 @@ final class AkvoradoAnalyticsApiService
             $locationId,
             $groupId,
             $os,
-            $role
+            $role,
+            $switch
         );
     }
 

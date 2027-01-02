@@ -718,6 +718,44 @@ final class FlowFormatter
         return ['mean' => $total / ($end - $from), 'peak' => $peak];
     }
 
+    /**
+     * Format a timestamp (unix epoch or DB datetime string) consistently in UTC with the
+     * explicit `UTC` timezone label, avoiding mixed local/UTC displays.
+     */
+    public static function formatUtcTimestamp(mixed $value, string $format = 'Y-m-d H:i'): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        if (is_numeric($value)) {
+            $n = (int) $value;
+            if ($n > 100000000000) {
+                $n = (int) floor($n / 1000);
+            }
+            if ($n < 946684800 || $n > 4102444800) {
+                return null;
+            }
+
+            return gmdate($format, $n).' UTC';
+        }
+        if (! is_string($value)) {
+            return null;
+        }
+        $trimmed = trim($value);
+        if ($trimmed === '') {
+            return null;
+        }
+        try {
+            $hasTz = preg_match('/(?:Z|[+-]\d{2}:?\d{2}|\bUTC\b|\bGMT\b)\s*$/i', $trimmed) === 1;
+            $tz = $hasTz ? null : new \DateTimeZone(date_default_timezone_get() ?: 'UTC');
+            $dt = new \DateTimeImmutable($trimmed, $tz);
+
+            return $dt->setTimezone(new \DateTimeZone('UTC'))->format($format).' UTC';
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     private static function timeLabel(mixed $value): string
     {
         if (is_numeric($value)) {
@@ -827,7 +865,33 @@ final class FlowFormatter
     {
         if ($value >= 1e6) { return number_format($value / 1e6, 2).' Mfps'; }
         if ($value >= 1e3) { return number_format($value / 1e3, 2).' kfps'; }
+        if ($value > 0.0 && $value < 0.1) { return 'less than 0.1 fps'; }
         return number_format($value, 1).' fps';
+    }
+
+    /**
+     * Map display label "0" (or "0/...") to "No port" on DstPort grouped time-series legends
+     * without changing any filter, cache key, or Akvorado query.
+     *
+     * @param array<string,mixed> $grouped
+     * @return array<string,mixed>
+     */
+    public static function labelDestinationPortSeries(array $grouped): array
+    {
+        if (! isset($grouped['series']) || ! is_array($grouped['series'])) {
+            return $grouped;
+        }
+        foreach ($grouped['series'] as $i => $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+            $lbl = trim((string) ($entry['label'] ?? ''));
+            if ($lbl === '0' || str_starts_with($lbl, '0/')) {
+                $grouped['series'][$i]['label'] = 'No port';
+            }
+        }
+
+        return $grouped;
     }
 
     public static function bytes(float $value): string

@@ -7,7 +7,7 @@
     $hiddenUncfg = (int) ($hiddenUnconfiguredCount ?? 0);
     $totalUncfg = (int) ($unconfiguredCount ?? $hiddenUncfg);
     $showingUncfg = !empty($showingUnconfigured);
-    $invCounts = is_array($summaryCounts ?? null) ? $summaryCounts : ['total' => 0, 'sending' => 0, 'no_flows' => 0, 'not_checked' => 0, 'maintenance' => 0, 'not_configured' => 0];
+    $invCounts = is_array($summaryCounts ?? null) ? $summaryCounts : ['total' => 0, 'sending' => 0, 'no_flows' => 0, 'not_checked' => 0, 'maintenance' => 0, 'alerts_off' => 0, 'not_configured' => 0];
     $stateVal = isset($stateFilter) ? (string) $stateFilter : 'all';
     $curPage = isset($page) ? (int) $page : 1;
     $numPages = isset($totalPages) ? (int) $totalPages : 1;
@@ -53,6 +53,7 @@
                 <strong>{{ (int) $invCounts['no_flows'] }}</strong> no flows ·
                 <strong>{{ (int) $invCounts['not_checked'] }}</strong> not checked ·
                 <strong>{{ (int) $invCounts['maintenance'] }}</strong> in maintenance ·
+                <strong>{{ (int) ($invCounts['alerts_off'] ?? 0) }}</strong> alerts off ·
                 <strong>{{ (int) $invCounts['not_configured'] }}</strong> not configured
             </div>
             <p class="text-muted">Showing authorized LibreNMS devices only (50 per page). Two independent facts are reported per device: <strong>known to Akvorado</strong> (its exporter widget lists identities, including historical names and addresses) and <strong>Sending flows now</strong> (the exporter address observed in the last {{ $observedMinutes }} minutes of flow data). Neither fact alone proves the other; absence from both does not prove export is disabled.</p>
@@ -74,6 +75,7 @@
                     <option value="no_flows" @selected($stateVal === 'no_flows')>No flows ({{ (int) $invCounts['no_flows'] }})</option>
                     <option value="not_checked" @selected($stateVal === 'not_checked')>Not checked ({{ (int) $invCounts['not_checked'] }})</option>
                     <option value="maintenance" @selected($stateVal === 'maintenance')>In maintenance ({{ (int) $invCounts['maintenance'] }})</option>
+                    <option value="alerts_off" @selected($stateVal === 'alerts_off')>Alerts off ({{ (int) ($invCounts['alerts_off'] ?? 0) }})</option>
                     <option value="sending" @selected($stateVal === 'sending')>Sending ({{ (int) $invCounts['sending'] }})</option>
                     <option value="not_configured" @selected($stateVal === 'not_configured')>Not configured ({{ (int) $invCounts['not_configured'] }})</option>
                 </select>
@@ -163,12 +165,18 @@
                             @if(!empty($entry['confirmed']))
                                 <small class="text-muted"> operator mapping</small>
                             @elseif(($entry['mapping'] ?? '') === 'assumed management IP')
-                                <small class="text-muted"> unverified guess</small>
+                                @if(($entry['activity'] ?? '') === 'observed')
+                                    <small class="text-muted"> Matched by management address</small>
+                                @else
+                                    <small class="text-muted"> unverified guess</small>
+                                @endif
                             @endif
                         </td>
                         <td>
                             @if(($entry['state'] ?? '') === 'maintenance')
                                 <span class="label label-info">In maintenance</span>
+                            @elseif(($entry['state'] ?? '') === 'alerts_off')
+                                <span class="label label-default">Alerts off</span>
                             @else
                                 @switch($entry['activity'] ?? 'unknown')
                                     @case('observed') <span class="label label-success">Observed sending</span> @break
@@ -215,7 +223,7 @@
             @endif
             <div>{{ $devices->appends($invParams)->links() }}</div>
             <div class="alert alert-info" style="margin-top:14px">
-                "Sending flows now" comes from a single cached address probe over the last {{ $observedMinutes }} minutes, not from per-device traffic queries, so it answers <em>is this exporter address being received</em> rather than <em>how much traffic it sent</em>. For volumes, filters and conversations, open a device's Akvorado tab.
+                "Sending flows now" comes from the shared fleet snapshot (updated every 5 minutes) covering all mapped switches over the last {{ $observedMinutes }} minutes. For per-port breakdowns, filters and conversations, open a device's Akvorado tab.
                 For setup guidance, see <a target="_blank" rel="noopener noreferrer" href="https://demo.akvorado.net/docs/exporters">Akvorado exporter documentation</a>
                 and <a target="_blank" rel="noopener noreferrer" href="https://demo.akvorado.net/docs/troubleshooting">troubleshooting</a>.
             </div>

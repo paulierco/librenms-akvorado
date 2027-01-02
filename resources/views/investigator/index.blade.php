@@ -8,6 +8,7 @@
         'target' => $rawTarget !== '' ? $rawTarget : null,
         'period' => $period,
         'metric' => $metric,
+        'switch' => ($switchChoice ?? 'auto') !== 'auto' ? $switchChoice : null,
         'location_id' => $locationId,
         'group_id' => $groupId,
         'os' => $os ?? null,
@@ -74,13 +75,16 @@
         .akv-inv-svg-wrap { width:100%; overflow-x:auto; margin:8px 0 12px; }
         @media (max-width:1100px) { .akv-inv-kpis { grid-template-columns:repeat(3,1fr); } }
         @media (max-width:990px) { .akv-inv-kpis { grid-template-columns:repeat(2,1fr); } .akv-inv-card { grid-column:span 12; } }
+        @media (max-width:480px) { .akv-inv-row { grid-template-columns:minmax(0,1fr) auto; } .akv-inv-row > .akv-inv-bar { grid-column:1 / -1; grid-row:2; } }
     </style>
 
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
                 <strong>Akvorado — Global IP Investigator</strong>
-                @if($result && ($result['includedCount'] ?? 0) > 0)
+                @if($result && !empty($result['measuredAtLabel']))
+                    <small class="text-muted" style="margin-left:8px">{{ $result['measuredAtLabel'] }}</small>
+                @elseif($result && ($result['includedCount'] ?? 0) > 0)
                     <small class="text-muted" style="margin-left:8px">
                         Scoped to {{ $result['includedCount'] }}@if(($result['totalMapped'] ?? 0) > $result['includedCount']) of {{ $result['totalMapped'] }}@endif authorized exporter{{ $result['includedCount'] === 1 ? '' : 's' }}
                     </small>
@@ -113,6 +117,13 @@
                         @foreach(['l3bps' => 'L3 bits/s', 'l2bps' => 'L2 bits/s', 'pps' => 'Packets/s', 'fps' => 'Flows/s'] as $val => $label)
                             <option value="{{ $val }}" @selected($metric === $val)>{{ $label }}</option>
                         @endforeach
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="akv-inv-switch" style="display:block;font-size:11px">Measure at</label>
+                    <select id="akv-inv-switch" name="switch" class="form-control input-sm">
+                        <option value="auto" @selected(($switchChoice ?? 'auto') === 'auto')>Main switch (recommended)</option>
+                        <option value="all" @selected(($switchChoice ?? 'auto') === 'all')>All switches together (may count twice)</option>
                     </select>
                 </div>
                 @if(!empty($locations))
@@ -194,7 +205,9 @@
                     if (!empty($ep['ifName'])) { $metaParts[] = $ep['ifName']; }
                     if (!empty($ctx['vlans'])) { $metaParts[] = implode(', ', array_slice($ctx['vlans'], 0, 4)); }
                     if (!empty($ctx['vendor'])) { $metaParts[] = 'Vendor: '.$ctx['vendor']; }
-                    if (($conf['portRole'] ?? 'unknown') !== 'unknown') {
+                    if (!empty($conf['portRoleLabel'])) {
+                        $metaParts[] = (string) $conf['portRoleLabel'];
+                    } elseif (($conf['portRole'] ?? 'unknown') !== 'unknown') {
                         $macTxt = is_int($conf['macCountOnPort'] ?? null) ? ' ('.$conf['macCountOnPort'].' MAC'.($conf['macCountOnPort'] === 1 ? '' : 's').')' : '';
                         $metaParts[] = 'Port role: '.ucfirst((string) $conf['portRole']).$macTxt;
                     }
@@ -203,7 +216,10 @@
                         if (!empty($ctx['nac']['username'])) { $nacStr .= ' ('.$ctx['nac']['username'].')'; }
                         $metaParts[] = 'NAC: '.$nacStr;
                     }
-                    if (!empty($ctx['lastFdbSeen'])) { $metaParts[] = 'Last FDB: '.$ctx['lastFdbSeen']; }
+                    if (!empty($ctx['lastFdbSeen'])) {
+                        $lastFdbFmt = $fmt::formatUtcTimestamp($ctx['lastFdbSeen']) ?? $ctx['lastFdbSeen'];
+                        $metaParts[] = 'Last FDB: '.$lastFdbFmt;
+                    }
                     if ($ep && ($ep['type'] ?? '') === 'ptr') { $metaParts[] = 'Reverse DNS (PTR)'; }
                 @endphp
 
@@ -302,6 +318,22 @@
                     <div class="alert alert-warning" style="margin-top:14px">{{ $result['message'] }}</div>
                 @else
                     @include('akvorado-flow::partials.record-mode-badge', ['summary' => $result['recordModesSummary'] ?? null])
+                    @if(!empty($result['measuredAtLabel']))
+                        <div class="alert alert-info" role="status" data-akv-measured-at style="margin-top:12px;margin-bottom:0;padding:8px 12px;font-size:12px">
+                            <strong>{{ $result['measuredAtLabel'] }}</strong>
+                            @if(!empty($result['multiSwitchNote'])) · {{ $result['multiSwitchNote'] }} @endif
+                            <a href="{{ $invUrl(['switch' => 'all']) }}" style="margin-left:8px">Show all switches together</a>
+                        </div>
+                    @elseif(($result['measurementMode'] ?? '') === 'all_switches' && !empty($result['multiSwitchNote']))
+                        <div class="alert alert-warning" role="status" data-akv-multi-switch-warning style="margin-top:12px;margin-bottom:0;padding:8px 12px;font-size:12px">
+                            <strong>All switches together:</strong> {{ $result['multiSwitchNote'] }}
+                            <a href="{{ $invUrl(['switch' => null]) }}" style="margin-left:8px">Measure at main switch</a>
+                        </div>
+                    @elseif(($result['measurementMode'] ?? '') === 'cidr_sum' && !empty($result['multiSwitchNote']))
+                        <div class="alert alert-warning" role="status" data-akv-multi-switch-warning style="margin-top:12px;margin-bottom:0;padding:8px 12px;font-size:12px">
+                            {{ $result['multiSwitchNote'] }}
+                        </div>
+                    @endif
                     @if(($result['totalMapped'] ?? 0) > ($result['includedCount'] ?? 0))
                         <div class="alert alert-info" style="margin-top:12px;margin-bottom:0;padding:8px 12px;font-size:12px">
                             Showing the top {{ $result['includedCount'] }} observed exporters out of {{ $result['totalMapped'] }} mapped authorized devices (Akvorado per-query limit). Use the <strong>Location</strong> or <strong>Device group</strong> filter above to narrow scope.
@@ -348,8 +380,14 @@
                         </div>
                         <div class="akv-inv-kpi">
                             <div class="akv-inv-kpi-label">Observing exporters</div>
-                            <div class="akv-inv-kpi-val">{{ count($result['observingExporters']) }}</div>
-                            <div class="akv-inv-kpi-sub">of {{ $result['includedCount'] }} scoped exporters</div>
+                            <div class="akv-inv-kpi-val">@if(!empty($result['exporterProbeFailed']))&mdash;@else{{ count($result['observingExporters']) }}@endif</div>
+                            <div class="akv-inv-kpi-sub">
+                                @if(($result['measurementMode'] ?? '') === 'single_switch')
+                                    traffic measured at 1 switch
+                                @else
+                                    of {{ $result['includedCount'] }} scoped exporters
+                                @endif
+                            </div>
                         </div>
                         <div class="akv-inv-kpi">
                             <div class="akv-inv-kpi-label">First &amp; latest seen</div>
@@ -513,25 +551,39 @@
 
                         <div class="akv-inv-card">
                             <h4>Observing Exporters</h4>
-                            <div class="akv-inv-sub">Authorized switches reporting flows for <code>{{ $result['queryTarget']['display'] }}</code></div>
-                            @php $maxExp = max(1.0, (float) ($result['observingExporters'][0]['value'] ?? 1)); @endphp
+                            <div class="akv-inv-sub">Authorized switches reporting flows for <code>{{ $result['queryTarget']['display'] }}</code>. The same traffic can appear on several switches.</div>
+                            @php
+                                $maxExp = max(1.0, (float) ($result['observingExporters'][0]['value'] ?? 1));
+                                $measuredDevId = isset($result['measuredAt']['device_id']) && is_numeric($result['measuredAt']['device_id'])
+                                    ? (int) $result['measuredAt']['device_id']
+                                    : null;
+                            @endphp
                             @forelse($result['observingExporters'] as $exp)
                                 <div class="akv-inv-row">
-                                    <span class="akv-inv-label">
-                                        @if($exp['device_id'] !== null)
-                                            <a href="{{ route('device.akvorado', ['device' => $exp['device_id'], 'period' => $period] + ($result['queryTarget']['type'] !== 'mac' ? ['host' => $result['queryTarget']['value']] : [])) }}" title="Inspect this target on {{ $exp['hostname'] }}">
-                                                <strong>{{ $exp['hostname'] }}</strong>
-                                            </a>
-                                            <small class="text-muted"><code>{{ $exp['ip'] }}</code></small>
-                                        @else
-                                            <code>{{ $exp['ip'] }}</code>
+                                    <span class="akv-inv-label" style="display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px">
+                                        <span style="min-width:0;flex:1 1 120px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                            @if($exp['device_id'] !== null)
+                                                <a href="{{ route('device.akvorado', ['device' => $exp['device_id'], 'period' => $period] + ($result['queryTarget']['type'] !== 'mac' ? ['host' => $result['queryTarget']['value']] : [])) }}" title="Inspect this target on {{ $exp['hostname'] }}">
+                                                    <strong>{{ $exp['hostname'] }}</strong>
+                                                </a>
+                                                <small class="text-muted"><code>{{ $exp['ip'] }}</code></small>
+                                            @else
+                                                <code>{{ $exp['ip'] }}</code>
+                                            @endif
+                                        </span>
+                                        @if($exp['device_id'] !== null && ($result['measurementMode'] ?? '') !== 'cidr_sum')
+                                            @if($measuredDevId !== null && (int) $exp['device_id'] === $measuredDevId)
+                                                <span class="akv-inv-badge" style="flex:0 0 auto;margin-left:0">Measured here</span>
+                                            @else
+                                                <a href="{{ $invUrl(['switch' => $exp['device_id']]) }}" data-akv-measure-here aria-label="Measure at {{ $exp['hostname'] }}" style="flex:0 0 auto;font-size:11px;white-space:nowrap">Measure here</a>
+                                            @endif
                                         @endif
                                     </span>
                                     <div class="akv-inv-bar"><span style="width:{{ min(100, 100 * ((float) $exp['value']) / $maxExp) }}%"></span></div>
                                     <span class="akv-inv-val">{{ $fmt::readable((float) $exp['value'], $metric) }}</span>
                                 </div>
                             @empty
-                                <p class="text-muted" style="font-size:12px">No flows observed for this target in the selected window.</p>
+                                <p class="text-muted" style="font-size:12px">@if(!empty($result['exporterProbeFailed'])) Could not load the switch list. @else No flows observed for this target in the selected window. @endif</p>
                             @endforelse
                         </div>
 

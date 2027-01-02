@@ -1076,7 +1076,8 @@ namespace {
         abs((float) ($hRowsById[20]['bitrate_bps'] ?? 0.0) - 180e6) < 1.0 && empty($hRowsById[20]['bitrate_unavailable']),
         'Item 2A/B: All-records exporter still has valid 180 Mbps bitrate'
     );
-    $check(($hFail['coverage']['disagreementCount'] ?? -1) === 0, 'Item 2A/B: unavailable bitrates never trigger flow/SNMP disagreementCount');
+    // A2: Device 20 ("all" records) has 180 Mbps flow vs 200 Mbps SNMP (in+out) -> 1.80x (>1.75) flags disagreement!
+    $check(($hFail['coverage']['disagreementCount'] ?? -1) === 1 && ! empty($hRowsById[20]['flow_snmp_disagreement']) && empty($hRowsById[10]['flow_snmp_disagreement']) && empty($hRowsById[30]['flow_snmp_disagreement']), 'Item 2A/B: unavailable bitrates never trigger flow/SNMP disagreementCount (only device 20 at 1.80x vs SNMP/2 does)');
 
     // REST API /api/v1/akvorado/exporters returns null bitrate_bps
     $apiCtrl = new AkvoradoApiV1Controller();

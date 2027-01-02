@@ -213,6 +213,9 @@ final class AkvoradoApiV1Controller
         $rawMetric = is_string($request->query('metric')) ? $request->query('metric') : 'l3bps';
         $metric = in_array($rawMetric, ['l3bps', 'l2bps', 'pps', 'fps'], true) ? $rawMetric : 'l3bps';
 
+        $rawSwitch = is_string($request->query('switch')) ? trim($request->query('switch')) : '';
+        $switchChoice = ($rawSwitch === 'all' || ctype_digit($rawSwitch)) ? $rawSwitch : null;
+
         try {
             $data = (new AkvoradoAnalyticsApiService(ipInvestigatorService: $service))->investigateIp(
                 $request->user(),
@@ -222,7 +225,8 @@ final class AkvoradoApiV1Controller
                 $scope['location_id'],
                 $scope['group_id'],
                 $scope['os'],
-                $scope['role']
+                $scope['role'],
+                $switchChoice
             );
         } catch (InvalidArgumentException $e) {
             return $this->error($e->getMessage(), 422);

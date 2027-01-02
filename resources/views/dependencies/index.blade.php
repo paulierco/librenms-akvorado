@@ -101,6 +101,11 @@
                         Recent traffic query failed; showing historical baseline dependencies only — baseline services are not marked as missing.
                     </div>
                 @endif
+                @if(!empty($result['measuredAtLabel']))
+                    <div class="alert alert-info" role="status" style="margin-top:12px;margin-bottom:0;padding:8px 12px;font-size:12px">
+                        <strong>{{ $result['measuredAtLabel'] }}</strong> · The same traffic can appear on several switches.
+                    </div>
+                @endif
                 @if(!empty($result['mayDoubleCount']))
                     <div class="akv-caveat-bar" role="status" style="margin-top:12px">
                         <strong>Traffic may be counted twice:</strong> {{ $result['doubleCountNotice'] ?? \LibreNMS\Plugins\AkvoradoFlow\Services\RecordMode::doubleCountNotice() }}

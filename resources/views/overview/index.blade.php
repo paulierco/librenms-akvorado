@@ -105,11 +105,21 @@
             @if(!empty($overview['partialNotice']))
                 <div class="alert alert-info" role="status" style="margin-top:12px">{{ $overview['partialNotice'] }}</div>
             @endif
-            @if(!empty($overview['maintenanceExporters']) || !empty($overview['notCheckedExporters']))
+            @if(!empty($overview['maintenanceExporters']) || !empty($overview['alertsOffExporters']) || !empty($overview['notCheckedExporters']))
                 <div class="akv-caveat-bar" role="status" style="margin-top:0;font-size:12px">
-                    @if(!empty($overview['notCheckedExporters']))<strong>{{ (int) $overview['notCheckedExporters'] }} not checked</strong>@endif
-                    @if(!empty($overview['notCheckedExporters']) && !empty($overview['maintenanceExporters'])) · @endif
-                    @if(!empty($overview['maintenanceExporters']))<strong>{{ (int) $overview['maintenanceExporters'] }} in maintenance</strong>@endif
+                    @php
+                        $ovStatusParts = [];
+                        if (!empty($overview['notCheckedExporters'])) {
+                            $ovStatusParts[] = ((int) $overview['notCheckedExporters']).' not checked';
+                        }
+                        if (!empty($overview['maintenanceExporters'])) {
+                            $ovStatusParts[] = ((int) $overview['maintenanceExporters']).' in maintenance';
+                        }
+                        if (!empty($overview['alertsOffExporters'])) {
+                            $ovStatusParts[] = ((int) $overview['alertsOffExporters']).' alerts off';
+                        }
+                    @endphp
+                    @foreach($ovStatusParts as $idx => $part)@if($idx > 0) · @endif<strong>{{ $part }}</strong>@endforeach
                 </div>
             @endif
             @if(isset($overview['collectorReachable']) && !$overview['collectorReachable'])

@@ -776,18 +776,26 @@ final class AnomalyDetectionService
         array $series,
         int $width = 1200,
         int $height = 240,
-        int $padL = 74,
+        ?int $padL = null,
         int $padR = 18,
         int $padT = 22,
         int $padB = 34
     ): array {
-        $plotW = $width - $padL - $padR;
-        $plotH = $height - $padT - $padB;
         $maxY = 1.0;
         foreach ($series as $pt) {
             $maxY = max($maxY, max(0.0, (float) ($pt['observed'] ?? 0.0)), max(0.0, (float) ($pt['expected'] ?? 0.0)));
         }
         $maxY *= 1.12;
+        if ($padL === null) {
+            $maxLabelLen = 0;
+            foreach ([0.0, 0.25, 0.5, 0.75, 1.0] as $frac) {
+                $lbl = FlowFormatter::bitrate($maxY * $frac);
+                $maxLabelLen = max($maxLabelLen, strlen($lbl));
+            }
+            $padL = max(92, (int) ceil($maxLabelLen * 7.2 + 20));
+        }
+        $plotW = $width - $padL - $padR;
+        $plotH = $height - $padT - $padB;
 
         $n = count($series);
         $expPts = [];

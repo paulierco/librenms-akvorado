@@ -328,7 +328,9 @@ final class TrafficService
                 $portTimeline = ['labels' => [], 'series' => [], 'unit' => 'l3bps'];
                 if ($needPortTimeline) {
                     if ($responses['portTimeline']['ok']) {
-                        $portTimeline = FlowFormatter::groupedSeries($responses['portTimeline']['data'], 7, $isHistorical, $rangeEnd, $windowStart);
+                        $portTimeline = FlowFormatter::labelDestinationPortSeries(
+                            FlowFormatter::groupedSeries($responses['portTimeline']['data'], 7, $isHistorical, $rangeEnd, $windowStart)
+                        );
                     } else {
                         $partial[] = 'Destination-port history unavailable';
                     }

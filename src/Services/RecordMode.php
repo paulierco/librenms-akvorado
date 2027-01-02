@@ -161,7 +161,7 @@ final class RecordMode
     /** Notice shown on all-records pages that display bitrates when an exporter is not on "All records". */
     public static function doubleCountNotice(): string
     {
-        return 'Traffic may be counted twice — this view uses all records so broadcast, multicast, and dropped traffic are not missed.';
+        return 'This view uses all records so broadcast, multicast, and dropped traffic are not missed.';
     }
 
     /**

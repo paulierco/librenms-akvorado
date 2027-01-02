@@ -42,27 +42,45 @@ final class SpikeInvestigationService
         private readonly IpEnricher $enricher,
     ) {}
 
+    public static function isOtherRow(string $source, string $destination): bool
+    {
+        return strcasecmp(trim($source), 'Other') === 0 || strcasecmp(trim($destination), 'Other') === 0;
+    }
+
     /**
-     * Compute largest conversation increases and new communication pairs between current & previous windows.
+     * Compute largest conversations (sorted by size, NOT increase) and candidate new pairs
+     * between current & previous windows, excluding every row with "Other" as source or destination.
      *
      * @param list<array{source:string,destination:string,bps:float}> $current
      * @param list<array{source:string,destination:string,bps:float}> $previous
      * @return array{
      *     contributors:list<array{source:string,destination:string,bps:float,prev_bps:float,delta_bps:float,share_pct:float,is_new:bool}>,
-     *     newPairs:list<array{source:string,destination:string,bps:float,share_pct:float}>
+     *     newPairs:list<array{source:string,destination:string,bps:float,share_pct:float}>,
+     *     otherBps:float,
+     *     otherSharePct:float
      * }
      */
     public static function compareConversations(array $current, array $previous): array
     {
         $prevMap = [];
         foreach ($previous as $row) {
-            $k = ($row['source'] ?? '').'->'.($row['destination'] ?? '');
+            $s = $row['source'];
+            $d = $row['destination'];
+            if ($s === '' || $d === '' || self::isOtherRow($s, $d)) {
+                continue;
+            }
+            $k = $s.'->'.$d;
             $prevMap[$k] = ($prevMap[$k] ?? 0.0) + max(0.0, (float) ($row['bps'] ?? 0.0));
         }
 
         $totalBps = 0.0;
+        $otherBps = 0.0;
         foreach ($current as $row) {
-            $totalBps += max(0.0, (float) ($row['bps'] ?? 0.0));
+            $bps = max(0.0, (float) ($row['bps'] ?? 0.0));
+            $totalBps += $bps;
+            if (self::isOtherRow((string) ($row['source'] ?? ''), (string) ($row['destination'] ?? ''))) {
+                $otherBps += $bps;
+            }
         }
 
         $contributors = [];
@@ -71,7 +89,7 @@ final class SpikeInvestigationService
             $src = (string) ($row['source'] ?? '');
             $dst = (string) ($row['destination'] ?? '');
             $bps = max(0.0, (float) ($row['bps'] ?? 0.0));
-            if ($src === '' || $dst === '' || $bps <= 0.0) {
+            if ($src === '' || $dst === '' || $bps <= 0.0 || self::isOtherRow($src, $dst)) {
                 continue;
             }
             $k = $src.'->'.$dst;
@@ -99,11 +117,15 @@ final class SpikeInvestigationService
             }
         }
 
-        usort($contributors, static fn (array $a, array $b): int => ($b['delta_bps'] <=> $a['delta_bps']) ?: ($b['bps'] <=> $a['bps']));
+        // A4: sort by size (bps descending), not increase.
+        usort($contributors, static fn (array $a, array $b): int => ($b['bps'] <=> $a['bps']) ?: ($b['delta_bps'] <=> $a['delta_bps']));
+        usort($newPairs, static fn (array $a, array $b): int => $b['bps'] <=> $a['bps']);
 
         return [
             'contributors' => array_slice($contributors, 0, 10),
             'newPairs' => array_slice($newPairs, 0, 10),
+            'otherBps' => $otherBps,
+            'otherSharePct' => $totalBps > 0.0 ? round(100.0 * $otherBps / $totalBps, 1) : 0.0,
         ];
     }
 
@@ -132,7 +154,7 @@ final class SpikeInvestigationService
         foreach ($current as $row) {
             $s = (string) ($row['source'] ?? '');
             $d = (string) ($row['destination'] ?? '');
-            if ($s === '' || $d === '') {
+            if ($s === '' || $d === '' || self::isOtherRow($s, $d)) {
                 continue;
             }
             $k = $s.'->'.$d;
@@ -140,9 +162,9 @@ final class SpikeInvestigationService
         }
         $prevMap = [];
         foreach ($previous as $row) {
-            $s = (string) ($row['source'] ?? '');
-            $d = (string) ($row['destination'] ?? '');
-            if ($s === '' || $d === '') {
+            $s = $row['source'];
+            $d = $row['destination'];
+            if ($s === '' || $d === '' || self::isOtherRow($s, $d)) {
                 continue;
             }
             $k = $s.'->'.$d;
@@ -189,13 +211,14 @@ final class SpikeInvestigationService
             }
         }
 
-        // Account for "Other" residual traffic when total interface rates are supplied.
+        // Account for "Other" residual traffic separately (never as a top increase row).
         $otherPrev = $totalPreviousBps !== null ? max(0.0, $totalPreviousBps - $sumPrevKnown) : 0.0;
         $otherCur = $totalCurrentBps !== null ? max(0.0, $totalCurrentBps - $sumCurKnown) : 0.0;
         $otherDelta = $otherCur - $otherPrev;
+        $otherIncrease = null;
         if ($otherDelta > 0.0) {
             $sumPosDelta += $otherDelta;
-            $rawIncreases[] = [
+            $otherIncrease = [
                 'label' => 'Other traffic',
                 'source' => null,
                 'destination' => null,
@@ -216,6 +239,9 @@ final class SpikeInvestigationService
             $row['contribution_pct'] = $sumPosDelta > 0.0 ? round(100.0 * $row['delta_bps'] / $sumPosDelta, 1) : 0.0;
             $increases[] = $row;
         }
+        if ($otherIncrease !== null) {
+            $otherIncrease['contribution_pct'] = $sumPosDelta > 0.0 ? round(100.0 * $otherIncrease['delta_bps'] / $sumPosDelta, 1) : 0.0;
+        }
 
         $netChange = ($totalCurrentBps !== null && $totalPreviousBps !== null)
             ? ($totalCurrentBps - $totalPreviousBps)
@@ -226,6 +252,7 @@ final class SpikeInvestigationService
             'totalIncreaseBps' => $sumPosDelta,
             'totalDecreaseBps' => $sumNegDelta,
             'increases' => $increases,
+            'otherIncrease' => $otherIncrease,
             'decreases' => array_slice($decreases, 0, 8),
         ];
     }
@@ -287,29 +314,42 @@ final class SpikeInvestigationService
                 FlowFormatter::bitrate($curAvg),
                 FlowFormatter::bitrate($prevAvg)
             );
+        } elseif ($deltaPct !== null && $deltaPct < -20.0) {
+            $parts[] = sprintf(
+                'No spike in this period: traffic decreased by %.1f%% compared to the previous period (%s vs %s).',
+                abs($deltaPct),
+                FlowFormatter::bitrate($curAvg),
+                FlowFormatter::bitrate($prevAvg)
+            );
+        } elseif ($curAvg > 0.0 && $prevAvg > 0.0) {
+            $parts[] = sprintf(
+                'No spike in this period: traffic is about the same as before (%s vs %s).',
+                FlowFormatter::bitrate($curAvg),
+                FlowFormatter::bitrate($prevAvg)
+            );
         } elseif ($curAvg > 0.0) {
             $parts[] = sprintf('Average observed L3 traffic on this interface is %s.', FlowFormatter::bitrate($curAvg));
         } else {
             $parts[] = 'No sampled flow traffic was observed for this interface in the selected window.';
         }
 
-        $topConv = $dossier['contributors'][0] ?? null;
+        $topConv = null;
+        foreach (($dossier['contributors'] ?? []) as $cand) {
+            if (is_array($cand) && ! self::isOtherRow((string) ($cand['source'] ?? ''), (string) ($cand['destination'] ?? ''))) {
+                $topConv = $cand;
+                break;
+            }
+        }
         if (is_array($topConv)) {
             $srcName = $dossier['ipDevices'][$topConv['source']]['name'] ?? $topConv['source'];
             $dstName = $dossier['ipDevices'][$topConv['destination']]['name'] ?? $topConv['destination'];
-            $topProto = $dossier['protocolChanges'][0] ?? null;
-            $svcHint = '';
-            if (is_array($topProto) && ($topProto['delta_bps'] ?? 0) > 0) {
-                $svcLabel = ! empty($topProto['service']) ? $topProto['service'].' ('.$topProto['label'].')' : $topProto['label'];
-                $svcHint = ', led by '.$svcLabel;
-            }
+            $isVerifiedNew = ! empty($topConv['is_new']) && ($topConv['verified'] ?? true) !== false;
             $parts[] = sprintf(
-                'The largest contributing conversation is %s → %s (%.1f%% of top-flow traffic%s%s).',
+                'The largest conversation is %s → %s (%.1f%% of top-flow traffic%s).',
                 $srcName,
                 $dstName,
                 (float) $topConv['share_pct'],
-                ! empty($topConv['is_new']) ? ', new vs previous period' : '',
-                $svcHint
+                $isVerifiedNew ? ', new vs previous period' : ''
             );
         }
 
@@ -508,6 +548,112 @@ final class SpikeInvestigationService
         $convComparison = self::compareConversations($curConvs, $prevConvs);
         $changeAttribution = self::attributeTrafficChange($curConvs, $prevConvs, $curAvg > 0.0 ? $curAvg : null, $prevAvg > 0.0 ? $prevAvg : null);
 
+        // A3: verify every remaining "new" conversation against the previous period via targeted graph/line.
+        $verifiedNewPairs = [];
+        $unverifiedNewPairs = [];
+        if ($raw['prev_conv'] !== null && $convComparison['newPairs'] !== []) {
+            $verifyReqs = [];
+            $toCheck = array_slice($convComparison['newPairs'], 0, 10);
+            foreach ($toCheck as $idx => $np) {
+                $ns = $np['source'];
+                $nd = $np['destination'];
+                if (filter_var($ns, FILTER_VALIDATE_IP) === false || filter_var($nd, FILTER_VALIDATE_IP) === false) {
+                    $np['verified'] = false;
+                    $np['verification_note'] = 'Not verified';
+                    $unverifiedNewPairs[] = $np;
+                    continue;
+                }
+                $verifyReqs['p'.$idx] = [
+                    'endpoint' => 'graph/line',
+                    'payload' => [
+                        'start' => $prevStartIso,
+                        'end' => $prevEndIso,
+                        'filter' => '('.$portFilter.') AND SrcAddr = '.$ns.' AND DstAddr = '.$nd,
+                        'dimensions' => [],
+                        'limit' => 1,
+                        'limitType' => 'avg',
+                        'units' => 'l3bps',
+                        'points' => 5,
+                    ],
+                ];
+            }
+            $pairResultMap = [];
+            if ($verifyReqs !== []) {
+                try {
+                    $vRes = $this->client->postPool($verifyReqs);
+                    foreach ($toCheck as $idx => $np) {
+                        $rk = 'p'.$idx;
+                        if (! isset($verifyReqs[$rk])) {
+                            continue;
+                        }
+                        $r = $vRes[$rk] ?? null;
+                        if (! is_array($r) || empty($r['ok']) || ! is_array($r['data'] ?? null)) {
+                            $np['verified'] = false;
+                            $np['verification_note'] = 'Not verified';
+                            $unverifiedNewPairs[] = $np;
+                            $pairResultMap[$np['source'].'->'.$np['destination']] = 'unverified';
+                            continue;
+                        }
+                        $seenBefore = false;
+                        foreach (AnomalyDetectionService::extractLinePoints($r['data']) as $pt) {
+                            if ($pt['value'] > 0.0) {
+                                $seenBefore = true;
+                                break;
+                            }
+                        }
+                        if (! $seenBefore) {
+                            $np['verified'] = true;
+                            $verifiedNewPairs[] = $np;
+                            $pairResultMap[$np['source'].'->'.$np['destination']] = 'new';
+                        } else {
+                            $pairResultMap[$np['source'].'->'.$np['destination']] = 'existing';
+                        }
+                    }
+                } catch (\Throwable) {
+                    foreach ($toCheck as $idx => $np) {
+                        if (isset($verifyReqs['p'.$idx])) {
+                            $np['verified'] = false;
+                            $np['verification_note'] = 'Not verified';
+                            $unverifiedNewPairs[] = $np;
+                            $pairResultMap[$np['source'].'->'.$np['destination']] = 'unverified';
+                        }
+                    }
+                }
+            }
+            foreach (array_slice($convComparison['newPairs'], 10) as $extraNp) {
+                $extraNp['verified'] = false;
+                $extraNp['verification_note'] = 'Not verified';
+                $unverifiedNewPairs[] = $extraNp;
+                $pairResultMap[$extraNp['source'].'->'.$extraNp['destination']] = 'unverified';
+            }
+            foreach ($convComparison['contributors'] as $ci => $cRow) {
+                $ck = $cRow['source'].'->'.$cRow['destination'];
+                if (isset($pairResultMap[$ck])) {
+                    if ($pairResultMap[$ck] === 'existing') {
+                        $convComparison['contributors'][$ci]['is_new'] = false;
+                        $convComparison['contributors'][$ci]['verified'] = true;
+                    } elseif ($pairResultMap[$ck] === 'unverified') {
+                        $convComparison['contributors'][$ci]['is_new'] = false;
+                        $convComparison['contributors'][$ci]['verified'] = false;
+                        $convComparison['contributors'][$ci]['verification_note'] = 'Not verified';
+                    } else {
+                        $convComparison['contributors'][$ci]['verified'] = true;
+                    }
+                }
+            }
+        } elseif ($raw['prev_conv'] === null) {
+            foreach ($convComparison['newPairs'] as $np) {
+                $np['verified'] = false;
+                $np['verification_note'] = 'Not verified';
+                $unverifiedNewPairs[] = $np;
+            }
+            foreach ($convComparison['contributors'] as $ci => $cRow) {
+                $convComparison['contributors'][$ci]['is_new'] = false;
+                $convComparison['contributors'][$ci]['verified'] = false;
+            }
+        }
+        $convComparison['newPairs'] = $verifiedNewPairs;
+
         $topSources = FlowFormatter::topTalkers($curConvs, 'source', 6);
         $topDestinations = FlowFormatter::topTalkers($curConvs, 'destination', 6);
 
@@ -556,11 +702,15 @@ final class SpikeInvestigationService
             'currentPeakBps' => $curPeak,
             'previousAvgBps' => $prevAvg,
             'deltaPercent' => SiteRegionalOverviewService::percentDelta($curAvg, $prevAvg),
+            'isSpike' => (SiteRegionalOverviewService::percentDelta($curAvg, $prevAvg) ?? 0.0) > 20.0,
             'currentUtilPct' => $curUtilPct,
             'previousUtilPct' => $prevUtilPct,
             'contributors' => $convComparison['contributors'],
+            'otherBps' => $convComparison['otherBps'],
+            'otherSharePct' => $convComparison['otherSharePct'],
             'changeAttribution' => $changeAttribution,
             'newPairs' => $convComparison['newPairs'],
+            'unverifiedNewPairs' => $unverifiedNewPairs,
             'topSources' => $topSources,
             'topDestinations' => $topDestinations,
             'protocolChanges' => $protocolChanges,

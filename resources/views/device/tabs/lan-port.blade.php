@@ -151,6 +151,14 @@
 
             <div class="akv-lan-card">
                 <h4>MAC Address Table (FDB — {{ count($lan['macTable'] ?? []) }})</h4>
+                @if(!empty($lan['parentLag']['port_id']))
+                    <p style="font-size:12px;margin:0 0 8px">
+                        This port is a member of <a href="{{ route('device.akvorado', ['device' => $device->device_id, 'section' => 'lan-port', 'port' => (int) $lan['parentLag']['port_id'], 'lag_members' => 1]) }}"><strong>{{ $lan['parentLag']['lagLabel'] ?? ('LAG '.$lan['parentLag']['ifName']) }}</strong></a>.
+                        @if(!empty($lan['macsLearnedOnLag']))
+                            <span class="text-muted">These addresses were learned on the LAG.</span>
+                        @endif
+                    </p>
+                @endif
                 @if(!empty($lan['macTable']))
                     <div class="table-responsive"><table class="akv-lan-table">
                         <thead><tr><th>MAC</th><th>VLAN</th><th>Vendor</th></tr></thead>

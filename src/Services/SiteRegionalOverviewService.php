@@ -468,6 +468,7 @@ final class SiteRegionalOverviewService
         $silentCount = 0;
         $notCheckedCount = 0;
         $maintenanceCount = 0;
+        $alertsOffCount = 0;
         $unknownCount = 0;
         $idleCount = 0;
         $downCount = 0;
@@ -498,7 +499,7 @@ final class SiteRegionalOverviewService
             $isActive = in_array($status, ['healthy', 'delayed'], true);
             $isUnknown = in_array($status, ['unknown', 'not_checked'], true);
             $isSilent = $status === 'no_flows';
-            $isExpected = ! in_array($status, ['not_configured', 'unknown', 'maintenance'], true);
+            $isExpected = ! in_array($status, ['not_configured', 'unknown', 'maintenance', 'alerts_off'], true);
 
             if ($status === 'healthy') {
                 $healthyCount++;
@@ -525,6 +526,8 @@ final class SiteRegionalOverviewService
                 $unknownCount++;
             } elseif ($status === 'maintenance') {
                 $maintenanceCount++;
+            } elseif ($status === 'alerts_off') {
+                $alertsOffCount++;
             } elseif ($status === 'unknown') {
                 $unknownCount++;
             } elseif ($status === 'idle') {
@@ -724,6 +727,7 @@ final class SiteRegionalOverviewService
             'silentExporters' => $silentCount,
             'notCheckedExporters' => $notCheckedCount,
             'maintenanceExporters' => $maintenanceCount,
+            'alertsOffExporters' => $alertsOffCount,
             'unknownExporters' => $unknownCount,
             'idleExporters' => $idleCount,
             'downExporters' => $downCount,

@@ -300,31 +300,50 @@ final class ExporterHealthService
     /**
      * Detect significant Flow vs. SNMP bitrate disagreement (e.g. sampling ratio mismatch
      * or missing exporter interfaces) when traffic is above 1 Mbps.
+     *
+     * SNMP traffic (`fetchDeviceSnmpBps()`) sums incoming + outgoing octets across operational
+     * physical ports (LAGs and their members counted once; vendor-certain stacking/inter-unit
+     * links excluded). A flow traversing a switch enters one port and exits another, so it
+     * appears twice in SNMP (in + out). Single-counted flows (leaving-only, entering-only, or
+     * routers exporting once) therefore match `SNMP / 2` (~1.00×), while a double-counting
+     * switch in `all` mode reports ~2.00×.
+     *
      * Never computes a ratio or flags disagreement when the mode bitrate is unavailable (null).
      *
-     * @return array{disagreement:bool,ratio:?float,label:string}
+     * @return array{disagreement:bool,ratio:?float,expectedFlowBps:?float,label:string}
      */
-    public static function computeFlowSnmpDisagreement(?float $flowBps, float $snmpBps): array
+    public static function computeFlowSnmpDisagreement(?float $flowBps, float $snmpBps, string $recordMode = RecordMode::ALL): array
     {
         if ($flowBps === null) {
-            return ['disagreement' => false, 'ratio' => null, 'label' => 'Bitrate unavailable'];
+            return ['disagreement' => false, 'ratio' => null, 'expectedFlowBps' => null, 'label' => 'Bitrate unavailable'];
         }
-        if ($snmpBps < 1_000_000.0 && $flowBps < 1_000_000.0) {
-            return ['disagreement' => false, 'ratio' => null, 'label' => 'Low traffic'];
+        $expectedFlowBps = $snmpBps > 0.0 ? ($snmpBps / 2.0) : 0.0;
+        if ($expectedFlowBps < 1_000_000.0 && $flowBps < 1_000_000.0) {
+            return ['disagreement' => false, 'ratio' => null, 'expectedFlowBps' => $expectedFlowBps > 0.0 ? $expectedFlowBps : null, 'label' => 'Low traffic'];
         }
-        if ($snmpBps <= 0.0 || $flowBps <= 0.0) {
-            return ['disagreement' => true, 'ratio' => null, 'label' => 'One-sided telemetry'];
+        if ($expectedFlowBps <= 0.0 || $flowBps <= 0.0) {
+            return ['disagreement' => true, 'ratio' => null, 'expectedFlowBps' => $expectedFlowBps > 0.0 ? $expectedFlowBps : null, 'label' => 'One-sided telemetry'];
         }
-        $ratio = round($flowBps / $snmpBps, 2);
-        if ($ratio < 0.35 || $ratio > 2.5) {
+        $ratio = round($flowBps / $expectedFlowBps, 2);
+        if ($ratio < 0.5 || $ratio > 1.75) {
+            $hint = $ratio > 1.75
+                ? ($recordMode === RecordMode::ALL ? 'may count traffic twice' : 'check sampling ratio')
+                : 'check sampling ratio';
+
             return [
                 'disagreement' => true,
                 'ratio' => $ratio,
-                'label' => sprintf('%.2f× Flow/SNMP (check sampling ratio)', $ratio),
+                'expectedFlowBps' => $expectedFlowBps,
+                'label' => sprintf('%.2f× Flow/(SNMP/2) (%s)', $ratio, $hint),
             ];
         }
 
-        return ['disagreement' => false, 'ratio' => $ratio, 'label' => sprintf('%.2f× Flow/SNMP', $ratio)];
+        return [
+            'disagreement' => false,
+            'ratio' => $ratio,
+            'expectedFlowBps' => $expectedFlowBps,
+            'label' => sprintf('%.2f× Flow/(SNMP/2)', $ratio),
+        ];
     }
 
     /**
@@ -337,11 +356,12 @@ final class ExporterHealthService
     public static function sortRows(array $rows, string $sortBy = 'status'): array
     {
         $rank = static fn (string $status): int => match ($status) {
-            'no_flows' => 8,
-            'delayed' => 7,
-            'not_checked' => 6,
-            'unknown' => 5,
-            'maintenance' => 4,
+            'no_flows' => 9,
+            'delayed' => 8,
+            'not_checked' => 7,
+            'unknown' => 6,
+            'maintenance' => 5,
+            'alerts_off' => 4,
             'healthy' => 3,
             'idle' => 2,
             'device_down' => 1,
@@ -550,7 +570,8 @@ final class ExporterHealthService
                 // If ports_stack is unavailable, treat membership as unknown rather than failing the page.
             }
 
-            // Query 2: sum operational physical ports in SQL (excluding non-physical types and ieee8023adLag).
+            // Query 2a: sum operational physical ports in SQL (1 row per device, keeping memory low
+            // at 2,500+ switches). Excludes non-physical types and ieee8023adLag.
             $excludedPhysicalTypes = array_values(array_unique(array_merge(
                 ['ieee8023adLag'],
                 DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES
@@ -570,6 +591,60 @@ final class ExporterHealthService
                 ->all();
             foreach ($physSums as $devId => $bps) {
                 $snmpRatesByDevice[(int) $devId] = max(0.0, (float) $bps);
+            }
+
+            // Query 2b: subtract only vendor-certain inter-unit/stacking links (AOS7 VFL, AOS6
+            // Stacking Port, Cisco StackPort/StackSub/stack-port, Junos vcp-*). SQL LIKE pre-filter
+            // returns only a tiny subset of ports instead of loading every switch port into PHP memory.
+            $interUnitCandidates = DB::table('ports')
+                ->whereIn('device_id', $ids)
+                ->where('deleted', 0)
+                ->where('ifOperStatus', 'up')
+                ->where(static function ($q) use ($excludedPhysicalTypes): void {
+                    $q->whereNull('ifType')
+                        ->orWhere('ifType', '')
+                        ->orWhereNotIn('ifType', $excludedPhysicalTypes);
+                })
+                ->where(static function ($q): void {
+                    $q->where('ifDescr', 'like', '%VFL%')
+                        ->orWhere('ifName', 'like', 'Stacking Port%')
+                        ->orWhere('ifName', 'like', 'StackPort%')
+                        ->orWhere('ifName', 'like', 'StackSub-St%')
+                        ->orWhere('ifName', 'like', 'stack-port%')
+                        ->orWhere('ifName', 'like', 'vcp-%');
+                })
+                ->select('device_id', 'ifName', 'ifDescr', 'ifAlias', 'ifInOctets_rate', 'ifOutOctets_rate')
+                ->get();
+            $candidateDeviceIds = [];
+            foreach ($interUnitCandidates as $pRow) {
+                $did = (int) ($pRow->device_id ?? 0);
+                if ($did > 0) {
+                    $candidateDeviceIds[$did] = true;
+                }
+            }
+            if ($candidateDeviceIds !== []) {
+                $deviceOsById = [];
+                try {
+                    $devRows = DB::table('devices')->whereIn('device_id', array_keys($candidateDeviceIds))->get(['device_id', 'os']);
+                    foreach ($devRows as $dr) {
+                        $deviceOsById[(int) ($dr->device_id ?? 0)] = is_string($dr->os ?? null) ? $dr->os : null;
+                    }
+                } catch (\Throwable) {
+                    $deviceOsById = [];
+                }
+                foreach ($interUnitCandidates as $pRow) {
+                    $did = (int) ($pRow->device_id ?? 0);
+                    if ($did <= 0 || ! isset($snmpRatesByDevice[$did])) {
+                        continue;
+                    }
+                    $os = $deviceOsById[$did] ?? null;
+                    if (DoubleCountingCheckService::classifyInterUnitLink($pRow, $os) !== DoubleCountingCheckService::INTER_UNIT_CERTAIN) {
+                        continue;
+                    }
+                    $inRate = max(0.0, (float) ($pRow->ifInOctets_rate ?? 0.0));
+                    $outRate = max(0.0, (float) ($pRow->ifOutOctets_rate ?? 0.0));
+                    $snmpRatesByDevice[$did] = max(0.0, $snmpRatesByDevice[$did] - (($inRate + $outRate) * 8.0));
+                }
             }
 
             // Query 3: operational aggregate candidates (ieee8023adLag + Cisco/HP named virtual LAGs).
@@ -636,7 +711,20 @@ final class ExporterHealthService
                 ->whereIn('device_id', $ids)
                 ->where('deleted', 0)
                 ->where('ifOperStatus', 'up')
-                ->get(['port_id', 'device_id', 'ifName', 'ifType', 'ifInOctets_rate', 'ifOutOctets_rate']);
+                ->get(['port_id', 'device_id', 'ifName', 'ifDescr', 'ifAlias', 'ifType', 'ifInOctets_rate', 'ifOutOctets_rate']);
+
+            $deviceOsById = [];
+            if (class_exists(Device::class)) {
+                try {
+                    foreach (Device::query()->whereIn('device_id', $ids)->get(['device_id', 'os']) as $dRow) {
+                        $did = (int) ($dRow->device_id ?? 0);
+                        if ($did > 0) {
+                            $deviceOsById[$did] = isset($dRow->os) ? (string) $dRow->os : null;
+                        }
+                    }
+                } catch (\Throwable) {
+                }
+            }
 
             $portTypeById = [];
             foreach ($ports as $p) {
@@ -689,6 +777,9 @@ final class ExporterHealthService
                         continue;
                     }
                 } elseif ($type !== '' && in_array($type, DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES, true)) {
+                    continue;
+                }
+                if (DoubleCountingCheckService::classifyInterUnitLink($p, $deviceOsById[$did] ?? null) === DoubleCountingCheckService::INTER_UNIT_CERTAIN) {
                     continue;
                 }
                 $inRate = max(0.0, (float) ($p->ifInOctets_rate ?? 0.0));
@@ -864,17 +955,18 @@ final class ExporterHealthService
 
         // 4. Evaluate each mapped authorized device (showing BOTH devices for duplicate flow addresses).
         $rows = [];
-        $counts = [
-            'healthy' => 0,
-            'delayed' => 0,
-            'no_flows' => 0,
-            'not_checked' => 0,
-            'maintenance' => 0,
-            'idle' => 0,
-            'device_down' => 0,
-            'not_configured' => 0,
-            'unknown' => 0,
-        ];
+            $counts = [
+                'healthy' => 0,
+                'delayed' => 0,
+                'no_flows' => 0,
+                'not_checked' => 0,
+                'maintenance' => 0,
+                'alerts_off' => 0,
+                'idle' => 0,
+                'device_down' => 0,
+                'not_configured' => 0,
+                'unknown' => 0,
+            ];
         $countedCanonicals = [];
 
         foreach ($devices as $device) {
@@ -943,11 +1035,12 @@ final class ExporterHealthService
             $knownExporter = $knownAvailable && isset($knownAddresses[$canonical]);
             $expectedToExport = ! empty($resolved['confirmed']) || $knownExporter || $ageSeconds !== null;
             $maintReason = DeviceMaintenance::reason($device);
+            $maintStatus = DeviceMaintenance::status($device);
 
-            if ($maintReason !== DeviceMaintenance::REASON_NONE) {
+            if ($maintStatus !== 'none') {
                 $classification = [
-                    'status' => 'maintenance',
-                    'label' => 'In maintenance',
+                    'status' => $maintStatus,
+                    'label' => DeviceMaintenance::stateLabel($maintStatus),
                     'severity' => 0,
                     'reason' => DeviceMaintenance::label($maintReason),
                     'suggestDoubleCountCheck' => false,
@@ -1015,7 +1108,7 @@ final class ExporterHealthService
                 $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
             }
 
-            $disagreement = self::computeFlowSnmpDisagreement($bitrateBps, $snmpBps);
+            $disagreement = self::computeFlowSnmpDisagreement($bitrateBps, $snmpBps, $recordMode);
 
             $name = class_exists(HostCell::class)
                 ? HostCell::deviceDisplayName($device)
@@ -1052,6 +1145,7 @@ final class ExporterHealthService
                 'duplicate_note' => $duplicateNote,
                 'duplicate_counted' => $isDuplicateCounted,
                 'maintenance_reason' => $maintReason,
+                'alert_state' => $maintStatus !== 'none' ? $maintStatus : null,
             ];
         }
 
@@ -1059,7 +1153,7 @@ final class ExporterHealthService
 
         $totalEvaluated = array_sum($counts);
         $expectedCount = max(0, $totalEvaluated - $counts['not_configured'] - $counts['unknown']);
-        $eligibleForScore = max(0, $expectedCount - $counts['device_down'] - $counts['idle'] - $counts['maintenance']) + $counts['unknown'];
+        $eligibleForScore = max(0, $expectedCount - $counts['device_down'] - $counts['idle'] - $counts['maintenance'] - ($counts['alerts_off'] ?? 0)) + $counts['unknown'];
         $healthyPct = $eligibleForScore > 0
             ? round(100.0 * $counts['healthy'] / $eligibleForScore, 1)
             : ($expectedCount > 0 ? 100.0 : 0.0);
@@ -1080,13 +1174,13 @@ final class ExporterHealthService
             if (($r['status'] ?? '') !== 'not_configured') {
                 $scopedModes[] = (string) ($r['record_mode'] ?? RecordMode::ALL);
             }
-            if (! empty($r['bitrate_unavailable']) && ! in_array($r['status'], ['device_down', 'not_configured', 'maintenance'], true)) {
+            if (! empty($r['bitrate_unavailable']) && ! in_array($r['status'], ['device_down', 'not_configured', 'maintenance', 'alerts_off'], true)) {
                 $unavailableBitrateCount++;
             }
             if ($r['unknown_ingress_pct'] !== null && $r['unknown_ingress_pct'] > $unknownPctWarn && ($r['record_mode'] ?? RecordMode::ALL) !== RecordMode::LEAVING) {
                 $unknownMappingCount++;
             }
-            if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured', 'unknown', 'maintenance', 'not_checked'], true)) {
+            if (! empty($r['flow_snmp_disagreement']) && ! in_array($r['status'], ['device_down', 'idle', 'not_configured', 'unknown', 'maintenance', 'alerts_off', 'not_checked'], true)) {
                 $disagreementCount++;
             }
             if ($r['age_seconds'] !== null && ($freshestAge === null || $r['age_seconds'] < $freshestAge)) {
@@ -1104,6 +1198,7 @@ final class ExporterHealthService
             'silentExporters' => $counts['no_flows'],
             'notCheckedExporters' => $counts['not_checked'],
             'maintenanceExporters' => $counts['maintenance'],
+            'alertsOffExporters' => $counts['alerts_off'] ?? 0,
             'unknownExporters' => $counts['unknown'],
             'notConfiguredExporters' => $counts['not_configured'],
             'knownAvailable' => $knownAvailable,

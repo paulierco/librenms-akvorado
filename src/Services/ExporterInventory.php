@@ -409,9 +409,10 @@ final class ExporterInventory
         bool $hasExplicitSearch = false,
         bool $mapInvalid = false
     ): array {
+        $isProtectedState = static fn (array $row): bool => in_array((string) ($row['exporter']['state'] ?? ''), ['maintenance', 'alerts_off'], true);
         $unconfiguredCount = 0;
         foreach ($rows as $row) {
-            if (self::isNotConfigured($row['exporter'], $mapInvalid)) {
+            if (! $isProtectedState($row) && self::isNotConfigured($row['exporter'], $mapInvalid)) {
                 $unconfiguredCount++;
             }
         }
@@ -430,7 +431,7 @@ final class ExporterInventory
         if (! $showUnconfigured && ! $hasExplicitSearch) {
             $filtered = array_values(array_filter(
                 $rows,
-                static fn (array $row): bool => ! self::isNotConfigured($row['exporter'], $mapInvalid)
+                static fn (array $row): bool => $isProtectedState($row) || ! self::isNotConfigured($row['exporter'], $mapInvalid)
             ));
 
             return [

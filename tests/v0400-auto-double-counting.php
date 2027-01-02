@@ -1440,8 +1440,49 @@ namespace {
     $dryText = implode("\n", $cmd->outputLines);
     $check($rcDry === 0, '--dry-run exits 0 even when auto-detection setting is OFF');
     $check(str_contains($dryText, 'WOULD CHANGE') && str_contains($dryText, 'sw-double-1'), '--dry-run reports sw-double-1 finding');
+    $check(str_contains($dryText, '[NO CHANGE]') && str_contains($dryText, 'sw-unclear-3'), '--dry-run reports [NO CHANGE] reason line for unclear sw-unclear-3');
     $check(str_contains($dryText, 'second confirming check at least 1 hour later'), '--dry-run states a second check is needed before a real change');
     $check($store->loadAllDevices() === [] && $backing->writes === 0 && $eventLogs === [], '--dry-run saves NOTHING to DB, settings, or Eventlog');
+
+    // Verify --dry-run --json keeps existing keys AND exposes per-switch dryRunDetails
+    $cmdDryJson = new DetectDoubleCountingCommand();
+    $cmdDryJson->testOptions = ['dry-run' => true, 'json' => true, 'now' => (string) $T0, 'pause-ms' => '0'];
+    $rcDryJson = $cmdDryJson->handle($autoSvc);
+    $dryPayload = json_decode(implode("\n", $cmdDryJson->outputLines), true);
+    $check(
+        $rcDryJson === 0
+        && is_array($dryPayload)
+        && array_key_exists('dryRunFindings', $dryPayload)
+        && array_key_exists('changes', $dryPayload)
+        && array_key_exists('scanCounts', $dryPayload)
+        && array_key_exists('detailedChecked', $dryPayload)
+        && is_array($dryPayload['dryRunDetails'] ?? null)
+        && count($dryPayload['dryRunDetails']) === (int) ($dryPayload['detailedChecked'] ?? -1),
+        '--dry-run --json keeps existing keys and includes dryRunDetails for every checked switch'
+    );
+
+    // S7: verify --dry-run records [CHECK FAILED] when both detailed check AND health probe fail
+    Http::reset();
+    $setupFleetHttp();
+    $origHandlerForDryFail = Http::$handler;
+    Http::$handler = static function (string $m, string $url, array $p) use ($origHandlerForDryFail): Response {
+        if (($m === 'GET' && str_contains($url, 'configuration')) || (str_contains($url, 'graph/line') && ($p['dimensions'] ?? []) === ['ExporterAddress'])) {
+            return $origHandlerForDryFail($m, $url, $p);
+        }
+        return new Response(500, ['error' => 'akvorado outage']);
+    };
+    $cmdDryFail = new DetectDoubleCountingCommand();
+    $cmdDryFail->testOptions = ['dry-run' => true, 'now' => (string) $T0, 'pause-ms' => '0'];
+    $rcDryFail = $cmdDryFail->handle($autoSvc);
+    $dryFailText = implode("\n", $cmdDryFail->outputLines);
+    $check(
+        $rcDryFail === 0
+        && str_contains($dryFailText, '[CHECK FAILED]')
+        && str_contains($dryFailText, 'Health probe also failed'),
+        '--dry-run records [CHECK FAILED] when check and health probe both fail (S7)'
+    );
+    Http::$handler = $origHandlerForDryFail;
+    Http::reset();
 
     // Test normal command while setting is OFF: ZERO Akvorado queries!
     Http::reset();
