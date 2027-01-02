@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.43.1
+
+- **Option A Summary accuracy & polish:**
+  - Computed pre-truncation `rankingsTotal` and `portBreakdownTotal` in `FlowFormatter` / `TrafficService` (leaving `rankings()` and `portBreakdown()` return shapes unchanged for Classic, API, and MCP) so host answer headlines and service shares reflect total traffic instead of only top-N rows. Stale cached panels lacking totals omit percentages instead of guessing.
+  - Fixed Summary display bugs: formatted `::` as `Non-IP` with no subtitle, stopped repeating unnamed IP addresses under themselves, stopped duplicating service labels like `UDP/17012 UDP/17012`, and replaced empty `—` whole-switch KPIs with **Average**, **Peak**, and **95th percentile** (plus `Updated … UTC`).
+  - Realigned Summary into one `1.8fr / 1fr` two-column grid: **Services** and **Busiest ports** (or **Connected here**) sit side-by-side under **Traffic over the selected window**, and **Port health** sits directly under **Who uses this switch/port**.
+  - Replaced the empty whole-switch **Port health** card with clickable **unhealthy ports** (errors/drops rate > 0, worst first, top 5 + `+N more`), skipping ignored/disabled/admin-down ports, counting admin-up link-down ports quietly, and reporting missing/stale counters honestly instead of showing them as healthy. Discard rates are fetched in one batched `ports_statistics` query (`OptionalDbLookup`) only for new layouts; `ports` columns stay schema-safe.
+  - Deduplicated physical LAG members from **Busiest ports** using `lagMembership` and labeled rates `(last poll, in + out)`.
+- **Option A chrome & control links:**
+  - Added `data-akv-layout` on `.akv-viz` only for new layouts and hid duplicate Classic `.akv-nav`, heading, subtitle, and incident-share copy button via CSS for **`option_a`** only (keeping DOM hooks intact and leaving Classic and Option B unchanged); hid the counting-mode badge on `section=sankey` where all records are used.
+  - Wrapped presets and the Classic query form in a collapsed **Filters & tools** drawer for **`option_a`** only (keeping active filters, saved views, and LAG notices outside); wired **+ Add filter** to open it.
+  - Preserved the active `section` across **Copy link**, **Compare**, and the time menu; made time-menu selections clear zoomed `start`/`end`; renamed the `"More"` tab to **Detailed charts**.
+
 ## v0.43.0
 
 - **C1 — Selectable Port & Switch Page Layouts (`classic`, `option_a`, `option_b`):**

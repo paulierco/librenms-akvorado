@@ -18,14 +18,27 @@
     if (!empty($panel['dimension']) && $panel['dimension'] !== 'SrcAddr') {
         $ctrlBase['dimension'] = (string) $panel['dimension'];
     }
+    foreach (['sankey_view', 'sankey_paths', 'limit_type', 'lag_members', 'who_by'] as $extraParam) {
+        $extraVal = request()->query($extraParam);
+        if (is_string($extraVal) && $extraVal !== '') {
+            $ctrlBase[$extraParam] = $extraVal;
+        }
+    }
     $periodLabels = [15 => '15 min', 60 => 'Last hour', 360 => 'Last 6h', 1440 => 'Last 24h', 10080 => 'Last 7d'];
-    $currentPeriodLabel = $periodLabels[(int) ($period ?? 60)] ?? ((int) ($period ?? 60)).' min';
+    $isZoomedWindow = isset($ctrlBase['start'], $ctrlBase['end']);
+    $currentPeriodLabel = $isZoomedWindow
+        ? 'Zoomed window'
+        : ($periodLabels[(int) ($period ?? 60)] ?? ((int) ($period ?? 60)).' min');
     $curSection = in_array(request()->query('section'), ['traffic','charts','talkers','flows','health','sankey'], true)
         ? (string) request()->query('section')
         : 'traffic';
+    $ctrlSectionParams = $curSection === 'traffic' ? [] : ['section' => $curSection];
+    $rollingBase = $ctrlBase;
+    unset($rollingBase['start'], $rollingBase['end']);
     $tabUrl = static fn (string $sec): string => route('device.akvorado', $ctrlBase + ($sec === 'traffic' ? [] : ['section' => $sec]) + array_filter($panel['focus'] ?? []));
     $compareActive = request()->query('compare') === 'previous';
-    $switchLayoutUrl = static fn (string $target): string => route('device.akvorado', array_merge($ctrlBase, ['layout' => $target]) + array_filter($panel['focus'] ?? []));
+    $switchLayoutUrl = static fn (string $target): string => route('device.akvorado', array_merge($ctrlBase, $ctrlSectionParams, ['layout' => $target]) + array_filter($panel['focus'] ?? []));
+    $selfUrl = route('device.akvorado', $ctrlBase + $ctrlSectionParams + ($compareActive ? ['compare' => 'previous'] : []) + array_filter($panel['focus'] ?? []));
 @endphp
 
 @if($isPreview)
@@ -69,20 +82,20 @@
             <summary class="akv-ui-btn">{{ $currentPeriodLabel }} <span class="caret"></span></summary>
             <div class="akv-nav-menu" style="left:0;right:auto">
                 @foreach($periodLabels as $pMins => $pLabel)
-                    <a href="{{ route('device.akvorado', array_merge($ctrlBase, ['period' => $pMins]) + array_filter($panel['focus'] ?? [])) }}">{{ $pLabel }}</a>
+                    <a href="{{ route('device.akvorado', array_merge($rollingBase, $ctrlSectionParams, ['period' => $pMins]) + ($compareActive ? ['compare' => 'previous'] : []) + array_filter($panel['focus'] ?? [])) }}">{{ $pLabel }}</a>
                 @endforeach
             </div>
         </details>
 
-        <a class="akv-ui-btn" href="{{ route('device.akvorado', $ctrlBase + ($compareActive ? [] : ['compare' => 'previous']) + array_filter($panel['focus'] ?? [])) }}" aria-pressed="{{ $compareActive ? 'true' : 'false' }}">
+        <a class="akv-ui-btn" href="{{ route('device.akvorado', $ctrlBase + $ctrlSectionParams + ($compareActive ? [] : ['compare' => 'previous']) + array_filter($panel['focus'] ?? [])) }}" aria-pressed="{{ $compareActive ? 'true' : 'false' }}">
             {{ $compareActive ? 'Compare: Previous ✓' : 'Compare' }}
         </a>
 
-        <a class="akv-ui-btn" href="{{ $tabUrl('flows') }}">+ Add filter</a>
+        <a class="akv-ui-btn" href="{{ $tabUrl('flows') }}" data-akv-open-tools>+ Add filter</a>
     </div>
 
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">
-        <a class="akv-ui-btn" href="{{ route('device.akvorado', $ctrlBase + array_filter($panel['focus'] ?? [])) }}" data-akv-copy-link>Copy link</a>
+        <a class="akv-ui-btn" href="{{ $selfUrl }}" data-akv-copy-link>Copy link</a>
         <details class="akv-nav-group">
             <summary class="akv-ui-btn">More <span class="caret"></span></summary>
             <div class="akv-nav-menu">
@@ -114,12 +127,27 @@
         <a role="tab" class="akv-ui-tab {{ $curSection === 'sankey' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'sankey' ? 'true' : 'false' }}" href="{{ $tabUrl('sankey') }}">Map</a>
         <a role="tab" class="akv-ui-tab {{ $curSection === 'health' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'health' ? 'true' : 'false' }}" href="{{ $tabUrl('health') }}">Port health</a>
         <a role="tab" class="akv-ui-tab" aria-selected="false" href="{{ route('device.akvorado', $ctrlBase + ['section' => 'anomalies']) }}">Unusual traffic</a>
-        <a role="tab" class="akv-ui-tab {{ $curSection === 'charts' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'charts' ? 'true' : 'false' }}" href="{{ $tabUrl('charts') }}">More</a>
+        <a role="tab" class="akv-ui-tab {{ $curSection === 'charts' ? 'is-active' : '' }}" aria-selected="{{ $curSection === 'charts' ? 'true' : 'false' }}" href="{{ $tabUrl('charts') }}">Detailed charts</a>
     </div>
 @endif
 
 <script>
 (function(){
+    document.querySelectorAll('[data-akv-open-tools]').forEach(function(btn){
+        if(btn.dataset.akvToolsBound) return;
+        btn.dataset.akvToolsBound='1';
+        btn.addEventListener('click',function(ev){
+            var drawer=document.querySelector('[data-akv-tools-drawer]');
+            if(!drawer) return;
+            ev.preventDefault();
+            drawer.open=true;
+            var inner=drawer.querySelector('.akv-filter-drawer');
+            if(inner) inner.open=true;
+            if(typeof drawer.scrollIntoView==='function'){
+                drawer.scrollIntoView({behavior:'smooth',block:'nearest'});
+            }
+        });
+    });
     document.querySelectorAll('[data-akv-copy-link]').forEach(function(link){
         if(link.dataset.akvBound) return;
         link.dataset.akvBound='1';

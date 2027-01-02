@@ -705,6 +705,8 @@
                     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) return;
                 }
                 if (e.key >= '1' && e.key <= '5') {
+                    // Option A hides the Classic .akv-nav tabs; skip 1-5 so shortcuts cannot desync outer tabs or Copy link.
+                    if (root.dataset.akvLayout === 'option_a') return;
                     const targetTab = tabs[Number(e.key) - 1];
                     if (targetTab && typeof targetTab.click === 'function') { e.preventDefault(); targetTab.click(); }
                 } else if (e.key === '[' || e.key === ']') {

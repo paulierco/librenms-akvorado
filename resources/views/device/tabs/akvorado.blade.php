@@ -251,6 +251,10 @@
                             $data['selectedPort'] !== null && count($data['panel']['lagMembers'] ?? []) > 0
                         );
                     @endphp
+                    @if(($data['layout'] ?? 'classic') === 'option_a')
+                        <details class="akv-ui-tools-drawer" data-akv-tools-drawer>
+                            <summary><i class="fa fa-sliders" aria-hidden="true"></i> Filters &amp; tools</summary>
+                    @endif
                     <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:10px" data-akv-presets>
                         <small class="text-muted" style="font-weight:600;margin-right:2px">Presets:</small>
                         @foreach($presets as $preset)
@@ -491,6 +495,9 @@
                             </div>
                         </details>
                     </form>
+                    @if(($data['layout'] ?? 'classic') === 'option_a')
+                        </details>
+                    @endif
                     @if(count($data['focus'] ?? []) > 0 || $data['bounds'])
                         <div class="akv-top-chips" data-akv-active-chips>
                             <strong style="font-size:12px">Active filters:</strong>

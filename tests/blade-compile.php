@@ -55,6 +55,8 @@ foreach ($files as $path) {
         }
     }
     bladeCheck(! $bad, "no nested parentheses in inline @php(...) in {$rel}");
+    $adjacentDirective = preg_match('/@end(?:if|unless|foreach|for|while|switch|isset|empty|auth|guest|can|cannot|section|push|php)@/', $source) === 1;
+    bladeCheck(! $adjacentDirective, "no adjacent @end...@ directive without whitespace in {$rel}");
 }
 
 // Full Laravel Blade compilation + `php -l` when LibreNMS is available.
