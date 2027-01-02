@@ -241,7 +241,9 @@ final class ExporterHealthService
                         'suggestDoubleCountCheck' => false,
                     ];
                 }
-                if ($mode === RecordMode::ALL) {
+                // Skip double-counting warning on very quiet exporters (e.g. <100 Kbps) to avoid false alarms.
+                $hasMeaningfulTraffic = ($bitrateBps !== null && $bitrateBps >= 100_000.0) || $snmpBps >= 100_000.0;
+                if ($mode === RecordMode::ALL && $hasMeaningfulTraffic) {
                     return [
                         'status' => 'delayed',
                         'label' => 'Degraded',
@@ -254,14 +256,15 @@ final class ExporterHealthService
                         'suggestDoubleCountCheck' => true,
                     ];
                 }
-
-                return [
-                    'status' => 'delayed',
-                    'label' => 'Degraded',
-                    'severity' => 1,
-                    'reason' => sprintf('Unknown ingress interfaces %.1f%% (threshold %.0f%%).', $unknownIngressPct, $unknownPctWarn),
-                    'suggestDoubleCountCheck' => false,
-                ];
+                if ($hasMeaningfulTraffic) {
+                    return [
+                        'status' => 'delayed',
+                        'label' => 'Degraded',
+                        'severity' => 1,
+                        'reason' => sprintf('Unknown ingress interfaces %.1f%% (threshold %.0f%%).', $unknownIngressPct, $unknownPctWarn),
+                        'suggestDoubleCountCheck' => false,
+                    ];
+                }
             }
 
             return [
@@ -666,6 +669,10 @@ final class ExporterHealthService
                 })
                 ->select('device_id', 'port_id', 'ifName', 'ifType', 'ifInOctets_rate', 'ifOutOctets_rate')
                 ->get();
+            // Avoid double-counting unstacked LAGs on top of operational physical ports (Query 2):
+            // switches without `ports_stack` rows (e.g. AOS7) would otherwise count LAG bytes twice,
+            // while using max(physical, unstacked LAG) avoids collapsing to ~0 if physical SNMP is missing.
+            $unstackedLagSums = [];
             foreach ($lagRows as $lagRow) {
                 if (! LagMembers::isLagPort($lagRow)) {
                     continue;
@@ -684,7 +691,10 @@ final class ExporterHealthService
                 }
                 $inRate = max(0.0, (float) ($lagRow->ifInOctets_rate ?? 0.0));
                 $outRate = max(0.0, (float) ($lagRow->ifOutOctets_rate ?? 0.0));
-                $snmpRatesByDevice[$did] = ($snmpRatesByDevice[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+                $unstackedLagSums[$did] = ($unstackedLagSums[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+            }
+            foreach ($unstackedLagSums as $did => $lagSum) {
+                $snmpRatesByDevice[$did] = max($snmpRatesByDevice[$did] ?? 0.0, $lagSum);
             }
         } catch (\Throwable) {
             return [];
@@ -761,6 +771,7 @@ final class ExporterHealthService
             }
 
             $snmpRatesByDevice = [];
+            $unstackedLagSums = [];
             foreach ($ports as $p) {
                 $did = (int) ($p->device_id ?? 0);
                 $pid = (int) ($p->port_id ?? 0);
@@ -776,7 +787,12 @@ final class ExporterHealthService
                     if ($membersKnown) {
                         continue;
                     }
-                } elseif ($type !== '' && in_array($type, DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES, true)) {
+                    $inRate = max(0.0, (float) ($p->ifInOctets_rate ?? 0.0));
+                    $outRate = max(0.0, (float) ($p->ifOutOctets_rate ?? 0.0));
+                    $unstackedLagSums[$did] = ($unstackedLagSums[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+                    continue;
+                }
+                if ($type !== '' && in_array($type, DoubleCountingCheckService::NON_PHYSICAL_IF_TYPES, true)) {
                     continue;
                 }
                 if (DoubleCountingCheckService::classifyInterUnitLink($p, $deviceOsById[$did] ?? null) === DoubleCountingCheckService::INTER_UNIT_CERTAIN) {
@@ -785,6 +801,9 @@ final class ExporterHealthService
                 $inRate = max(0.0, (float) ($p->ifInOctets_rate ?? 0.0));
                 $outRate = max(0.0, (float) ($p->ifOutOctets_rate ?? 0.0));
                 $snmpRatesByDevice[$did] = ($snmpRatesByDevice[$did] ?? 0.0) + (($inRate + $outRate) * 8.0);
+            }
+            foreach ($unstackedLagSums as $did => $lagSum) {
+                $snmpRatesByDevice[$did] = max($snmpRatesByDevice[$did] ?? 0.0, $lagSum);
             }
 
             return $snmpRatesByDevice;
@@ -1103,12 +1122,33 @@ final class ExporterHealthService
                 );
             }
 
+            $disagreement = self::computeFlowSnmpDisagreement($bitrateBps, $snmpBps, $recordMode);
+
+            // Surface >1.75x Flow/(SNMP/2) disagreement even when unknown ingress is 0% (e.g. double-counted in all mode),
+            // requiring a meaningful SNMP baseline (>=100 Kbps) to avoid bogus spikes when SNMP is missing/stale.
+            if (
+                $disagreement['disagreement']
+                && $disagreement['ratio'] !== null
+                && $disagreement['ratio'] > 1.75
+                && $disagreement['expectedFlowBps'] !== null
+                && $disagreement['expectedFlowBps'] >= 100_000.0
+                && $classification['status'] === 'healthy'
+            ) {
+                $classification['status'] = 'delayed';
+                $classification['label'] = 'Degraded';
+                $classification['severity'] = 1;
+                $classification['reason'] = sprintf(
+                    'Flow rate is %.2f× expected SNMP/2 (%s).',
+                    $disagreement['ratio'],
+                    $recordMode === RecordMode::ALL ? 'may report traffic twice' : 'check sampling ratio'
+                );
+                $classification['suggestDoubleCountCheck'] = ($recordMode === RecordMode::ALL);
+            }
+
             // Count traffic and health totals only once per canonical flow address (D6).
             if ($isDuplicateCounted) {
                 $counts[$classification['status']] = ($counts[$classification['status']] ?? 0) + 1;
             }
-
-            $disagreement = self::computeFlowSnmpDisagreement($bitrateBps, $snmpBps, $recordMode);
 
             $name = class_exists(HostCell::class)
                 ? HostCell::deviceDisplayName($device)

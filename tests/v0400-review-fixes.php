@@ -1110,7 +1110,7 @@ $queries10 = DB::$rawQueryCount;
 $check($hasFetchSnmp, 'Point 10: ExporterHealthService::fetchDeviceSnmpBps() exists');
 $check(abs(($snmpMap10[1] ?? -1.0) - 200_000_000.0) < 1.0, 'Point 10: Device 1 excludes known-member ieee8023adLag and non-physical ports (expected 200 Mbps, got '.(($snmpMap10[1] ?? 0) / 1e6).' Mbps)');
 $check(abs(($snmpMap10[2] ?? -1.0) - 100_000_000.0) < 1.0, 'Point 10: Device 2 excludes Cisco Po1 propVirtual LAG with known ethernetCsmacd members (expected 100 Mbps, got '.(($snmpMap10[2] ?? 0) / 1e6).' Mbps)');
-$check(abs(($snmpMap10[3] ?? -1.0) - 100_000_000.0) < 1.0, 'Point 10: Device 3 keeps ieee8023adLag without known ports_stack members (expected 100 Mbps, got '.(($snmpMap10[3] ?? 0) / 1e6).' Mbps)');
+$check(abs(($snmpMap10[3] ?? -1.0) - 80_000_000.0) < 1.0, 'Point 10: Device 3 uses max(physical, unstacked ieee8023adLag) to avoid double counting (expected 80 Mbps, got '.(($snmpMap10[3] ?? 0) / 1e6).' Mbps)');
 $check($hasFetchSnmp && $queries10 > 0 && $queries10 <= 4, "Point 10: 53 devices computed in a small fixed number of SQL queries (got {$queries10} queries)");
 
 if ($failed > 0) {

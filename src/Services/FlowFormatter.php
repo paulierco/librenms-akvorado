@@ -426,17 +426,27 @@ final class FlowFormatter
             }
             $result['series'][] = ['label' => $name, 'samples' => $samples];
         }
-        // Drop Akvorado's extra boundary bucket on historical windows too (when present) as well as
-        // the trailing partial bucket on live windows so stacked charts never collapse to zero.
+        // Match line(): use completedEnd() on the summed series (4+ bins) so stacked talkers
+        // never drop 1 bucket while line() drops 2. For short 2-3 bin series, keep dropping 1
+        // trailing partial/extra bucket so smoke tests and tiny windows stay accurate.
         if (count($times) > 1 && count($result['series'])) {
             $hasExtra = self::hasExtraEndBucket($payload, $rangeEnd, $rangeStart);
-            $dropTail = $hasExtra || ! $isHistorical;
-            $plotLimit = $dropTail ? count($times) - 1 : count($times);
+            if (count($times) >= self::PARTIAL_TAIL_MIN_BINS) {
+                $totals = array_fill(0, count($times), 0.0);
+                foreach ($result['series'] as $entry) {
+                    foreach ($entry['samples'] as $ti => $sv) {
+                        $totals[$ti] += $sv;
+                    }
+                }
+                $plotLimit = self::completedEnd($totals, $isHistorical, $hasExtra);
+            } else {
+                $plotLimit = ($hasExtra || ! $isHistorical) ? count($times) - 1 : count($times);
+            }
             $result['plotLabels'] = array_slice($result['labels'], 0, $plotLimit);
             foreach ($result['series'] as $i => $entry) {
                 $result['series'][$i]['plot'] = array_slice($entry['samples'], 0, $plotLimit);
             }
-            $result['partialTailExcluded'] = $dropTail;
+            $result['partialTailExcluded'] = $plotLimit < count($times);
         }
         return $result;
     }
@@ -489,7 +499,7 @@ final class FlowFormatter
                 '3200' => 'SAP-Dispatcher', '3260' => 'iSCSI', '3300' => 'SAP-Gateway', '3306' => 'MySQL', '3389' => 'RDP',
                 '4840' => 'OPC-UA', '5060' => 'SIP', '5061' => 'SIPS', '5201' => 'iPerf3',
                 '5432' => 'PostgreSQL', '5900' => 'VNC', '6379' => 'Redis',
-                '7844' => 'Cloudflare Tunnel', '8006' => 'Proxmox VE', '8080' => 'HTTP-Alt',
+                '7844' => 'Cloudflare Tunnel', '8006' => 'Proxmox VE', '8007' => 'Proxmox Backup', '8080' => 'HTTP-Alt',
                 '8291' => 'WinBox', '8443' => 'HTTPS-Alt', '8728' => 'MikroTik API', '8729' => 'MikroTik API',
                 '8883' => 'MQTTS', '9100' => 'JetDirect', '20000' => 'DNP3',
                 '32400' => 'Plex',
@@ -502,7 +512,7 @@ final class FlowFormatter
                 '502' => 'Modbus', '514' => 'Syslog', '520' => 'RIP', '853' => 'DoQ', '1194' => 'OpenVPN',
                 '1812' => 'RADIUS', '1813' => 'RADIUS-Acct', '2055' => 'NetFlow', '2222' => 'EtherNet/IP-IO',
                 '3784' => 'BFD', '4500' => 'IPsec-NAT', '4739' => 'IPFIX', '4789' => 'VXLAN',
-                '5060' => 'SIP', '5201' => 'iPerf3', '5353' => 'mDNS', '6343' => 'sFlow',
+                '5060' => 'SIP', '5201' => 'iPerf3', '5353' => 'mDNS', '5405' => 'Corosync', '6343' => 'sFlow',
                 '7844' => 'Cloudflare Tunnel', '9993' => 'ZeroTier', '20000' => 'DNP3',
                 '34964' => 'PROFINET-CM', '41641' => 'Tailscale', '44818' => 'EtherNet/IP', '47808' => 'BACnet',
                 '51820' => 'WireGuard',

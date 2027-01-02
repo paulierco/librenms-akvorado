@@ -165,7 +165,7 @@
                                         @endif
                                     </td>
                                     <td><strong @if(!empty($dep['serviceTooltip'])) tabindex="0" data-akv-tip="{{ $dep['serviceTooltip'] }}" aria-description="{{ $dep['serviceTooltip'] }}" @endif>{{ $dep['serviceLabel'] }}</strong></td>
-                                    <td style="text-align:right">{{ $fmt::bitrate((float) $dep['typicalBps']) }}</td>
+                                    <td style="text-align:right">{{ isset($dep['typicalBps']) && $dep['typicalBps'] !== null ? $fmt::bitrate((float) $dep['typicalBps']) : '—' }}</td>
                                     <td style="text-align:right">{{ $dep['recentBps'] > 0 ? $fmt::bitrate((float) $dep['recentBps']) : '—' }}</td>
                                     <td class="text-muted">{{ $dep['lastSeen'] }}</td>
                                     <td><span class="label {{ $badgeClass }}">{{ $dep['classificationLabel'] }}</span>@if(($dep['verified'] ?? true) === false) <small class="text-muted">Not verified</small>@endif</td>

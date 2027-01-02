@@ -240,7 +240,7 @@ final class DependencyMapService
                 'serviceTooltip' => $resolved['tooltip'],
                 'serviceAlternatives' => $resolved['alternatives'],
                 'serviceLabel' => PortNameResolver::formatPortLabel($proto, $port, $service),
-                'typicalBps' => $baseBps > 0.0 ? $baseBps : $recBps,
+                'typicalBps' => $baseBps > 0.0 ? $baseBps : null,
                 'recentBps' => $recBps,
                 'lastSeen' => $lastSeen,
                 'classification' => $class,
@@ -257,7 +257,7 @@ final class DependencyMapService
                 return $oa <=> $ob;
             }
 
-            return $b['typicalBps'] <=> $a['typicalBps'];
+            return ($b['typicalBps'] ?? $b['recentBps']) <=> ($a['typicalBps'] ?? $a['recentBps']);
         });
 
         return [
@@ -710,8 +710,18 @@ final class DependencyMapService
                                 break;
                             }
                         }
+                        $checkStartIso = $meta['cls'] === self::CLASS_NEW ? $baseStartIso : $recentStartIso;
+                        $checkEndIso = $meta['cls'] === self::CLASS_NEW ? $recentStartIso : $endIso;
+                        $checkStartTs = strtotime($checkStartIso) ?: null;
+                        $checkEndTs = strtotime($checkEndIso) ?: null;
+                        $measuredAvg = FlowFormatter::seriesAverage($r['data'], 0, $checkEndTs, $checkStartTs) ?? 0.0;
                         $classified['dependencies'][$idx]['verified'] = true;
                         if ($seen) {
+                            if ($meta['cls'] === self::CLASS_MISSING && $measuredAvg > 0.0) {
+                                $classified['dependencies'][$idx]['recentBps'] = $measuredAvg;
+                            } elseif ($meta['cls'] === self::CLASS_NEW && $measuredAvg > 0.0) {
+                                $classified['dependencies'][$idx]['typicalBps'] = $measuredAvg;
+                            }
                             $classified['dependencies'][$idx]['classification'] = self::CLASS_EXPECTED;
                             $classified['dependencies'][$idx]['classificationLabel'] = self::CLASS_LABELS[self::CLASS_EXPECTED];
                             $classified['dependencies'][$idx]['lastSeen'] = 'Confirmed via targeted check';

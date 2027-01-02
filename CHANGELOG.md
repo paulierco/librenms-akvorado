@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.43.2
+
+- **Accuracy fixes from live `v0.43.1` screenshot review:**
+  - **Exporter Health (B1, B2, B10):** Stopped adding unstacked `ieee8023adLag` / virtual LAG rows on top of operational physical ports in `fetchDeviceSnmpBps()` (switches without `ports_stack` rows such as AOS7 `switch0-7` previously double-counted LAG SNMP traffic). Added per-row `Flow/(SNMP/2)` ratio display in Exporter Health, flagged ratios `> 1.75×` even when unknown ingress is `0%`, and added a 100 Kbps traffic floor before warning `"may report traffic twice"`.
+  - **IP Investigator (B3):** Added an intra-subnet (`SrcAddr << CIDR AND DstAddr << CIDR`) query for CIDR targets, subtracted internal traffic once from `totalBytes`, and labeled intra-subnet flows `↔ Internal` (showing `src → dst`) instead of `← Inbound`. Suppressed duplicate `IP IP` badges when a resolved name equals its address.
+  - **Dependencies (B4):** Stopped copying `recentBps` into `typicalBps` for baseline-absent `newly_observed` rows (renders `—` instead), and preserved measured bitrates returned by targeted verification checks.
+  - **BUM Troubleshooting (B5):** Added a direct `(DstPort = … OR …)` query for `DISCOVERY_PORTS` (compatible with Akvorado 2.0.0+) so low-volume mDNS/SSDP/discovery flows are not hidden outside the top 50 traffic ports.
+  - **Site Overview & Port visibility (B6, B8, B14):** Updated **Needs attention** copy to include `Degraded` switches and preserved active location/group/OS/role filters on `"Show switches"`; clarified `"X sending of Y authorized devices in current scope (60m averages, refreshed every 5m)"`; renamed `"SNMP active & unobserved"` to `"Missing one or both directions"`.
+  - **Option A Summary (B7, polish):** Added the inbound SNMP dashed line and reported both In/Out match percentages; avoided repeating known vendor-default aliases like `Alcatel-Lucent OS NI 2/1/24` (while keeping real aliases like `Server 1`); clarified `"largest IP host is X%"`; added disclosure arrows on the **Filters & tools** summary.
+  - **Who uses it tail rule (B11):** Updated `FlowFormatter::groupedSeries()` to use `completedEnd()` on the summed series (for 4+ bins) so stacked talker charts match `line()` and avoid a false right-edge drop.
+- **Built-in port names:** Added `UDP/5405` (`Corosync`) and `TCP/8007` (`Proxmox Backup`) to `FlowFormatter::builtInServiceName()` (custom Settings entries still take precedence).
+- **Compatibility note:** The new `> 1.75×` disagreement rule (with a minimum SNMP floor of 100 Kbps) can turn `akvorado:check-health` from `OK` to `WARNING` on switches that are genuinely double-counting with 0% unknown ingress. Classic views also pick up the two new built-in service names, the matched tail rule on 4+ bin stacked charts, and the clearer Port visibility filter label.
+
 ## v0.43.1
 
 - **Option A Summary accuracy & polish:**
